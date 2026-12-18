@@ -1,0 +1,251 @@
+/**
+ * Live token price oracle with 60s in-memory cache across all 7 ecosystems.
+ */
+
+interface PriceCache {
+  prices: Record<string, number>;
+  updatedAt: number;
+}
+
+const FALLBACK_PRICES: Record<string, number> = {
+  ethereum: 1400,
+  "wrapped-steth": 1650,
+  binancecoin: 430,
+  "polygon-ecosystem-token": 0.2,
+  "avalanche-2": 15,
+  mantle: 0.65,
+  xdai: 1.0,
+  "usd-coin": 1.0,
+  tether: 1.0,
+  dai: 1.0,
+  arbitrum: 0.35,
+  optimism: 0.7,
+  zksync: 0.06,
+  solana: 55,
+  "jupiter-exchange-solana": 0.2,
+  starknet: 0.045,
+  hyperliquid: 18,
+  okb: 45,
+  coredaoorg: 0.4,
+  celo: 0.3,
+  bitcoin: 45000,
+  sui: 1.5,
+  aptos: 3.0,
+  cosmos: 2.0,
+  celestia: 1.5,
+  osmosis: 0.25,
+  "injective-protocol": 8.0,
+  "sei-network": 0.15,
+  "neutron-3": 0.15,
+  bonk: 0.0000018,
+  "magic-eden": 0.03,
+  "pyth-network": 0.12,
+  wormhole: 0.08,
+  "ekubo-protocol": 0.3,
+  lords: 0.05,
+  nostra: 0.03,
+};
+
+let cache: PriceCache | null = null;
+const CACHE_TTL_MS = 60_000;
+
+export async function getCorePrices(): Promise<Record<string, number>> {
+  if (cache && Date.now() - cache.updatedAt < CACHE_TTL_MS) {
+    return cache.prices;
+  }
+
+  const merged = { ...FALLBACK_PRICES };
+  const ids = Object.keys(FALLBACK_PRICES).join(",");
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(
+      `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd`,
+      { signal: controller.signal, cache: "no-store" }
+    );
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const json = (await res.json()) as Record<string, { usd?: number }>;
+      for (const [id, data] of Object.entries(json)) {
+        if (typeof data?.usd === "number" && data.usd > 0) {
+          merged[id] = data.usd;
+        }
+      }
+    }
+  } catch {
+    // ignore transient CoinGecko rate limits
+  }
+
+  // Secondary zero-rate-limit spot feed via 1Click + Jupiter Price API
+  await Promise.all([
+    (async () => {
+      try {
+        const res = await fetch("https://1click.chaindefuser.com/v0/tokens", {
+          signal: AbortSignal.timeout(4500),
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const tokens = (await res.json()) as Array<{
+          symbol?: string;
+          blockchain?: string;
+          price?: number;
+        }>;
+        const map: Array<[string, string, string]> = [
+          ["ETH", "eth", "ethereum"],
+          ["SOL", "sol", "solana"],
+          ["STRK", "starknet", "starknet"],
+          ["BTC", "btc", "bitcoin"],
+          ["SUI", "sui", "sui"],
+          ["APT", "aptos", "aptos"],
+          ["BNB", "bsc", "binancecoin"],
+          ["POL", "pol", "polygon-ecosystem-token"],
+          ["AVAX", "avax", "avalanche-2"],
+          ["ARB", "arb", "arbitrum"],
+          ["OP", "op", "optimism"],
+        ];
+        for (const [sym, chain, cgId] of map) {
+          const hit = tokens.find(
+            (t) =>
+              (t.symbol || "").toUpperCase() === sym &&
+              (t.blockchain || "").toLowerCase().includes(chain) &&
+              typeof t.price === "number" &&
+              t.price > 0
+          );
+          if (hit?.price) merged[cgId] = hit.price;
+        }
+      } catch {
+        // ignore
+      }
+    })(),
+    (async () => {
+      try {
+        const jupIds = [
+          "So11111111111111111111111111111111111111112",
+          "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+          "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+          "MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u",
+        ];
+        const res = await fetch(
+          `https://lite-api.jup.ag/price/v3?ids=${jupIds.join(",")}`,
+          { signal: AbortSignal.timeout(4500), cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as Record<string, { usdPrice?: number }>;
+        if (json[jupIds[0]]?.usdPrice) merged.solana = Number(json[jupIds[0]].usdPrice);
+        if (json[jupIds[1]]?.usdPrice) merged["jupiter-exchange-solana"] = Number(json[jupIds[1]].usdPrice);
+        if (json[jupIds[2]]?.usdPrice) merged.bonk = Number(json[jupIds[2]].usdPrice);
+        if (json[jupIds[3]]?.usdPrice) merged["magic-eden"] = Number(json[jupIds[3]].usdPrice);
+      } catch {
+        // ignore
+      }
+    })(),
+  ]);
+
+  cache = { prices: merged, updatedAt: Date.now() };
+  return merged;
+}
+
+export async function getSolanaMintPrices(
+  mints: string[]
+): Promise<Record<string, { price: number; symbol?: string }>> {
+  const result: Record<string, { price: number; symbol?: string }> = {};
+  // Price up to 500 unique non-zero mints so active wallets with 200+ spam tokens NEVER miss real holdings!
+  const unique = Array.from(new Set(mints.filter(Boolean))).slice(0, 500);
+  if (unique.length === 0) return result;
+
+  const known: Record<string, { symbol: string; cgId?: string; fixedUsd?: number }> = {
+    So11111111111111111111111111111111111111112: { symbol: "wSOL", cgId: "solana" },
+    EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", fixedUsd: 1.0 },
+    Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", fixedUsd: 1.0 },
+    JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: { symbol: "JUP", cgId: "jupiter-exchange-solana" },
+    DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: { symbol: "BONK", cgId: "bonk" },
+    MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u: { symbol: "ME", cgId: "magic-eden" },
+    HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: { symbol: "PYTH", cgId: "pyth-network" },
+    mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: { symbol: "mSOL" },
+    J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: { symbol: "JitoSOL" },
+    bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: { symbol: "bSOL" },
+    FRAGSEthVFL7fdqM8hxfxkfCZzUvmg21cqPJVvC1qdbo: { symbol: "fragSOL" },
+    WFRGJnEDF3NbyDXE2f3s1eR5fE1sR1bF4xE1b1b1b1b: { symbol: "wfragBTC" },
+  };
+  const core = await getCorePrices();
+  for (const m of unique) {
+    const k = known[m];
+    if (k) {
+      result[m] = {
+        price: k.fixedUsd ?? (k.cgId ? core[k.cgId] || 0 : 0),
+        symbol: k.symbol,
+      };
+    }
+  }
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += 50) {
+    chunks.push(unique.slice(i, i + 50));
+  }
+
+  // Fetch Jupiter Price v3 in controlled concurrency batches (3 at a time)
+  let idx = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(3, chunks.length) }, async () => {
+      while (idx < chunks.length) {
+        const chunk = chunks[idx++];
+        try {
+          const res = await fetch(
+            `https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(chunk.join(","))}`,
+            { signal: AbortSignal.timeout(5000), cache: "no-store" }
+          );
+          if (res.ok) {
+            const json = (await res.json()) as Record<
+              string,
+              { usdPrice?: number; price?: string | number }
+            >;
+            for (const [mint, info] of Object.entries(json || {})) {
+              const p = Number(info?.usdPrice ?? info?.price ?? 0);
+              if (Number.isFinite(p) && p > 0) {
+                result[mint] = { price: p, symbol: result[mint]?.symbol };
+              }
+            }
+          }
+        } catch {
+          // ignore transient chunk error
+        }
+      }
+    })
+  );
+
+  // Enrich readable ticker symbols for priced tokens missing a symbol via free DexScreener batch
+  const needsSymbol = Object.entries(result)
+    .filter(([, v]) => v.price > 0 && !v.symbol)
+    .map(([m]) => m)
+    .slice(0, 30);
+
+  if (needsSymbol.length > 0) {
+    try {
+      const res = await fetch(
+        `https://api.dexscreener.com/tokens/v1/solana/${encodeURIComponent(needsSymbol.join(","))}`,
+        { signal: AbortSignal.timeout(3500), cache: "no-store" }
+      );
+      if (res.ok) {
+        const pairs = (await res.json()) as Array<{
+          baseToken?: { address?: string; symbol?: string };
+        }>;
+        for (const pair of Array.isArray(pairs) ? pairs : []) {
+          const m = pair?.baseToken?.address;
+          const sym = (pair?.baseToken?.symbol || "")
+            .replace(/[^\x20-\x7E]/g, "")
+            .trim()
+            .slice(0, 16);
+          if (m && sym && result[m] && !result[m].symbol) {
+            result[m].symbol = sym;
+          }
+        }
+      }
+    } catch {
+      // ignore symbol enrichment failure
+    }
+  }
+
+  return result;
+}

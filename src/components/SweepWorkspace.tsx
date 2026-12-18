@@ -1,0 +1,1708 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogViewport,
+} from "@ui-sdk/react/dialog";
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/react/segmented-control";
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  Flame,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
+import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
+import { shortAddr } from "@/lib/address";
+import type {
+  EvmAddressScan,
+  EvmHiddenFinding,
+  EvmTokenHolding,
+  NftOfferItem,
+  SolanaAddressScan,
+  SolanaTokenAccountItem,
+  StarknetAddressScan,
+  StuckNonceItem,
+  UnifiedScanSummary,
+} from "@/lib/types";
+import {
+  connectEvmWallet,
+  discoverEvmWallets,
+  executeEvmCancelStuckNonce,
+  executeEvmChainBatchSend,
+  executeEvmHiddenClaim,
+  executeEvmNftInstantSell,
+  executeEvmRelaySweep,
+  type DiscoveredEvmWallet,
+} from "@/lib/wallets/evm-connector";
+import {
+  connectSolanaWallet,
+  discoverSolanaWallets,
+  executeSolanaBatchedReclaim,
+  executeSolanaTokenSwapToSol,
+  type DiscoveredSolanaWallet,
+  type SolanaBatchReclaimResult,
+} from "@/lib/wallets/solana-sweeper";
+import {
+  connectStarknetWallet,
+  discoverStarknetWallets,
+  executeStarknetOneClickSweep,
+  type DiscoveredStarknetWallet,
+  type StarknetMulticallResult,
+} from "@/lib/wallets/starknet-sweeper";
+import { CornerTicks } from "./BrandMark";
+
+type SweepEco = "solana" | "evm" | "starknet";
+
+interface SweepWorkspaceProps {
+  initialSummary?: UnifiedScanSummary | null;
+  initialEco?: SweepEco;
+  mode?: "recover" | "empty";
+  onSwitchToEmpty?: () => void;
+}
+
+const DEST_EVM_CHAINS = [
+  { id: 42161, name: "Arbitrum One (ETH)" },
+  { id: 8453, name: "Base (ETH)" },
+  { id: 10, name: "Optimism (ETH)" },
+  { id: 56, name: "BNB Chain (BNB)" },
+  { id: 1, name: "Ethereum Mainnet (ETH)" },
+];
+
+const RECLAIM_FAQ = [
+  {
+    q: "Is closing empty Solana accounts safe for future airdrops?",
+    a: "Yes. Closing a 0-balance token account only deletes the empty storage slot and returns your ~0.00204 SOL rent deposit. Your wallet history, past swaps, and protocol eligibility remain permanently on-chain.",
+  },
+  {
+    q: "Why is Safe Mode on by default?",
+    a: "In Safe Mode, Unbury only closes empty 0-balance accounts and lets you swap leftover liquid tokens to SOL via Jupiter — zero tokens or NFTs can be burned. Pro Burn Mode unlocks burning zero-value spam dust only after explicit confirmation.",
+  },
+  {
+    q: "Can Unbury move funds without my signature?",
+    a: "Never. Unbury never sees private keys in web mode. Every batch transaction or swap is simulated inside Phantom, Rabby, MetaMask, or Argent X so you inspect exact balance changes before signing.",
+  },
+];
+
+export function SweepWorkspace({
+  initialSummary,
+  initialEco = "solana",
+  mode = "empty",
+  onSwitchToEmpty,
+}: SweepWorkspaceProps) {
+  const isRecoverMode = mode === "recover";
+  const [eco, setEco] = useState<SweepEco>(
+    isRecoverMode && initialEco === "starknet" ? "evm" : initialEco
+  );
+  const [openFaq, setOpenFaq] = useState<number | null>(null);
+
+  useEffect(() => {
+    setEco(isRecoverMode && initialEco === "starknet" ? "evm" : initialEco);
+  }, [initialEco, isRecoverMode]);
+
+  const [solWallets, setSolWallets] = useState<DiscoveredSolanaWallet[]>([]);
+  const [evmWallets, setEvmWallets] = useState<DiscoveredEvmWallet[]>([]);
+  const [snWallets, setSnWallets] = useState<DiscoveredStarknetWallet[]>([]);
+
+  // Solana Safe Mode vs Pro Burn Mode (Sol Incinerator progressive safety!)
+  const [proBurnMode, setProBurnMode] = useState(false);
+  const [proWarningOpen, setProWarningOpen] = useState(false);
+
+  const [activeSolWallet, setActiveSolWallet] = useState<DiscoveredSolanaWallet | null>(null);
+  const [solAddr, setSolAddr] = useState("");
+  const [solScan, setSolScan] = useState<SolanaAddressScan | null>(
+    initialSummary?.solana?.[0] || null
+  );
+  const [solLoading, setSolLoading] = useState(false);
+  const [solSelected, setSolSelected] = useState<Record<string, boolean>>({});
+  const [solSweeping, setSolSweeping] = useState(false);
+  const [solResult, setSolResult] = useState<SolanaBatchReclaimResult | null>(null);
+  const [solError, setSolError] = useState("");
+  const [solSwapMap, setSolSwapMap] = useState<
+    Record<string, { loading?: boolean; signature?: string; outSol?: number; error?: string }>
+  >({});
+
+  // EVM
+  const [activeEvmWallet, setActiveEvmWallet] = useState<DiscoveredEvmWallet | null>(null);
+  const [evmAddr, setEvmAddr] = useState("");
+  const [evmScan, setEvmScan] = useState<EvmAddressScan | null>(
+    initialSummary?.evm?.[0] || null
+  );
+  const [evmLoading, setEvmLoading] = useState(false);
+  const [evmDestChain, setEvmDestChain] = useState(42161);
+  const [evmDestAddr, setEvmDestAddr] = useState("");
+  const [evmError, setEvmError] = useState("");
+  const [evmTxMap, setEvmTxMap] = useState<
+    Record<
+      string,
+      { loading?: boolean; txHash?: string; explorerTxUrl?: string; routeProvider?: string; error?: string }
+    >
+  >({});
+  const [nftSellMap, setNftSellMap] = useState<
+    Record<string, { loading?: boolean; txHash?: string; explorerTxUrl?: string; error?: string }>
+  >({});
+  const [nonceFixMap, setNonceFixMap] = useState<
+    Record<number, { loading?: boolean; txHash?: string; explorerTxUrl?: string; error?: string }>
+  >({});
+  const [chainBatchMap, setChainBatchMap] = useState<
+    Record<number, { loading?: boolean; note?: string; error?: string }>
+  >({});
+  const [claimMap, setClaimMap] = useState<
+    Record<string, { loading?: boolean; txHash?: string; explorerTxUrl?: string; error?: string }>
+  >({});
+
+  // Starknet
+  const [activeSnWallet, setActiveSnWallet] = useState<DiscoveredStarknetWallet | null>(null);
+  const [snAddr, setSnAddr] = useState("");
+  const [snScan, setSnScan] = useState<StarknetAddressScan | null>(
+    initialSummary?.starknet?.[0] || null
+  );
+  const [snLoading, setSnLoading] = useState(false);
+  const [snBridgeDest, setSnBridgeDest] = useState("");
+  const [snIncludeBridge, setSnIncludeBridge] = useState(true);
+  const [snSweeping, setSnSweeping] = useState(false);
+  const [snResult, setSnResult] = useState<StarknetMulticallResult | null>(null);
+  const [snError, setSnError] = useState("");
+
+  useEffect(() => {
+    setSolWallets(discoverSolanaWallets());
+    setSnWallets(discoverStarknetWallets());
+    discoverEvmWallets().then(setEvmWallets);
+  }, []);
+
+  useEffect(() => {
+    if (!solScan) return;
+    const next: Record<string, boolean> = {};
+    for (const acc of solScan.accounts) {
+      if (acc.category === "empty_ata") next[acc.pubkey] = true;
+    }
+    setSolSelected(next);
+  }, [solScan]);
+
+  // If user switches back from Pro Mode to Safe Mode, immediately deselect burnable dust!
+  useEffect(() => {
+    if (!proBurnMode && solScan) {
+      setSolSelected((prev) => {
+        const next: Record<string, boolean> = {};
+        for (const acc of solScan.accounts) {
+          if (acc.category === "empty_ata" && prev[acc.pubkey]) {
+            next[acc.pubkey] = true;
+          }
+        }
+        return next;
+      });
+    }
+  }, [proBurnMode, solScan]);
+
+  const scanAddress = async (address: string): Promise<UnifiedScanSummary> => {
+    const res = await fetch("/api/scan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ addresses: [address], deepHistory: false }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || "Scan failed");
+    return data as UnifiedScanSummary;
+  };
+
+  const handleConnectSol = async (w: DiscoveredSolanaWallet) => {
+    setSolError("");
+    setSolResult(null);
+    setSolSwapMap({});
+    setSolLoading(true);
+    try {
+      const addr = await connectSolanaWallet(w.provider);
+      setActiveSolWallet(w);
+      setSolAddr(addr);
+      const rep = await scanAddress(addr);
+      setSolScan(rep.solana[0] || null);
+    } catch (e) {
+      setSolError(e instanceof Error ? e.message : "Wallet connection failed");
+    } finally {
+      setSolLoading(false);
+    }
+  };
+
+  const handleDisconnectSol = async () => {
+    try {
+      await activeSolWallet?.provider.disconnect?.();
+    } catch {
+      // ignore
+    }
+    setActiveSolWallet(null);
+    setSolAddr("");
+    setSolScan(null);
+    setSolSelected({});
+    setSolResult(null);
+    setSolSwapMap({});
+    setSolError("");
+  };
+
+  const handleRescanSol = async () => {
+    if (!solAddr) return;
+    setSolError("");
+    setSolLoading(true);
+    try {
+      const rep = await scanAddress(solAddr);
+      setSolScan(rep.solana[0] || null);
+    } catch (e) {
+      setSolError(e instanceof Error ? e.message : "Rescan failed");
+    } finally {
+      setSolLoading(false);
+    }
+  };
+
+  const visibleSolAccounts = useMemo(() => {
+    if (!solScan) return [];
+    if (proBurnMode) return solScan.accounts;
+    return solScan.accounts.filter((a) => a.category !== "dust_burnable");
+  }, [solScan, proBurnMode]);
+
+  const swappableSolTokens = useMemo(() => {
+    if (!solScan) return [];
+    return solScan.accounts.filter(
+      (a) =>
+        a.category === "liquid_token" &&
+        a.mint !== "So11111111111111111111111111111111111111112" &&
+        a.tokenUsdValue >= 0.25
+    );
+  }, [solScan]);
+
+  const selectedSolAccounts = useMemo(() => {
+    if (!solScan) return [];
+    return solScan.accounts.filter((a) => {
+      if (!solSelected[a.pubkey]) return false;
+      if (a.category === "nft_protected" || a.category === "liquid_token") return false;
+      if (!proBurnMode && a.category === "dust_burnable") return false;
+      return true;
+    });
+  }, [solScan, solSelected, proBurnMode]);
+
+  const solFeePreview = useMemo(() => {
+    const grossSol = selectedSolAccounts.reduce((s, a) => s + a.rentSol, 0);
+    const solPrice = solScan?.solPriceUsd || 55;
+    const treasuryActive = isTreasuryConfigured("solana");
+    const effectiveBps = treasuryActive ? FEE_CONFIG.protocolFeeBps : 0;
+    const feeSol = (grossSol * effectiveBps) / 10_000;
+    const netSol = grossSol - feeSol;
+    return {
+      grossSol,
+      feeSol,
+      netSol,
+      netUsd: netSol * solPrice,
+      effectiveBps,
+      txCount: Math.ceil(selectedSolAccounts.length / 8),
+      treasuryActive,
+    };
+  }, [selectedSolAccounts, solScan]);
+
+  const selectSolPreset = (mode: "empty" | "empty_and_dust" | "none") => {
+    if (!solScan) return;
+    const next: Record<string, boolean> = {};
+    for (const acc of solScan.accounts) {
+      if (mode === "empty" && acc.category === "empty_ata") next[acc.pubkey] = true;
+      if (
+        mode === "empty_and_dust" &&
+        proBurnMode &&
+        (acc.category === "empty_ata" || acc.category === "dust_burnable")
+      ) {
+        next[acc.pubkey] = true;
+      }
+    }
+    setSolSelected(next);
+  };
+
+  const handleRunSolReclaim = async () => {
+    if (!activeSolWallet || !solAddr || selectedSolAccounts.length === 0) return;
+    setSolError("");
+    setSolResult(null);
+    setSolSweeping(true);
+    try {
+      const res = await executeSolanaBatchedReclaim({
+        provider: activeSolWallet.provider,
+        ownerAddress: solAddr,
+        selectedAccounts: selectedSolAccounts,
+        allowBurnNfts: false,
+      });
+      setSolResult(res);
+      setTimeout(async () => {
+        try {
+          const rep = await scanAddress(solAddr);
+          setSolScan(rep.solana[0] || null);
+        } catch {
+          // ignore
+        }
+      }, 3000);
+    } catch (e) {
+      setSolError(e instanceof Error ? e.message : "Transaction cancelled");
+    } finally {
+      setSolSweeping(false);
+    }
+  };
+
+  const handleSwapSolToken = async (account: SolanaTokenAccountItem) => {
+    if (!activeSolWallet || !solAddr) return;
+    setSolSwapMap((m) => ({ ...m, [account.pubkey]: { loading: true } }));
+    try {
+      const res = await executeSolanaTokenSwapToSol({
+        provider: activeSolWallet.provider,
+        ownerAddress: solAddr,
+        account,
+      });
+      setSolSwapMap((m) => ({
+        ...m,
+        [account.pubkey]: { loading: false, signature: res.signature, outSol: res.outSol },
+      }));
+      setTimeout(() => {
+        handleRescanSol();
+      }, 2500);
+    } catch (e) {
+      setSolSwapMap((m) => ({
+        ...m,
+        [account.pubkey]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Swap cancelled",
+        },
+      }));
+    }
+  };
+
+  const handleConnectEvm = async (w: DiscoveredEvmWallet) => {
+    setEvmError("");
+    setEvmTxMap({});
+    setEvmLoading(true);
+    try {
+      const addr = await connectEvmWallet(w.provider);
+      setActiveEvmWallet(w);
+      setEvmAddr(addr);
+      if (!evmDestAddr) setEvmDestAddr(addr);
+      const rep = await scanAddress(addr);
+      setEvmScan(rep.evm[0] || null);
+    } catch (e) {
+      setEvmError(e instanceof Error ? e.message : "EVM wallet connection failed");
+    } finally {
+      setEvmLoading(false);
+    }
+  };
+
+  const handleDisconnectEvm = () => {
+    setActiveEvmWallet(null);
+    setEvmAddr("");
+    setEvmScan(null);
+    setEvmTxMap({});
+    setNftSellMap({});
+    setNonceFixMap({});
+    setClaimMap({});
+    setEvmError("");
+  };
+
+  const handleRescanEvm = async () => {
+    if (!evmAddr) return;
+    setEvmError("");
+    setEvmLoading(true);
+    try {
+      const rep = await scanAddress(evmAddr);
+      setEvmScan(rep.evm[0] || null);
+    } catch (e) {
+      setEvmError(e instanceof Error ? e.message : "Rescan failed");
+    } finally {
+      setEvmLoading(false);
+    }
+  };
+
+  const handleSweepSingleEvm = async (holding: EvmTokenHolding) => {
+    if (!activeEvmWallet || !evmAddr) return;
+    const key = `${holding.chainKey}:${holding.tokenAddress || "native"}`;
+    setEvmTxMap((m) => ({ ...m, [key]: { loading: true } }));
+    try {
+      const res = await executeEvmRelaySweep({
+        provider: activeEvmWallet.provider,
+        userAddress: evmAddr,
+        destinationAddress: evmDestAddr.trim() || evmAddr,
+        destinationChainId: evmDestChain,
+        holding,
+      });
+      setEvmTxMap((m) => ({
+        ...m,
+        [key]: {
+          loading: false,
+          txHash: res.txHash,
+          explorerTxUrl: res.explorerTxUrl,
+          routeProvider: res.routeProvider,
+          error: res.error,
+        },
+      }));
+    } catch (e) {
+      setEvmTxMap((m) => ({
+        ...m,
+        [key]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Rejected or failed",
+        },
+      }));
+    }
+  };
+
+  const handleSellEvmNft = async (offer: NftOfferItem) => {
+    if (!activeEvmWallet || !evmAddr) return;
+    setNftSellMap((m) => ({ ...m, [offer.id]: { loading: true } }));
+    try {
+      const res = await executeEvmNftInstantSell({
+        provider: activeEvmWallet.provider,
+        userAddress: evmAddr,
+        offer,
+      });
+      setNftSellMap((m) => ({
+        ...m,
+        [offer.id]: { loading: false, txHash: res.txHash, explorerTxUrl: res.explorerTxUrl },
+      }));
+      setTimeout(() => handleRescanEvm(), 3500);
+    } catch (e) {
+      setNftSellMap((m) => ({
+        ...m,
+        [offer.id]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Sale cancelled or offer expired",
+        },
+      }));
+    }
+  };
+
+  const handleCancelStuckNonce = async (stuck: StuckNonceItem) => {
+    if (!activeEvmWallet || !evmAddr) return;
+    setNonceFixMap((m) => ({ ...m, [stuck.chainId]: { loading: true } }));
+    try {
+      const res = await executeEvmCancelStuckNonce({
+        provider: activeEvmWallet.provider,
+        userAddress: evmAddr,
+        stuck,
+      });
+      setNonceFixMap((m) => ({
+        ...m,
+        [stuck.chainId]: { loading: false, txHash: res.txHash, explorerTxUrl: res.explorerTxUrl },
+      }));
+      setTimeout(() => handleRescanEvm(), 4000);
+    } catch (e) {
+      setNonceFixMap((m) => ({
+        ...m,
+        [stuck.chainId]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Cancel tx rejected",
+        },
+      }));
+    }
+  };
+
+  const handleBatchSendEvmChain = async (chainId: number, holdings: EvmTokenHolding[]) => {
+    if (!activeEvmWallet || !evmAddr) return;
+    setChainBatchMap((m) => ({ ...m, [chainId]: { loading: true } }));
+    try {
+      const res = await executeEvmChainBatchSend({
+        provider: activeEvmWallet.provider,
+        userAddress: evmAddr,
+        destinationAddress: evmDestAddr.trim(),
+        chainId,
+        holdings,
+      });
+      setChainBatchMap((m) => ({
+        ...m,
+        [chainId]: {
+          loading: false,
+          note:
+            res.mode === "eip5792"
+              ? `Batched ${res.count} transfers in 1 EIP-5792 popup`
+              : `Sent ${res.count} transfers`,
+        },
+      }));
+      setTimeout(() => handleRescanEvm(), 4000);
+    } catch (e) {
+      setChainBatchMap((m) => ({
+        ...m,
+        [chainId]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Batch send cancelled",
+        },
+      }));
+    }
+  };
+
+  const handleClaimEvmHidden = async (finding: EvmHiddenFinding) => {
+    if (!activeEvmWallet || !evmAddr || !finding.claimAction) return;
+    setClaimMap((m) => ({ ...m, [finding.id]: { loading: true } }));
+    try {
+      const res = await executeEvmHiddenClaim({
+        provider: activeEvmWallet.provider,
+        userAddress: evmAddr,
+        claim: finding.claimAction,
+      });
+      setClaimMap((m) => ({
+        ...m,
+        [finding.id]: { loading: false, txHash: res.txHash, explorerTxUrl: res.explorerTxUrl },
+      }));
+      setTimeout(() => handleRescanEvm(), 4000);
+    } catch (e) {
+      setClaimMap((m) => ({
+        ...m,
+        [finding.id]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Claim transaction rejected",
+        },
+      }));
+    }
+  };
+
+  const claimableEvmHidden = useMemo(() => {
+    if (!evmScan) return [];
+    const fromHidden = (evmScan.hiddenPositions || []).filter((h) => Boolean(h.claimAction));
+    const fromAirdrops: EvmHiddenFinding[] = (evmScan.airdrops || [])
+      .filter((a) => Boolean(a.claimAction))
+      .map((a) => ({
+        id: a.id,
+        protocol: a.project,
+        category: "rewards",
+        details: a.details,
+        usdValue: a.usdValue,
+        url: a.url,
+        claimAction: a.claimAction,
+      }));
+    return [...fromHidden, ...fromAirdrops];
+  }, [evmScan]);
+
+  const batchableEvmChains = useMemo(() => {
+    if (!evmScan) return [];
+    const byChain = new Map<number, { chainId: number; chainName: string; holdings: EvmTokenHolding[]; totalUsd: number }>();
+    for (const h of evmScan.holdings) {
+      if (h.chainId <= 0 || h.rawBalance === "0" || h.usdValue < 0.2) continue;
+      const cur = byChain.get(h.chainId) || { chainId: h.chainId, chainName: h.chainName, holdings: [], totalUsd: 0 };
+      cur.holdings.push(h);
+      cur.totalUsd += h.usdValue;
+      byChain.set(h.chainId, cur);
+    }
+    return Array.from(byChain.values())
+      .filter((c) => c.holdings.length >= 2)
+      .sort((a, b) => b.totalUsd - a.totalUsd);
+  }, [evmScan]);
+
+  const handleConnectSn = async (w: DiscoveredStarknetWallet) => {
+    setSnError("");
+    setSnResult(null);
+    setSnLoading(true);
+    try {
+      const addr = await connectStarknetWallet(w.provider);
+      setActiveSnWallet(w);
+      setSnAddr(addr);
+      const rep = await scanAddress(addr);
+      setSnScan(rep.starknet[0] || null);
+    } catch (e) {
+      setSnError(e instanceof Error ? e.message : "Connection failed");
+    } finally {
+      setSnLoading(false);
+    }
+  };
+
+  const handleDisconnectSn = () => {
+    setActiveSnWallet(null);
+    setSnAddr("");
+    setSnScan(null);
+    setSnResult(null);
+    setSnError("");
+  };
+
+  const handleRunSnSweep = async () => {
+    if (!activeSnWallet || !snScan) return;
+    setSnError("");
+    setSnSweeping(true);
+    try {
+      const res = await executeStarknetOneClickSweep({
+        provider: activeSnWallet.provider,
+        scan: snScan,
+        destinationEvmAddress: snBridgeDest.trim(),
+        includeBridge: snIncludeBridge,
+      });
+      setSnResult(res);
+    } catch (e) {
+      setSnError(e instanceof Error ? e.message : "Multicall failed");
+    } finally {
+      setSnSweeping(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 dz-fade-up">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.06] pb-4">
+        <div>
+          <h2 className="font-display text-2xl font-semibold text-white tracking-tight">
+            {isRecoverMode ? "Safe Claim & Reclaim" : "Empty 1 Wallet (Browser)"}
+          </h2>
+          <p className="text-xs text-zinc-400 mt-1 max-w-xl">
+            {isRecoverMode
+              ? "Claim forgotten bridges, airdrops, live NFT bids, and empty Solana rent. Main wallet tokens stay untouched."
+              : "Drain and consolidate balances from 100+ chains into one target address via Phantom, Rabby, MetaMask, or Argent X."}
+          </p>
+        </div>
+
+        {/* Ecosystem Switcher */}
+        <SegmentedControl<SweepEco>
+          value={eco}
+          onValueChange={(next) => {
+            if (next) setEco(next);
+          }}
+          aria-label="Ecosystem"
+          className="relative inline-flex items-center p-1 rounded-lg bg-[#0e0e12] border border-white/[0.08]"
+        >
+          <SegmentedControlIndicator className="dz-seg-indicator rounded-md bg-white shadow-sm" />
+          {(isRecoverMode
+            ? [
+                { id: "evm" as const, label: "EVM Claims" },
+                { id: "solana" as const, label: "Solana Rent" },
+              ]
+            : [
+                { id: "solana" as const, label: "Solana" },
+                { id: "evm" as const, label: "EVM" },
+                { id: "starknet" as const, label: "Starknet" },
+              ]
+          ).map((item) => (
+            <SegmentedControlItem
+              key={item.id}
+              value={item.id}
+              className={`relative z-10 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                eco === item.id ? "text-zinc-950" : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              {item.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+      </div>
+
+      {/* === SOLANA === */}
+      {eco === "solana" && (
+        <div className="space-y-5">
+          {/* Safe Mode vs Pro Burn Mode Bar (Pro Burn only available in Empty Wallet mode!) */}
+          <div className="dz-surface rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              {!isRecoverMode && proBurnMode ? (
+                <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <div className="text-xs">
+                <span className="font-medium text-white">
+                  {!isRecoverMode && proBurnMode ? "Pro Burn Mode" : "Safe Mode (Airdrop-Safe)"}
+                </span>
+                <span className="ml-2.5 text-zinc-400">
+                  {!isRecoverMode && proBurnMode
+                    ? "Zero-value spam dust can be burned to unlock rent. NFTs & frozen tokens stay locked."
+                    : "Only empty 0-balance accounts can be closed — zero tokens or NFTs can be burned."}
+                </span>
+              </div>
+            </div>
+
+            {!isRecoverMode && (
+              <div className="inline-flex items-center gap-2.5 shrink-0">
+                <span className="text-[11px] font-mono text-zinc-500">Pro Burn</span>
+                <Switch
+                  checked={proBurnMode}
+                  onCheckedChange={(checked) => {
+                    if (checked) {
+                      setProWarningOpen(true);
+                    } else {
+                      setProBurnMode(false);
+                    }
+                  }}
+                  aria-label="Toggle Pro Burn mode"
+                  className={`relative w-8 h-4.5 rounded-full p-0.5 transition-colors inline-flex items-center cursor-pointer ${
+                    proBurnMode
+                      ? "bg-amber-400 justify-end"
+                      : "bg-zinc-800 border border-white/10 justify-start"
+                  }`}
+                >
+                  <SwitchThumb
+                    className={`block w-3.5 h-3.5 rounded-full transition-colors ${
+                      proBurnMode ? "bg-zinc-950" : "bg-zinc-400"
+                    }`}
+                  />
+                </Switch>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 space-y-5">
+              {/* Rent Reclaimer Panel */}
+              <div className="relative dz-surface rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-medium text-white">Solana Rent Reclaimer</h3>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Batches up to 8 ATA closes per tx in one wallet approval. NFTs &amp; frozen
+                      tokens stay locked.
+                    </p>
+                  </div>
+                  {solAddr ? (
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg">
+                        {activeSolWallet?.name} · {shortAddr(solAddr, 5, 5)}
+                      </span>
+                      <button
+                        onClick={handleRescanSol}
+                        disabled={solLoading}
+                        title="Refresh balances"
+                        className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${solLoading ? "animate-spin" : ""}`} />
+                      </button>
+                      <button
+                        onClick={handleDisconnectSol}
+                        title="Disconnect wallet"
+                        className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : solWallets.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {solWallets.map((w) => (
+                        <button
+                          key={w.id}
+                          onClick={() => handleConnectSol(w)}
+                          disabled={solLoading}
+                          className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-medium transition cursor-pointer"
+                        >
+                          {solLoading ? "Connecting…" : `Connect ${w.name}`}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-xs font-mono text-zinc-500">
+                      No Solana extension detected
+                    </span>
+                  )}
+                </div>
+
+                {solScan && !solAddr && (
+                  <div className="px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] text-[11px] font-mono text-zinc-400">
+                    Preview from scan ({shortAddr(solScan.address, 6, 5)}) — connect your Solana
+                    wallet above to load &amp; sign for your own account.
+                  </div>
+                )}
+
+                {solError && (
+                  <div className="px-5 py-3 bg-rose-500/10 border-b border-rose-500/20 text-xs font-mono text-rose-400">
+                    {solError}
+                  </div>
+                )}
+
+                {solScan ? (
+                  <>
+                    <div className="px-5 py-2.5 border-b border-white/[0.05] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex gap-2 font-mono text-[11px]">
+                        <button
+                          onClick={() => selectSolPreset("empty")}
+                          className="px-2.5 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 cursor-pointer"
+                        >
+                          Empty ({solScan.emptyAtaCount})
+                        </button>
+                        {proBurnMode && (
+                          <button
+                            onClick={() => selectSolPreset("empty_and_dust")}
+                            className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 cursor-pointer"
+                          >
+                            Empty + Dust ({solScan.emptyAtaCount + solScan.burnableDustCount})
+                          </button>
+                        )}
+                        <button
+                          onClick={() => selectSolPreset("none")}
+                          className="px-2.5 py-1 rounded text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                      <span className="text-[11px] font-mono text-zinc-500">
+                        {solScan.protectedNftCount} NFTs/frozen locked
+                      </span>
+                    </div>
+
+                    <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.045]">
+                      {visibleSolAccounts.length === 0 ? (
+                        <div className="p-8 text-center text-xs font-mono text-zinc-500">
+                          No empty accounts found.
+                          {!proBurnMode && solScan.burnableDustCount > 0
+                            ? ` (${solScan.burnableDustCount} dust accounts available in Pro Burn Mode.)`
+                            : ""}
+                        </div>
+                      ) : (
+                        visibleSolAccounts.map((acc) => {
+                          const locked =
+                            acc.category === "nft_protected" || acc.category === "liquid_token";
+                          const checked = Boolean(solSelected[acc.pubkey]) && !locked;
+                          return (
+                            <label
+                              key={acc.pubkey}
+                              className={`flex items-center justify-between px-5 py-2.5 text-xs ${
+                                locked
+                                  ? "opacity-45 cursor-not-allowed"
+                                  : "hover:bg-white/[0.025] cursor-pointer"
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  disabled={locked}
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSolSelected((p) => ({ ...p, [acc.pubkey]: e.target.checked }))
+                                  }
+                                  className="accent-white"
+                                />
+                                <span className="font-mono text-zinc-200 truncate">
+                                  {acc.symbol}
+                                </span>
+                                <span
+                                  className={`font-mono text-[11px] ${
+                                    acc.category === "dust_burnable"
+                                      ? "text-amber-400"
+                                      : "text-zinc-500"
+                                  }`}
+                                >
+                                  {acc.category === "empty_ata"
+                                    ? "empty (safe)"
+                                    : acc.category === "dust_burnable"
+                                      ? "burn + close"
+                                      : acc.category === "liquid_token"
+                                        ? "swap below"
+                                        : "locked"}
+                                </span>
+                              </div>
+                              <span className="font-mono text-emerald-400 tabular-nums shrink-0">
+                                +{acc.rentSol.toFixed(5)} SOL
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="p-10 text-center text-xs text-zinc-500">
+                    Connect Phantom, Solflare, Backpack, or OKX to load reclaimable accounts.
+                  </div>
+                )}
+              </div>
+
+              {/* 1-Click Swap Leftover SPL Tokens -> SOL via Jupiter (Empty Wallet mode only) */}
+              {!isRecoverMode && swappableSolTokens.length > 0 && (
+                <div className="dz-surface rounded-xl overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-400" />
+                      <h4 className="text-xs font-medium text-white">
+                        Swap Leftover Tokens → SOL (Jupiter)
+                      </h4>
+                    </div>
+                    <span className="font-mono text-[11px] text-zinc-500">
+                      {swappableSolTokens.length} liquid
+                    </span>
+                  </div>
+                  <div className="divide-y divide-white/[0.045] max-h-60 overflow-y-auto">
+                    {swappableSolTokens.map((tok) => {
+                      const st = solSwapMap[tok.pubkey];
+                      return (
+                        <div
+                          key={tok.pubkey}
+                          className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02]"
+                        >
+                          <div>
+                            <span className="font-mono text-zinc-100 font-medium">{tok.symbol}</span>
+                            <span className="ml-2.5 font-mono text-zinc-400 tabular-nums">
+                              {tok.uiAmount < 0.001
+                                ? tok.uiAmount.toExponential(2)
+                                : tok.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })}
+                            </span>
+                            <span className="ml-2 font-mono text-emerald-400 tabular-nums">
+                              ${tok.tokenUsdValue.toFixed(2)}
+                            </span>
+                            {st?.error && (
+                              <div className="text-[11px] font-mono text-rose-400 mt-0.5">
+                                {st.error}
+                              </div>
+                            )}
+                            {st?.signature && (
+                              <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                                <a
+                                  href={`https://solscan.io/tx/${st.signature}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="underline inline-flex items-center gap-0.5"
+                                >
+                                  Swapped +{st.outSol?.toFixed(4)} SOL
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSwapSolToken(tok)}
+                            disabled={!activeSolWallet || st?.loading}
+                            className="h-7 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-zinc-100 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            {st?.loading ? "Swapping…" : "Swap → SOL"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Clean Payout Summary <-> On-Chain Receipt (zero shader glitch) */}
+            <div className="lg:col-span-4">
+              {solResult ? (
+                <div className="relative dz-surface rounded-xl bg-[#0e0e12] p-5 h-full flex flex-col justify-between gap-6 border border-emerald-500/25">
+                  <CornerTicks />
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-emerald-400">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span className="text-xs font-mono uppercase tracking-wider">
+                        Confirmed on-chain
+                      </span>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-mono text-zinc-500">Reclaimed</div>
+                      <div className="font-display text-3xl font-semibold text-white tabular-nums mt-0.5">
+                        +{solResult.netUserSol.toFixed(5)} SOL
+                      </div>
+                      <div className="text-xs font-mono text-zinc-400 mt-1">
+                        {solResult.accountsClosed} accounts closed
+                        {solResult.skippedAccounts > 0
+                          ? ` · ${solResult.skippedAccounts} uncloseable skipped`
+                          : ""}
+                      </div>
+                    </div>
+                    <div className="pt-3 border-t border-white/[0.08] space-y-1.5 text-xs font-mono">
+                      {solResult.signatures.map((sig, i) => (
+                        <a
+                          key={sig}
+                          href={`https://solscan.io/tx/${sig}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between text-emerald-400 hover:underline"
+                        >
+                          <span>Transaction #{i + 1}</span>
+                          <span className="inline-flex items-center gap-1">
+                            {shortAddr(sig, 6, 4)}
+                            <ArrowUpRight className="w-3 h-3" />
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSolResult(null)}
+                    className="w-full h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white text-xs font-medium transition cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              ) : (
+                <div className="relative dz-surface rounded-xl bg-[#0e0e12] p-5 flex flex-col justify-between gap-6 h-full">
+                  <CornerTicks />
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-medium text-white">Summary</h4>
+                    <div className="space-y-2.5 text-xs font-mono">
+                      <div className="flex justify-between text-zinc-400">
+                        <span>Accounts</span>
+                        <span className="text-zinc-100 tabular-nums">
+                          {selectedSolAccounts.length}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-zinc-400">
+                        <span>Transactions</span>
+                        <span className="text-zinc-100 tabular-nums">{solFeePreview.txCount}</span>
+                      </div>
+                      <div className="flex justify-between text-zinc-400">
+                        <span>Gross rent</span>
+                        <span className="text-zinc-100 tabular-nums">
+                          +{solFeePreview.grossSol.toFixed(5)} SOL
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-zinc-400">
+                        <span>Rent fee ({(solFeePreview.effectiveBps / 100).toFixed(1)}% of rent)</span>
+                        <span className="text-zinc-400 tabular-nums">
+                          -{solFeePreview.feeSol.toFixed(6)} SOL
+                        </span>
+                      </div>
+                      <div className="pt-3 border-t border-white/[0.08] flex justify-between text-sm font-medium">
+                        <span className="text-white">You receive</span>
+                        <span className="text-emerald-400 tabular-nums">
+                          +{solFeePreview.netSol.toFixed(5)} SOL
+                        </span>
+                      </div>
+                    </div>
+                    {!solFeePreview.treasuryActive && (
+                      <p className="text-[11px] font-mono text-zinc-500">
+                        Self-hosted: <code className="text-zinc-300">NEXT_PUBLIC_TREASURY_SOL</code>{" "}
+                        unset (0% fee).
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    onClick={handleRunSolReclaim}
+                    disabled={!activeSolWallet || selectedSolAccounts.length === 0 || solSweeping}
+                    className="w-full h-10 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs transition inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {solSweeping && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>
+                      {solSweeping
+                        ? "Confirm in wallet…"
+                        : `Reclaim +${solFeePreview.netSol.toFixed(4)} SOL`}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* === EVM === */}
+      {eco === "evm" && (
+        <div className="dz-surface rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-medium text-white">
+                {isRecoverMode ? "EVM 1-Click Claims & NFT Bids" : "EVM Relay Consolidator"}
+              </h3>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {isRecoverMode
+                  ? "Claim stuck CCTP/Wormhole bridges, Merkl/Zora/0xSplits/Lido rewards, or accept live OpenSea bids."
+                  : "Bridge balances from 100+ EVM networks into one target address via Relay v2 + LI.FI."}
+              </p>
+            </div>
+            {evmAddr ? (
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg">
+                  {activeEvmWallet?.name} · {shortAddr(evmAddr, 6, 4)}
+                </span>
+                <button
+                  onClick={handleRescanEvm}
+                  disabled={evmLoading}
+                  title="Refresh balances"
+                  className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white inline-flex items-center justify-center cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${evmLoading ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  onClick={handleDisconnectEvm}
+                  title="Disconnect wallet"
+                  className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : evmWallets.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {evmWallets.map((w) => (
+                  <button
+                    key={w.id}
+                    onClick={() => handleConnectEvm(w)}
+                    disabled={evmLoading}
+                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-medium cursor-pointer"
+                  >
+                    {evmLoading ? "Connecting…" : `Connect ${w.name}`}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs font-mono text-zinc-500">No EVM extension detected</span>
+            )}
+          </div>
+
+          {evmScan && !evmAddr && (
+            <div className="px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] text-[11px] font-mono text-zinc-400">
+              Preview from scan ({shortAddr(evmScan.address, 6, 4)}) — connect Rabby or MetaMask
+              above to consolidate your own balances.
+            </div>
+          )}
+
+          {evmError && (
+            <div className="px-5 py-3 bg-rose-500/10 border-b border-rose-500/20 text-xs font-mono text-rose-400">
+              {evmError}
+            </div>
+          )}
+
+          {/* 1-Click Claim Stuck Bridges & Rewards (Circle CCTP Unminted USDC, Zora ProtocolRewards) */}
+          {claimableEvmHidden.length > 0 && (
+            <div className="border-b border-emerald-500/25 bg-emerald-500/[0.05]">
+              <div className="px-5 py-2.5 border-b border-emerald-500/15 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    1-Click Claim Stuck Bridges, Airdrops &amp; Rewards ({claimableEvmHidden.length})
+                  </span>
+                </span>
+                <span className="text-emerald-400 tabular-nums font-semibold">
+                  +${claimableEvmHidden.reduce((s, h) => s + h.usdValue, 0).toFixed(2)} ready
+                </span>
+              </div>
+              <div className="divide-y divide-emerald-500/10">
+                {claimableEvmHidden.map((finding) => {
+                  const st = claimMap[finding.id];
+                  const action = finding.claimAction!;
+                  return (
+                    <div
+                      key={finding.id}
+                      className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-white font-medium">{finding.protocol}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 font-mono text-[10px] text-emerald-300">
+                            {action.chainName}
+                          </span>
+                          <span className="font-mono text-emerald-400 tabular-nums font-medium">
+                            ${finding.usdValue.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-zinc-400 mt-0.5">
+                          {finding.details}
+                        </div>
+                        {st?.error && (
+                          <div className="text-[11px] font-mono text-rose-400 mt-0.5">
+                            {st.error}
+                          </div>
+                        )}
+                        {st?.txHash && (
+                          <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                            {st.explorerTxUrl ? (
+                              <a
+                                href={st.explorerTxUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="underline inline-flex items-center gap-0.5"
+                              >
+                                <span>Claimed {shortAddr(st.txHash, 8, 6)}</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </a>
+                            ) : (
+                              <span>Claimed {shortAddr(st.txHash, 8, 6)}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleClaimEvmHidden(finding)}
+                        disabled={!activeEvmWallet || st?.loading}
+                        title={
+                          activeEvmWallet
+                            ? action.buttonLabel
+                            : "Connect Rabby or MetaMask above to claim directly on-chain"
+                        }
+                        className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed shrink-0"
+                      >
+                        {st?.loading ? "Signing…" : action.buttonLabel}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Stuck Pending Nonces 1-Click Unblocker */}
+          {evmScan && evmScan.stuckNonces && evmScan.stuckNonces.length > 0 && (
+            <div className="border-b border-amber-500/20 bg-amber-500/[0.05] divide-y divide-amber-500/10">
+              {evmScan.stuckNonces.map((stuck) => {
+                const st = nonceFixMap[stuck.chainId];
+                return (
+                  <div
+                    key={stuck.chainId}
+                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <span className="text-amber-300 font-medium">
+                        Stuck Pending Tx on {stuck.chainName}
+                      </span>
+                      <span className="ml-2.5 font-mono text-zinc-400">
+                        {stuck.stuckCount} pending blocking nonce #{stuck.latestNonce}
+                      </span>
+                      {st?.error && (
+                        <div className="text-[11px] font-mono text-rose-400 mt-0.5">{st.error}</div>
+                      )}
+                      {st?.txHash && (
+                        <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                          {st.explorerTxUrl ? (
+                            <a
+                              href={st.explorerTxUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline inline-flex items-center gap-0.5"
+                            >
+                              <span>Cancel tx {shortAddr(st.txHash, 8, 6)}</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <span>Cancel tx {shortAddr(st.txHash, 8, 6)}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelStuckNonce(stuck)}
+                      disabled={!activeEvmWallet || st?.loading}
+                      className="h-7 px-3 rounded-md bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {st?.loading ? "Cancelling…" : `Cancel Nonce #${stuck.latestNonce}`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 1-Click OpenSea Instant-Sell NFTs (Anti-Honeypot & On-Chain Buyer Funded!) */}
+          {evmScan &&
+            evmScan.nftOffers &&
+            evmScan.nftOffers.some((o) => o.isLiveOffer && o.orderHash && o.tokenId) && (
+              <div className="border-b border-white/[0.07] bg-emerald-500/[0.03]">
+                <div className="px-5 py-2.5 border-b border-white/[0.05] flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                  <span>1-Click Instant-Sell NFT Bids (Verified Funded on OpenSea)</span>
+                  <span className="text-emerald-400 tabular-nums">
+                    ${evmScan.nftOffersUsd.toFixed(2)}
+                  </span>
+                </div>
+                <div className="divide-y divide-white/[0.045]">
+                  {evmScan.nftOffers
+                    .filter((o) => o.isLiveOffer && o.orderHash && o.tokenId)
+                    .map((offer) => {
+                      const st = nftSellMap[offer.id];
+                      return (
+                        <div
+                          key={offer.id}
+                          className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02]"
+                        >
+                          <div>
+                            <span className="text-white font-medium">{offer.collectionName}</span>
+                            <span className="ml-2 font-mono text-zinc-500">{offer.chainName}</span>
+                            <span className="ml-2.5 font-mono text-emerald-400 tabular-nums">
+                              +{offer.unitOfferNative.toFixed(4)} {offer.nativeSymbol} ($
+                              {(offer.totalUsd / Math.max(1, offer.sellableCount)).toFixed(2)})
+                            </span>
+                            {typeof offer.feePercent === "number" && (
+                              <span className="ml-2 font-mono text-[11px] text-zinc-500">
+                                {offer.feePercent}% fee · buyer funded
+                              </span>
+                            )}
+                            {st?.error && (
+                              <div className="text-[11px] font-mono text-rose-400 mt-0.5">
+                                {st.error}
+                              </div>
+                            )}
+                            {st?.txHash && (
+                              <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                                {st.explorerTxUrl ? (
+                                  <a
+                                    href={st.explorerTxUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="underline inline-flex items-center gap-0.5"
+                                  >
+                                    <span>Sold {shortAddr(st.txHash, 8, 6)}</span>
+                                    <ArrowUpRight className="w-3 h-3" />
+                                  </a>
+                                ) : (
+                                  <span>Sold {shortAddr(st.txHash, 8, 6)}</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSellEvmNft(offer)}
+                            disabled={!activeEvmWallet || st?.loading}
+                            className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            {st?.loading ? "Signing…" : `Instant Sell #${offer.tokenId}`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+          {!isRecoverMode && (
+            <>
+              <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-3 border-b border-white/[0.07]">
+                <select
+                  value={evmDestChain}
+                  onChange={(e) => setEvmDestChain(Number(e.target.value))}
+                  className="h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-200 focus:outline-none focus:border-white/30"
+                >
+                  {DEST_EVM_CHAINS.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={evmDestAddr}
+                  onChange={(e) => setEvmDestAddr(e.target.value)}
+                  placeholder="Recipient 0x... (defaults to connected wallet)"
+                  className="h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/30"
+                />
+              </div>
+
+              {/* EIP-5792 1-Signature Same-Chain Batch Strip (when sending multiple tokens to another 0x address) */}
+              {batchableEvmChains.length > 0 && (
+                <div className="px-5 py-3 border-b border-white/[0.07] bg-white/[0.015] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+                    <span>EIP-5792 1-Popup Chain Batch (send all tokens on a chain to Recipient 0x...)</span>
+                    {(!evmDestAddr.trim() || evmDestAddr.trim().toLowerCase() === evmAddr.toLowerCase()) && (
+                      <span className="text-zinc-500">Enter a different Recipient 0x above to enable</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {batchableEvmChains.slice(0, 6).map((c) => {
+                      const st = chainBatchMap[c.chainId];
+                      const canBatch =
+                        Boolean(activeEvmWallet) &&
+                        /^0x[a-fA-F0-9]{40}$/.test(evmDestAddr.trim()) &&
+                        evmDestAddr.trim().toLowerCase() !== evmAddr.toLowerCase();
+                      return (
+                        <div key={c.chainId} className="inline-flex flex-col gap-0.5">
+                          <button
+                            type="button"
+                            disabled={!canBatch || st?.loading}
+                            onClick={() => handleBatchSendEvmChain(c.chainId, c.holdings)}
+                            className="h-7 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-[11px] font-mono text-zinc-200 transition cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            {st?.loading
+                              ? "Batching…"
+                              : `${c.chainName} (${c.holdings.length} tokens · $${c.totalUsd.toFixed(2)})`}
+                          </button>
+                          {st?.note && <span className="text-[10px] font-mono text-emerald-400">{st.note}</span>}
+                          {st?.error && <span className="text-[10px] font-mono text-rose-400">{st.error}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {evmScan ? (
+                <div className="divide-y divide-white/[0.045] max-h-96 overflow-y-auto">
+                  {evmScan.holdings.map((h, idx) => {
+                    const key = `${h.chainKey}:${h.tokenAddress || "native"}`;
+                    const st = evmTxMap[key];
+                    const effectiveDest = (evmDestAddr.trim() || evmAddr).toLowerCase();
+                    const isAlreadyOnTarget =
+                      h.chainId === evmDestChain &&
+                      h.isNative &&
+                      Boolean(evmAddr) &&
+                      effectiveDest === evmAddr.toLowerCase();
+                    const isSyntheticRow = h.rawBalance === "0" || h.chainId <= 0;
+                    const destValid =
+                      !evmDestAddr.trim() || /^0x[a-fA-F0-9]{40}$/.test(evmDestAddr.trim());
+                    return (
+                      <div
+                        key={`${key}:${idx}`}
+                        className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.02]"
+                      >
+                        <div className="text-xs">
+                          <span className="text-zinc-100 font-medium">{h.chainName}</span>
+                          <span className="ml-2.5 font-mono text-zinc-400">
+                            {h.balance < 0.0001 ? h.balance.toExponential(2) : h.balance.toFixed(5)}{" "}
+                            {h.symbol}
+                          </span>
+                          <span className="ml-2 font-mono text-emerald-400">
+                            ${h.usdValue.toFixed(2)}
+                          </span>
+                          {st?.error && (
+                            <div className="text-[11px] font-mono text-rose-400 mt-0.5">{st.error}</div>
+                          )}
+                          {st?.txHash && (
+                            <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                              {st.explorerTxUrl ? (
+                                <a
+                                  href={st.explorerTxUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="underline inline-flex items-center gap-0.5"
+                                >
+                                  <span>Tx {shortAddr(st.txHash, 8, 6)}</span>
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </a>
+                              ) : (
+                                <span>Tx {shortAddr(st.txHash, 8, 6)}</span>
+                              )}
+                              {st.routeProvider ? ` · ${st.routeProvider}` : ""}
+                            </div>
+                          )}
+                        </div>
+                        {isSyntheticRow || (h.chainId !== evmDestChain && !h.relaySupported) ? (
+                          <a
+                            href={h.explorerAddr}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-xs font-mono text-zinc-500 hover:text-zinc-200 inline-flex items-center gap-1"
+                          >
+                            Explorer
+                            <ArrowUpRight className="w-3 h-3" />
+                          </a>
+                        ) : isAlreadyOnTarget ? (
+                          <span className="text-[11px] font-mono text-zinc-600">On target</span>
+                        ) : (
+                          <button
+                            onClick={() => handleSweepSingleEvm(h)}
+                            disabled={!activeEvmWallet || !destValid || st?.loading || h.usdValue < 0.2}
+                            className="h-7 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.16] disabled:opacity-35 text-zinc-100 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            {st?.loading
+                              ? "Signing…"
+                              : h.chainId === evmDestChain
+                                ? "Send"
+                                : "Bridge"}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="p-10 text-center text-xs text-zinc-500">
+                  Connect Rabby or MetaMask to consolidate balances across 100+ EVM chains.
+                </div>
+              )}
+            </>
+          )}
+
+          {isRecoverMode &&
+            claimableEvmHidden.length === 0 &&
+            !(evmScan?.stuckNonces && evmScan.stuckNonces.length > 0) &&
+            !(
+              evmScan?.nftOffers &&
+              evmScan.nftOffers.some((o) => o.isLiveOffer && o.orderHash && o.tokenId)
+            ) && (
+              <div className="p-8 text-center space-y-3">
+                <p className="text-xs font-mono text-zinc-400">
+                  {evmScan
+                    ? "No 1-click on-chain claims pending on this EVM address."
+                    : "Connect Rabby or MetaMask above to check 1-click EVM claims."}
+                </p>
+                {onSwitchToEmpty && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToEmpty}
+                    className="h-8 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 transition cursor-pointer"
+                  >
+                    Want to bridge or drain regular wallet tokens? Switch to Empty Wallet →
+                  </button>
+                )}
+              </div>
+            )}
+        </div>
+      )}
+
+      {/* === STARKNET === */}
+      {eco === "starknet" && (
+        <div className="dz-surface rounded-xl p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
+            <div>
+              <h3 className="text-sm font-medium text-white">Starknet 1-Click Multicall</h3>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Removes JediSwap LP, swaps tokens to USDC via AVNU, and optionally bridges via
+                Layerswap in one wallet approval.
+              </p>
+            </div>
+            {snAddr ? (
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg">
+                  {activeSnWallet?.name} · {shortAddr(snAddr, 8, 6)}
+                </span>
+                <button
+                  onClick={handleDisconnectSn}
+                  title="Disconnect wallet"
+                  className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : snWallets.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {snWallets.map((w) => (
+                  <button
+                    key={w.id}
+                    onClick={() => handleConnectSn(w)}
+                    disabled={snLoading}
+                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-medium cursor-pointer"
+                  >
+                    {snLoading ? "Connecting…" : `Connect ${w.name}`}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs font-mono text-zinc-500">No Starknet wallet detected</span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+            <div className="space-y-3">
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snIncludeBridge}
+                  onChange={(e) => setSnIncludeBridge(e.target.checked)}
+                  className="accent-white"
+                />
+                <span>Bridge USDC → Arbitrum ETH via Layerswap (~$0.018)</span>
+              </label>
+              {snIncludeBridge && (
+                <input
+                  type="text"
+                  value={snBridgeDest}
+                  onChange={(e) => setSnBridgeDest(e.target.value)}
+                  placeholder="Destination Arbitrum 0x..."
+                  className="w-full h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/30"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="text-xs font-mono text-zinc-400">
+                <div>Liquid ${(snScan?.totalLiquidUsd || 0).toFixed(2)}</div>
+                <div>LP ${(snScan?.totalLpUsd || 0).toFixed(2)}</div>
+              </div>
+              <button
+                onClick={handleRunSnSweep}
+                disabled={!activeSnWallet || !snScan || snSweeping || snScan.totalUsd < 0.1}
+                className="h-9 px-4 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-medium text-xs cursor-pointer disabled:cursor-not-allowed"
+              >
+                {snSweeping ? "Building…" : "Execute Multicall"}
+              </button>
+            </div>
+          </div>
+
+          {snScan && snScan.strkGasBalance < 0.05 && (
+            <div className="rounded-lg bg-amber-500/[0.06] border border-amber-500/20 px-3.5 py-2.5 text-[11px] font-mono text-amber-200/90">
+              Low STRK gas ({snScan.strkGasBalance.toFixed(3)} STRK) — select USDC or ETH as the gas
+              token inside your Argent X / Braavos popup (AVNU Paymaster).
+            </div>
+          )}
+
+          {snError && <div className="text-xs font-mono text-rose-400">{snError}</div>}
+          {snResult && (
+            <div className="text-xs font-mono text-emerald-400 flex items-center justify-between">
+              <span>Submitted ({snResult.callCount} calls)</span>
+              <a
+                href={`https://voyager.online/tx/${snResult.txHash}`}
+                target="_blank"
+                rel="noreferrer"
+                className="underline inline-flex items-center gap-1"
+              >
+                Voyager
+                <ArrowUpRight className="w-3 h-3" />
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Safety & Rent Recovery FAQ (Sol Incinerator-style trust cues) */}
+      <div className="dz-surface rounded-xl overflow-hidden">
+        <div className="px-5 py-3 border-b border-white/[0.06] text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+          Safety &amp; Rent FAQ
+        </div>
+        <div className="divide-y divide-white/[0.05]">
+          {RECLAIM_FAQ.map((item, i) => {
+            const isOpen = openFaq === i;
+            return (
+              <div key={item.q}>
+                <button
+                  type="button"
+                  onClick={() => setOpenFaq(isOpen ? null : i)}
+                  className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left text-xs text-zinc-200 hover:bg-white/[0.02] transition cursor-pointer"
+                >
+                  <span className="font-medium">{item.q}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-zinc-500 transition-transform shrink-0 ${
+                      isOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                {isOpen && (
+                  <div className="px-5 pb-3.5 text-xs text-zinc-400 leading-relaxed">{item.a}</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Pro Burn Mode Safety Dialog (@ui-sdk/react/dialog) */}
+      <Dialog open={proWarningOpen} onOpenChange={setProWarningOpen}>
+        <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
+        <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0e0e12] border border-amber-500/30 p-6 space-y-4 text-zinc-100 focus:outline-none">
+            <CornerTicks />
+            <div className="flex items-center gap-2.5 text-amber-400">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <DialogTitle className="font-display text-base font-semibold text-white">
+                Enable Pro Burn Mode?
+              </DialogTitle>
+            </div>
+            <DialogDescription className="text-xs text-zinc-400 leading-relaxed space-y-2">
+              <span className="block">
+                Pro Burn Mode unlocks burning low-value spam tokens (&lt;$0.25) so their token
+                accounts can be closed to recover ~0.00204 SOL rent each.
+              </span>
+              <span className="block text-zinc-300">
+                Burning is permanent and irreversible. NFTs, collectibles, liquid tokens (&ge;$0.25),
+                and frozen tokens remain strictly locked.
+              </span>
+            </DialogDescription>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <DialogClose className="h-8 px-3 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer">
+                Stay in Safe Mode
+              </DialogClose>
+              <button
+                type="button"
+                onClick={() => {
+                  setProBurnMode(true);
+                  setProWarningOpen(false);
+                }}
+                className="h-8 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs cursor-pointer"
+              >
+                Enable Pro Burn
+              </button>
+            </div>
+          </DialogContent>
+        </DialogViewport>
+      </Dialog>
+    </div>
+  );
+}

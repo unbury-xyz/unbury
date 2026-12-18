@@ -1,0 +1,32 @@
+{
+  "collectors": {
+    "evm": "0x0000000000000000000000000000000000000000",
+    "solana": "",
+    "sui": "",
+    "aptos": "",
+    "btc": "",
+    "cosmos": {
+      "cosmos": "",
+      "osmosis": "",
+      "celestia": ""
+    }
+  },
+  "target": {
+    "chain": "arbitrum",
+    "token": "ETH"
+  },
+  "starknetToEvm": true,
+  "protect": [],
+  "burnDust": false,
+  "maxBurnUsd": 0.01,
+  "minUsd": 0.3,
+  "withdrawDefi": true,
+  "claimRewards": true,
+  "derivation": {
+    "evmAccountCount": 3,
+    "solanaAccountCount": 2,
+    "suiAccountCount": 1,
+    "aptosAccountCount": 1
+  },
+  "concurrency": 4
+}
