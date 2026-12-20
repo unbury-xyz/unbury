@@ -9,10 +9,15 @@
 </p>
 
 <p align="center">
+  <a href="https://unbury-xyz.vercel.app"><img src="https://img.shields.io/badge/Live%20App-unbury--xyz.vercel.app-10b981?style=flat" alt="Live App" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-34d399.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Ecosystems-7%20(100%2B%20Chains)-38bdf8.svg" alt="7 Ecosystems" />
   <img src="https://img.shields.io/badge/Web%20Mode-0%20Private%20Keys-10b981.svg" alt="Zero Private Keys" />
   <img src="https://img.shields.io/badge/Solana%20Rent%20Fee-1.5%25%20(0%25%20Self--Host)-a1a1aa.svg" alt="Transparent Fee" />
+</p>
+
+<p align="center">
+  <a href="https://unbury-xyz.vercel.app"><strong>Launch Live App →</strong></a>
 </p>
 
 **Unbury** digs up forgotten crypto that standard wallet UIs hide — unclaimed airdrops, stuck cross-chain bridges, owned Gnosis Safes, Blur/Magic Eden/Tensor escrows, Lido &amp; EigenLayer withdrawal queues, Uniswap v3 uncollected fees, Pendle positions, Solana native stakes, Pyth/Marginfi/Drift/OpenBook rent, and verified live NFT instant-sell bids across **7 ecosystems**.
