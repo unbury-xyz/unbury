@@ -33,7 +33,7 @@ import type {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 async function mapWithConcurrency<T, R>(
   items: T[],
