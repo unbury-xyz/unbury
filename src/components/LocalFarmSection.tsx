@@ -370,9 +370,9 @@ export function LocalFarmSection() {
   };
 
   // =========================================================================
-  // PUBLIC WEB VIEW (localFarmMode === false): Explain Local Studio & CLI
+  // PUBLIC WEB VIEW (default until localFarmMode === true on 127.0.0.1)
   // =========================================================================
-  if (localMode === false) {
+  if (localMode !== true) {
     return (
       <div id="open-source-audit" className="max-w-3xl mx-auto space-y-8 dz-fade-up">
         <div className="space-y-2">
@@ -384,7 +384,7 @@ export function LocalFarmSection() {
             Multi-Wallet Batch Studio (Up to 50 Wallets)
           </h2>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            Run DustZero locally on your own Mac, Windows, or Linux machine to unlock the visual
+            Run Unbury locally on your own Mac, Windows, or Linux machine to unlock the visual
             auto-sweep studio — zero browser popups, full DeFi auto-withdraw, Jupiter SPL→SOL swaps,
             Relay/Gas.zip/LI.FI bridging, Starknet Paymaster + Layerswap, and AES-256-GCM vault
             encryption.

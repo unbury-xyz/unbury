@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  serverExternalPackages: ["starknet", "@solana/web3.js", "@solana/spl-token"],
+  serverExternalPackages: ["@solana/web3.js", "@solana/spl-token"],
   async headers() {
     return [
       {

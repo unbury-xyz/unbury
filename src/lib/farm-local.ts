@@ -17,7 +17,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 export function assertLocalRequest(req: NextRequest): string | null {
   if (!isLocalModeEnabled()) {
-    return "Farm Mode is disabled on this server. Run DustZero locally with `npm run local`.";
+    return "Farm Mode is disabled on this server. Run Unbury locally with `npm run local`.";
   }
   const host = (req.headers.get("host") || "").toLowerCase();
   const hostname = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];

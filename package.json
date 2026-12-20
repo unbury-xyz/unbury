@@ -52,6 +52,14 @@
     "starknet": "^11.14.2",
     "viem": "^2.28.0"
   },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "overrides": {
+    "rpc-websockets": {
+      "uuid": "^11.1.0"
+    }
+  },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.7",
     "@types/node": "^22.15.0",
