@@ -7,6 +7,7 @@
 interface PriceCache {
   prices: Record<string, number>;
   updatedAt: number;
+  liveSol: boolean;
 }
 
 const FALLBACK_PRICES: Record<string, number> = {
@@ -54,6 +55,8 @@ const FALLBACK_PRICES: Record<string, number> = {
 };
 
 let cache: PriceCache | null = null;
+let pending: Promise<Record<string, number>> | undefined;
+export const hasLiveSolPrice = () => !!cache?.liveSol && Date.now() - cache.updatedAt < CACHE_TTL_MS;
 const CACHE_TTL_MS = 60_000;
 
 export async function getCorePrices(): Promise<Record<string, number>> {
@@ -61,6 +64,15 @@ export async function getCorePrices(): Promise<Record<string, number>> {
     return cache.prices;
   }
 
+  // All wallets in a batch share one refresh, including simultaneous cold starts.
+  pending ??= refreshPrices().finally(() => {
+    pending = undefined;
+  });
+  return pending;
+}
+
+async function refreshPrices() {
+  let liveSol = false;
   const merged = { ...FALLBACK_PRICES };
   const ids = Object.keys(FALLBACK_PRICES).join(",");
 
@@ -69,7 +81,7 @@ export async function getCorePrices(): Promise<Record<string, number>> {
     const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(
       `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd`,
-      { signal: controller.signal, cache: "no-store" }
+      { signal: controller.signal, cache: "no-store" },
     );
     clearTimeout(timer);
 
@@ -78,6 +90,7 @@ export async function getCorePrices(): Promise<Record<string, number>> {
       for (const [id, data] of Object.entries(json)) {
         if (typeof data?.usd === "number" && data.usd > 0) {
           merged[id] = data.usd;
+          if (id === "solana") liveSol = true;
         }
       }
     }
@@ -118,9 +131,12 @@ export async function getCorePrices(): Promise<Record<string, number>> {
               (t.symbol || "").toUpperCase() === sym &&
               (t.blockchain || "").toLowerCase().includes(chain) &&
               typeof t.price === "number" &&
-              t.price > 0
+              t.price > 0,
           );
-          if (hit?.price) merged[cgId] = hit.price;
+          if (hit?.price) {
+            merged[cgId] = hit.price;
+            if (cgId === "solana") liveSol = true;
+          }
         }
       } catch {
         // ignore
@@ -136,14 +152,19 @@ export async function getCorePrices(): Promise<Record<string, number>> {
           "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
           "DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7",
         ];
-        const res = await fetch(
-          `https://lite-api.jup.ag/price/v3?ids=${jupIds.join(",")}`,
-          { signal: AbortSignal.timeout(4500), cache: "no-store" }
-        );
+        const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${jupIds.join(",")}`, {
+          signal: AbortSignal.timeout(4500),
+          cache: "no-store",
+        });
         if (!res.ok) return;
         const json = (await res.json()) as Record<string, { usdPrice?: number }>;
-        if (json[jupIds[0]]?.usdPrice) merged.solana = Number(json[jupIds[0]].usdPrice);
-        if (json[jupIds[1]]?.usdPrice) merged["jupiter-exchange-solana"] = Number(json[jupIds[1]].usdPrice);
+        const livePrice = Number(json[jupIds[0]]?.usdPrice);
+        if (Number.isFinite(livePrice) && livePrice > 0) {
+          merged.solana = livePrice;
+          liveSol = true;
+        }
+        if (json[jupIds[1]]?.usdPrice)
+          merged["jupiter-exchange-solana"] = Number(json[jupIds[1]].usdPrice);
         if (json[jupIds[2]]?.usdPrice) merged.bonk = Number(json[jupIds[2]].usdPrice);
         if (json[jupIds[3]]?.usdPrice) merged["magic-eden"] = Number(json[jupIds[3]].usdPrice);
         if (json[jupIds[4]]?.usdPrice) merged.raydium = Number(json[jupIds[4]].usdPrice);
@@ -154,14 +175,14 @@ export async function getCorePrices(): Promise<Record<string, number>> {
     })(),
   ]);
 
-  cache = { prices: merged, updatedAt: Date.now() };
+  cache = { prices: merged, liveSol, updatedAt: Date.now() };
   return merged;
 }
 
 export async function getSolanaMintPrices(
-  mints: string[]
-): Promise<Record<string, { price: number; symbol?: string }>> {
-  const result: Record<string, { price: number; symbol?: string }> = {};
+  mints: string[],
+): Promise<Record<string, { price: number; symbol?: string; live?: boolean }>> {
+  const result: Record<string, { price: number; symbol?: string; live?: boolean }> = {};
   const unique = Array.from(new Set(mints.filter(Boolean))).slice(0, 500);
   if (unique.length === 0) return result;
 
@@ -196,8 +217,7 @@ export async function getSolanaMintPrices(
     const k = known[m];
     if (k) {
       const fallbackPx =
-        k.fixedUsd ??
-        (k.cgId ? core[k.cgId] || 0 : k.solMultiplier ? solBase * k.solMultiplier : 0);
+        k.fixedUsd ?? (k.cgId ? core[k.cgId] || 0 : k.solMultiplier ? solBase * k.solMultiplier : 0);
       result[m] = { price: fallbackPx, symbol: k.symbol };
     }
   }
@@ -214,10 +234,10 @@ export async function getSolanaMintPrices(
       while (idx < chunks.length) {
         const chunk = chunks[idx++];
         try {
-          const res = await fetch(
-            `https://lite-api.jup.ag/price/v3?ids=${chunk.join(",")}`,
-            { signal: AbortSignal.timeout(5000), cache: "no-store" }
-          );
+          const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${chunk.join(",")}`, {
+            signal: AbortSignal.timeout(5000),
+            cache: "no-store",
+          });
           if (res.ok) {
             const json = (await res.json()) as Record<
               string,
@@ -226,8 +246,12 @@ export async function getSolanaMintPrices(
             for (const [mint, info] of Object.entries(json || {})) {
               const p = Number(info?.usdPrice ?? info?.price ?? 0);
               const liq = Number(info?.liquidity ?? 0);
-              if (Number.isFinite(p) && p > 0 && (liq >= 500 || Boolean(known[mint]) || info?.liquidity === undefined)) {
-                result[mint] = { price: p, symbol: result[mint]?.symbol };
+              if (
+                Number.isFinite(p) &&
+                p > 0 &&
+                (liq >= 500 || Boolean(known[mint]) || info?.liquidity === undefined)
+              ) {
+                result[mint] = { price: p, symbol: result[mint]?.symbol, live: true };
               }
             }
           }
@@ -235,7 +259,7 @@ export async function getSolanaMintPrices(
           // ignore transient chunk error
         }
       }
-    })
+    }),
   );
 
   // Secondary fallback & symbol enrichment via DexScreener:
@@ -253,10 +277,10 @@ export async function getSolanaMintPrices(
     await Promise.all(
       dexChunks.map(async (chunk) => {
         try {
-          const res = await fetch(
-            `https://api.dexscreener.com/tokens/v1/solana/${chunk.join(",")}`,
-            { signal: AbortSignal.timeout(4000), cache: "no-store" }
-          );
+          const res = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${chunk.join(",")}`, {
+            signal: AbortSignal.timeout(4000),
+            cache: "no-store",
+          });
           if (!res.ok) return;
           const pairs = (await res.json()) as Array<{
             baseToken?: { address?: string; symbol?: string };
@@ -281,16 +305,16 @@ export async function getSolanaMintPrices(
           for (const [m, info] of bestByMint.entries()) {
             const cur = result[m];
             const sym = cur?.symbol || info.sym;
-            if ((!cur || cur.price <= 0) && info.price > 0 && info.liq >= 500) {
-              result[m] = { price: info.price, symbol: sym };
+            if (!cur?.live && info.price > 0 && Number.isFinite(info.price) && info.liq >= 500) {
+              result[m] = { price: info.price, symbol: sym, live: true };
             } else if (cur && !cur.symbol && sym) {
-              result[m] = { price: cur.price, symbol: sym };
+              result[m] = { ...cur, symbol: sym };
             }
           }
         } catch {
           // ignore DexScreener hiccup
         }
-      })
+      }),
     );
   }
 

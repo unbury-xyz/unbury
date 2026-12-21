@@ -25,6 +25,7 @@ export interface EvmTokenHolding {
   rawBalance: string;
   balance: number;
   priceUsd: number;
+  nativePriceUsd?:number;
   usdValue: number;
   isNative: boolean;
   relaySupported: boolean;
@@ -141,7 +142,10 @@ export interface EvmProtocolPosition {
   category: string;
   usdValue: number;
   isLocked?: boolean;
+  lockedUsd?: number;
+  actionUsd?: number;
   unlockIso?: string | null;
+  unlockDates?:string[];
   withdrawAction?: EvmDefiWithdrawAction;
 }
 
@@ -182,6 +186,7 @@ export interface StuckNonceItem {
 export interface EvmAddressScan {
   address: string;
   chainsScanned: number;
+  gasPricesUsd?:Record<number,number>;
   chainsWithBalance: number;
   totalUsd: number;
   holdings: EvmTokenHolding[];
@@ -198,6 +203,9 @@ export interface EvmAddressScan {
   airdropsVestingUsd: number;
   activityArchaeology: {
     enabled: boolean;
+    partial?: boolean;
+    issues?: string[];
+    requests?: number;
     chainsAudited: string[];
     totalTransfersScanned: number;
     earliestDate: string | null;
@@ -261,6 +269,7 @@ export interface SolanaProtocolPosition {
   totalUsd: number;
   url: string;
   isLocked?: boolean;
+  unlockIso?: string;
   stakeAction?: SolanaStakeAction;
 }
 
@@ -298,6 +307,9 @@ export interface SolanaAddressScan {
   airdropsVestingUsd: number;
   activityArchaeology: {
     enabled: boolean;
+    partial?: boolean;
+    issues?: string[];
+    requests?: number;
     totalLifetimeTxs: number;
     sampledTxs: number;
     earliestDate: string | null;
@@ -361,6 +373,8 @@ export interface BitcoinAddressScan {
   address: string;
   addressType: "taproot" | "segwit" | "nested_segwit" | "legacy";
   totalSats: number;
+  confirmedSats?: number;
+  utxoSource?: "mempool" | "blockstream" | "unavailable";
   spendableSats: number;
   protectedOrdinalsSats: number;
   totalUtxos: number;
@@ -381,6 +395,7 @@ export interface SuiAddressScan {
   address: string;
   suiBalance: number;
   stakedSui: number;
+  stakedUsd?: number;
   kioskProfitsSui?: number;
   tokens: Array<{ symbol: string; coinType: string; balance: number; usdValue: number }>;
   protocolObjects?: Array<{ type: string; count: number }>;
@@ -444,6 +459,7 @@ export interface AiContractVerdict {
 export interface AiDetectiveReport {
   mode: "deepseek_ai" | "deterministic";
   model?: string;
+  tokens?: {input:number;output:number};
   headline: string;
   verdict: "high_value" | "recoverable" | "locked_only" | "clean";
   priorityActions: RecoveryActionItem[];
@@ -460,6 +476,12 @@ export interface UnifiedScanSummary {
   deepHistoryNote?: string;
   recoveryReport?: AiDetectiveReport;
   totalAddresses: number;
+  hiddenUsd: number;
+  claimableUsd: number;
+  reviewUsd: number;
+  regularLiquidUsd: number;
+  creditsUsed?: number;
+  retryAddresses?: string[];
   totalFoundUsd: number;
   withdrawableNowUsd: number;
   lockedUsd: number;

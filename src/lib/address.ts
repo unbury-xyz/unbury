@@ -182,7 +182,9 @@ export function parsePublicAddressList(text: string): {
     }
   }
 
-  return { addresses, rejectedCount, seedWarning };
+  // An unqualified Move address already requests all three probes.
+  const auto = new Set(addresses.filter(a => a.ecosystem === "hex64").map(a => a.normalized));
+  return { addresses: addresses.filter(a => a.ecosystem === "hex64" || !auto.has(a.normalized)), rejectedCount, seedWarning };
 }
 
 export function shortAddr(addr: string, head = 6, tail = 4): string {

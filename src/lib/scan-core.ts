@@ -1,13 +1,9 @@
 import type { NextRequest } from "next/server";
 import { resolveArchiveAlchemyKey, resolveArchiveSolanaRpc } from "@/config/chains";
 import { parsePublicAddressList } from "@/lib/address";
-import { getCorePrices } from "@/lib/prices";
-import {
-  PRO_COOKIE_NAME,
-  refundProCredits,
-  reserveProCredits,
-  resolveActiveProPass,
-} from "@/lib/pro-pass";
+import type { ParsedAddress, UnifiedScanSummary } from "./types";
+import { runAiOnChainDetective } from "./ai-detective";
+import { PRO_COOKIE_NAME, settleCompleted, unpaidCount, resolveActiveProPass } from "@/lib/pro-pass";
 import {
   checkDailyDeepLimit,
   checkRateLimit,
@@ -15,22 +11,15 @@ import {
   getRateLimitConfig,
 } from "@/lib/rate-limit";
 import { enforceTurnstileForScan } from "@/lib/turnstile";
-import type {
-  AptosAddressScan,
-  BitcoinAddressScan,
-  CosmosAddressScan,
-  EvmAddressScan,
-  ParsedAddress,
-  SolanaAddressScan,
-  StarknetAddressScan,
-  SuiAddressScan,
-  UnifiedScanSummary,
-} from "@/lib/types";
+import { buildSummary } from "./summary";
+export async function assembleUnifiedSummary(params: Parameters<typeof buildSummary>[0]) {
+  return buildSummary(params);
+}
 
 export async function mapWithConcurrency<T, R>(
   items: T[],
   concurrency: number,
-  fn: (item: T) => Promise<R>
+  fn: (item: T) => Promise<R>,
 ): Promise<R[]> {
   if (items.length === 0) return [];
   const results = new Array<R>(items.length);
@@ -56,7 +45,8 @@ export interface PreparedScanContext {
   deepHistoryNote?: string;
   rlRemaining: number;
   turnstileSetCookie?: string;
-  reservedPro?: { passId: string; amount: number };
+  paid?: { passId: string; job: string };
+  startedAt: number;
 }
 
 export interface RejectedScanContext {
@@ -67,12 +57,13 @@ export interface RejectedScanContext {
 }
 
 /**
- * Shared validation, rate-limiting, Cloudflare Turnstile check, and atomic Pro Pass credit
- * reservation used identically by both `/api/scan` and `/api/scan/stream`.
+ * Shared validation, rate-limiting, Cloudflare Turnstile check, and Pro Pass credit
+ * preflight used identically by both `/api/scan` and `/api/scan/stream`.
  */
 export async function prepareScanRequest(
-  req: NextRequest
+  req: NextRequest,
 ): Promise<PreparedScanContext | RejectedScanContext> {
+  const startedAt = Date.now();
   const ip = extractClientIp(req.headers);
   const rl = await checkRateLimit(`scan:${ip}`);
   if (!rl.allowed) {
@@ -127,7 +118,7 @@ export async function prepareScanRequest(
 
   const activePro = await resolveActiveProPass(
     req.cookies.get(PRO_COOKIE_NAME)?.value,
-    req.headers.get("x-pro-token")
+    req.headers.get("x-pro-token"),
   );
   const { freeMaxAddresses, proMaxAddresses } = getRateLimitConfig();
   const maxAllowed = activePro ? Math.min(activePro.maxWallets, proMaxAddresses) : freeMaxAddresses;
@@ -139,7 +130,7 @@ export async function prepareScanRequest(
       body: {
         error: activePro
           ? `Deep Research Pass supports up to ${cap} addresses per batch scan.`
-          : `Free scan supports up to ${freeMaxAddresses} wallets at once. Unlock Deep Research ($3 once for all 7 ecosystems) for up to ${proMaxAddresses} wallets.`,
+          : `Free scan supports up to ${freeMaxAddresses} wallets at once. Unlock Deep Research ($3 for 50 EVM/Solana archive credits) for up to ${proMaxAddresses} wallets.`,
         upgradeRequired: !activePro,
       },
     };
@@ -148,9 +139,7 @@ export async function prepareScanRequest(
   const userAlchemyKey = req.headers.get("x-user-alchemy-key");
   const userSolanaRpc = req.headers.get("x-user-solana-rpc");
   const openseaApiKey =
-    req.headers.get("x-user-opensea-key")?.trim() ||
-    process.env.OPENSEA_API_KEY?.trim() ||
-    "";
+    req.headers.get("x-user-opensea-key")?.trim() || process.env.OPENSEA_API_KEY?.trim() || "";
   const byokAlchemy = resolveArchiveAlchemyKey(userAlchemyKey, false);
   const byokSolana = resolveArchiveSolanaRpc(userSolanaRpc, userAlchemyKey, false);
   const hasByok = Boolean(byokAlchemy || byokSolana);
@@ -168,51 +157,67 @@ export async function prepareScanRequest(
     };
   }
 
-  let rpcMode: "free" | "byok" | "server_quota" | "pro_pass" = activePro ? "pro_pass" : "free";
+  let rpcMode: "free" | "byok" | "server_quota" | "pro_pass" = "free";
   let deepHistoryEnabled = false;
   let archiveAlchemyKey = "";
   let archiveSolanaRpc: string | null = null;
   let deepHistoryNote: string | undefined;
-  let reservedPro: { passId: string; amount: number } | undefined;
+  let paid: PreparedScanContext["paid"];
+  const jobHeader = req.headers.get("x-scan-id") || "";
+  const job = /^[a-z0-9-]{12,64}$/i.test(jobHeader) ? jobHeader : crypto.randomUUID();
 
-  if (requestedDeep) {
+  if (requestedDeep && parsed.addresses.some((a) => a.ecosystem === "solana" || a.ecosystem === "evm")) {
     if (hasByok) {
       rpcMode = "byok";
       deepHistoryEnabled = true;
       archiveAlchemyKey = byokAlchemy;
       archiveSolanaRpc = byokSolana;
-    } else if (activePro && activePro.creditsRemaining > 0) {
+    } else if (activePro) {
       const serverHasArchive = Boolean(
-        (process.env.ALCHEMY_API_KEY || process.env.SOLANA_RPC_URL || "").trim()
+        (process.env.ALCHEMY_API_KEY || process.env.SOLANA_RPC_URL || "").trim(),
       );
       if (serverHasArchive) {
-        const reservation = await reserveProCredits(activePro.passId, parsed.addresses.length);
-        if (!reservation.ok) {
+        archiveAlchemyKey = resolveArchiveAlchemyKey(null, true);
+        archiveSolanaRpc = resolveArchiveSolanaRpc(null, null, true);
+        const eligible = parsed.addresses.filter((a) =>
+          a.ecosystem === "evm" ? archiveAlchemyKey : a.ecosystem === "solana" && archiveSolanaRpc,
+        );
+        if (
+          eligible.length > activePro.creditsRemaining &&
+          (await unpaidCount(
+            activePro.passId,
+            job,
+            eligible.map((a) => a.normalized),
+          )) > activePro.creditsRemaining
+        ) {
           return {
             ok: false,
             status: 402,
             body: {
-              error: `You have ${reservation.remaining} Deep Wallet credit${reservation.remaining === 1 ? "" : "s"} remaining, but pasted ${parsed.addresses.length} wallets.`,
+              error: `Only ${activePro.creditsRemaining} credits left for ${eligible.length} archive addresses.`,
               upgradeRequired: true,
             },
           };
         }
-        rpcMode = "pro_pass";
-        deepHistoryEnabled = true;
-        archiveAlchemyKey = resolveArchiveAlchemyKey(null, true);
-        archiveSolanaRpc = resolveArchiveSolanaRpc(null, null, true);
-        reservedPro = { passId: activePro.passId, amount: parsed.addresses.length };
+        if (eligible.length) {
+          rpcMode = "pro_pass";
+          deepHistoryEnabled = true;
+          paid = { passId: activePro.passId, job };
+        }
+        if (eligible.length < parsed.addresses.length)
+          deepHistoryNote =
+            "Only supported EVM and Solana archives use credits. Other addresses use standard coverage.";
       } else {
         deepHistoryNote =
           "Standard 100+ chain scan completed. Server Archive RPC is not configured on this instance.";
       }
     } else {
       const serverHasArchive = Boolean(
-        (process.env.ALCHEMY_API_KEY || process.env.SOLANA_RPC_URL || "").trim()
+        (process.env.ALCHEMY_API_KEY || process.env.SOLANA_RPC_URL || "").trim(),
       );
       if (!serverHasArchive) {
         deepHistoryNote =
-          "Standard free scan completed. Unlock Deep Research ($3 for all 7 ecosystems) or add a free Alchemy/Helius key in RPC settings.";
+          "Standard scan completed. Add an Alchemy or Solana RPC key for archive coverage.";
       } else {
         const daily = await checkDailyDeepLimit(`deep:${ip}`);
         if (daily.allowed) {
@@ -223,8 +228,8 @@ export async function prepareScanRequest(
         } else {
           deepHistoryNote =
             daily.limit === 0
-              ? "Unlock Deep Research ($3 once for all 7 ecosystems & up to 50 wallets) — or add your own RPC key."
-              : `Daily free Deep Research preview (${daily.limit}/day) reached — ran full free scan instead. Unlock Deep Research ($3) for 50 credits across all chains.`;
+              ? "Unlock Deep Research ($3 for 50 archive credits on EVM and Solana) — or add your own RPC key."
+              : `Daily free Deep Research preview (${daily.limit}/day) reached — ran full free scan instead. Unlock Deep Research ($3) for 50 EVM/Solana archive credits.`;
         }
       }
     }
@@ -241,175 +246,73 @@ export async function prepareScanRequest(
     deepHistoryNote,
     rlRemaining: rl.remaining,
     turnstileSetCookie: turnstileCheck.setCookieHeader,
-    reservedPro,
+    paid,
+    startedAt,
   };
 }
 
-export async function rollbackReservedCreditsIfNeeded(
-  reservedPro?: { passId: string; amount: number }
-): Promise<void> {
-  if (!reservedPro) return;
-  try {
-    await refundProCredits(reservedPro.passId, reservedPro.amount);
-  } catch {
-    // best-effort refund
-  }
+export function completedWallets(s: UnifiedScanSummary) {
+  const rows = [...s.evm, ...s.solana];
+  return rows
+    .filter(
+      (r) => r.activityArchaeology?.enabled && !r.activityArchaeology.issues?.length && !r.errors.length,
+    )
+    .map((r) => r.address);
 }
 
-/**
- * Single source of truth for multi-chain USD totals and exact Hidden vs Regular Locked split.
- * Eliminates double-counting and prevents regular EVM DeFi locks from zeroing out claimable airdrops/rent.
- */
-export async function assembleUnifiedSummary(params: {
-  totalAddresses: number;
-  deepHistoryEnabled: boolean;
-  rpcMode: "free" | "byok" | "server_quota" | "pro_pass";
-  deepHistoryNote?: string;
-  evm: EvmAddressScan[];
-  solana: SolanaAddressScan[];
-  starknet: StarknetAddressScan[];
-  bitcoin: BitcoinAddressScan[];
-  sui: SuiAddressScan[];
-  aptos: AptosAddressScan[];
-  cosmos: CosmosAddressScan[];
-}): Promise<UnifiedScanSummary> {
-  const {
-    totalAddresses,
-    deepHistoryEnabled,
-    rpcMode,
-    deepHistoryNote,
-    evm,
-    solana,
-    starknet,
-    bitcoin,
-    sui,
-    aptos,
-    cosmos,
-  } = params;
-
-  const prices = await getCorePrices().catch(() => ({ sui: 1.5 }));
-  const suiPrice = Number(prices.sui || 1.5);
-
-  const hyperliquidUsd = evm.reduce((s, r) => s + (r.hyperliquid?.totalUsd || 0), 0);
-  const evmProtocolsUsd = evm.reduce((s, r) => s + (r.protocolsUsd || 0), 0);
-  const evmHiddenUsd = evm.reduce((s, r) => s + (r.hiddenUsd || 0), 0);
-  const evmNftOffersUsd = evm.reduce((s, r) => s + (r.nftOffersUsd || 0), 0);
-  const solanaNftOffersUsd = solana.reduce((s, r) => s + (r.nftOffersUsd || 0), 0);
-  const nftOffersUsd = evmNftOffersUsd + solanaNftOffersUsd;
-  const evmAirdropsUsd = evm.reduce(
-    (s, r) => s + (r.airdropsClaimableUsd || 0) + (r.airdropsVestingUsd || 0),
-    0
+export function estimateScanCost(
+  archiveCalls: number,
+  tokens: { input: number; output: number } | undefined,
+  rates: number[],
+) {
+  if (rates.length !== 3 || !rates.every((v) => Number.isFinite(v) && v >= 0)) return null;
+  return (
+    archiveCalls * rates[0] + ((tokens?.input || 0) * rates[1] + (tokens?.output || 0) * rates[2]) / 1e6
   );
-  const solanaAirdropsUsd = solana.reduce(
-    (s, r) => s + (r.airdropsClaimableUsd || 0) + (r.airdropsVestingUsd || 0),
-    0
-  );
-  const airdropsUsd = evmAirdropsUsd + solanaAirdropsUsd;
-  const evmUsd = Math.max(
+}
+
+export async function finishScan(
+  req: NextRequest,
+  prep: PreparedScanContext,
+  s: UnifiedScanSummary,
+  closed = () => false,
+) {
+  const done = completedWallets(s);
+  const totalDeep = [...s.evm, ...s.solana].filter((r) => r.activityArchaeology).length;
+  s.deepHistoryEnabled = [...s.evm, ...s.solana].some((r) => r.activityArchaeology?.enabled);
+  if (totalDeep > done.length)
+    s.deepHistoryNote = [
+      s.deepHistoryNote,
+      `Archive checks incomplete for ${totalDeep - done.length} wallet(s). No credit charged for these wallets.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
+  s.recoveryReport = await runAiOnChainDetective(s, { userAiKey: req.headers.get("x-user-ai-key") });
+  if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
+  s.creditsUsed = prep.paid ? await settleCompleted(prep.paid.passId, prep.paid.job, done) : 0;
+  const archiveCalls = [...s.evm, ...s.solana].reduce(
+    (n, r) => n + (r.activityArchaeology?.requests || 0),
     0,
-    evm.reduce((s, r) => s + r.totalUsd, 0) - hyperliquidUsd - evmNftOffersUsd - evmAirdropsUsd
   );
-  const solanaLiquidUsd = solana.reduce((s, r) => s + r.solUsdValue + r.liquidTokensUsd, 0);
-  const solanaRentUsd = solana.reduce((s, r) => s + r.reclaimableRentUsd, 0);
-  const solanaRentSol = solana.reduce((s, r) => s + r.reclaimableRentSol, 0);
-  const solanaEmptyAtas = solana.reduce((s, r) => s + r.emptyAtaCount, 0);
-  const solanaBurnableDust = solana.reduce((s, r) => s + r.burnableDustCount, 0);
-  const solanaJupLockedUsd = solana.reduce((s, r) => s + (r.jupLock?.usdValue || 0), 0);
-  const solanaProtocolsUsd = solana.reduce((s, r) => s + r.protocolPositionsUsd, 0);
-  const starknetLiquidUsd = starknet.reduce((s, r) => s + r.totalLiquidUsd, 0);
-  const starknetLpUsd = starknet.reduce((s, r) => s + r.totalLpUsd, 0);
-  const starknetDefiUsd = starknet.reduce((s, r) => s + r.totalDefiUsd, 0);
-  const bitcoinUsd = bitcoin.reduce((s, r) => s + r.spendableUsd, 0);
-  const suiUsd = sui.reduce((s, r) => s + r.totalUsd, 0);
-  const aptosUsd = aptos.reduce((s, r) => s + r.totalUsd, 0);
-  const cosmosUsd = cosmos.reduce((s, r) => s + r.totalUsd, 0);
-
-  const totalFoundUsd =
-    evmUsd +
-    hyperliquidUsd +
-    solanaLiquidUsd +
-    solanaRentUsd +
-    solanaJupLockedUsd +
-    solanaProtocolsUsd +
-    nftOffersUsd +
-    airdropsUsd +
-    starknetLiquidUsd +
-    starknetLpUsd +
-    starknetDefiUsd +
-    bitcoinUsd +
-    suiUsd +
-    aptosUsd +
-    cosmosUsd;
-
-  // Split locked funds cleanly between Hidden/Unburied vs Regular Wallet/DeFi
-  const evmVestingLockedUsd = evm.reduce((s, r) => s + (r.airdropsVestingUsd || 0), 0);
-  const hlLockedUsd = evm.reduce(
-    (s, r) => s + (r.hyperliquid ? r.hyperliquid.vaultsUsd + r.hyperliquid.stakedHypeUsd : 0),
-    0
-  );
-  const solHiddenLockedUsd = solana.reduce(
-    (s, r) =>
-      s +
-      (r.jupLock && !r.jupLock.isClaimableNow ? r.jupLock.usdValue : 0) +
-      (r.airdropsVestingUsd || 0) +
-      r.protocolPositions
-        .filter((p) => p.isLocked || p.stakeAction?.kind === "deactivate")
-        .reduce((a, p) => a + p.totalUsd, 0),
-    0
-  );
-  const lockedHiddenUsd = evmVestingLockedUsd + hlLockedUsd + solHiddenLockedUsd;
-
-  const evmDefiLockedUsd = evm.reduce(
-    (s, r) => s + r.protocols.filter((p) => p.isLocked).reduce((a, p) => a + p.usdValue, 0),
-    0
-  );
-  const cosmosLockedUsd = cosmos.reduce(
-    (s, r) => s + (r.stakedAmount + r.unbondingAmount) * r.priceUsd,
-    0
-  );
-  const suiLockedUsd = sui.reduce((s, r) => s + r.stakedSui * suiPrice, 0);
-  const lockedRegularUsd = evmDefiLockedUsd + cosmosLockedUsd + suiLockedUsd;
-
-  const lockedUsd = Math.min(totalFoundUsd, lockedHiddenUsd + lockedRegularUsd);
-  const withdrawableNowUsd = Math.max(0, totalFoundUsd - lockedUsd);
-
-  return {
-    scannedAt: new Date().toISOString(),
-    deepHistoryEnabled,
-    rpcMode,
-    deepHistoryNote,
-    totalAddresses,
-    totalFoundUsd,
-    withdrawableNowUsd,
-    lockedUsd,
-    lockedHiddenUsd,
-    lockedRegularUsd,
-    evmUsd,
-    evmProtocolsUsd,
-    evmHiddenUsd,
-    hyperliquidUsd,
-    solanaLiquidUsd,
-    solanaRentUsd,
-    solanaRentSol,
-    solanaEmptyAtas,
-    solanaBurnableDust,
-    solanaJupLockedUsd,
-    solanaProtocolsUsd,
-    nftOffersUsd,
-    airdropsUsd,
-    starknetLiquidUsd,
-    starknetLpUsd,
-    starknetDefiUsd,
-    bitcoinUsd,
-    suiUsd,
-    aptosUsd,
-    cosmosUsd,
-    evm,
-    solana,
-    starknet,
-    bitcoin,
-    sui,
-    aptos,
-    cosmos,
-  };
+  const tokens = s.recoveryReport.tokens;
+  const rates = [
+    process.env.ARCHIVE_REQUEST_USD,
+    process.env.AI_INPUT_USD_PER_MILLION,
+    process.env.AI_OUTPUT_USD_PER_MILLION,
+  ].map((v) => (v?.trim() ? Number(v) : NaN));
+  const estimatedVariableUsd = estimateScanCost(archiveCalls, tokens, rates);
+  if (prep.deepHistoryEnabled)
+    console.info(
+      "unbury.scan",
+      JSON.stringify({
+        wallets: s.totalAddresses,
+        credits: s.creditsUsed,
+        completed: done.length,
+        archiveCalls,
+        tokens,
+        estimatedVariableUsd,
+        elapsedMs: Date.now() - prep.startedAt,
+      }),
+    );
 }

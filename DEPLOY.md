@@ -11,7 +11,9 @@ Unbury deploys cleanly to **Vercel** in ~5 minutes with zero custom infrastructu
    - Go to [Cloudflare Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile), add your domain (e.g. `unbury.xyz` and `*.vercel.app`), choose **Managed**.
    - Copy **`NEXT_PUBLIC_TURNSTILE_SITE_KEY`** and **`TURNSTILE_SECRET_KEY`**.
 3. **Alchemy Spend Cap (Safety guardrail):**
-   - In your Alchemy dashboard, set a hard monthly alert/cap (e.g. `$10–$20/mo`) on your API key. With `DEEP_HISTORY_DAILY_LIMIT_PER_IP=0`, each `$3` Deep Pass costs `< $0.20` worst-case (~93%+ margin).
+   - Set usage alerts in the provider dashboard. Request volume depends on archive depth, batch size, available providers and retries.
+   - For optional cost estimates set `ARCHIVE_REQUEST_USD`, `AI_INPUT_USD_PER_MILLION` and `AI_OUTPUT_USD_PER_MILLION` to the appropriate rates. The `unbury.scan` log reports aggregate counters, elapsed time, charged wallets and an estimate for counted archive RPC calls and reported AI tokens. Missing rates yield a null estimate. This excludes standard requests, extra protocol probes, hosting and any provider-specific compute weights. Reconcile with provider invoices.
+   - In production configure a stable `PRO_PASS_SECRET` and persistent Redis with `PING` and `EVAL` enabled. Payment buttons are disabled without a healthy configured store or archive provider. Never rotate the signing secret without planning for existing pass recovery.
 
 ## 2. Import Repo into Vercel &amp; Set Environment Variables
 
@@ -24,7 +26,7 @@ Import your GitHub repo on [vercel.com/new](https://vercel.com/new) (Framework P
 | `PRO_PASS_SECRET` | 64-char random hex (`openssl rand -hex 32`) | Server only |
 | `ALCHEMY_API_KEY` | Your Alchemy API key | Server only |
 | `OPENSEA_API_KEY` | Free OpenSea v2 developer key | Server only |
-| `DEEPSEEK_API_KEY` | DeepSeek API key for paid AI On-Chain Detective (`~$0.0013/audit`) | Server only |
+| `DEEPSEEK_API_KEY` | Optional DeepSeek key for ranking observed records | Server only |
 | `MAX_DAILY_AI_AUDITS` | `300` *(Redis daily cap so LLM spend stays `<$0.40/day`)* | Server only |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | From Cloudflare Turnstile | Public |
 | `TURNSTILE_SECRET_KEY` | From Cloudflare Turnstile | Server only |

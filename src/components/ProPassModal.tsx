@@ -1,5 +1,6 @@
 "use client";
 
+import {verifyAccount} from "@/lib/cash-out";
 import { useEffect, useState } from "react";
 import {
   Dialog,
@@ -15,7 +16,7 @@ import {
   createTransferCheckedInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
-import { PublicKey, Transaction } from "@solana/web3.js";
+import { PublicKey, Transaction, SystemProgram } from "@solana/web3.js";
 import { ArrowRight, Check, Copy, History, Layers, Loader2, Sparkles, Wallet, X, Zap } from "lucide-react";
 import {
   connectEvmWallet,
@@ -31,7 +32,10 @@ import {
 import { CornerTicks } from "./BrandMark";
 
 export interface ProStatusData {
+  aiAvailable?: boolean;
+  archiveAvailable?: boolean;
   active: boolean;
+  paymentAvailable:boolean;
   pass: {
     creditsRemaining: number;
     creditsTotal: number;
@@ -63,8 +67,9 @@ interface ProPassModalProps {
   onActivated: (autoStartDeep?: boolean) => void;
 }
 
-type RailId = "base_usdc" | "arb_usdc" | "solana_usdc";
+type RailId = "base_usdc" | "arb_usdc" | "solana_usdc" | "solana_sol";
 
+const PENDING_PAYMENT = "unbury.payment.pending.v1";
 const BACKUP_KEY_SESSION = "unbury_pass_backup_key_v1";
 
 function encodeUsdcTransfer(to: string, amountUnits: bigint): string {
@@ -99,6 +104,10 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
       if (evms.length > 0 && !selectedEvmId) setSelectedEvmId(evms[0].id);
     });
     try {
+      const pending=JSON.parse(sessionStorage.getItem(PENDING_PAYMENT)||"null");
+      if(pending?.txHash && ["base_usdc","arb_usdc","solana_sol","solana_usdc"].includes(pending.rail)){
+        setManualTx(pending.txHash);setRail(pending.rail);setShowRestore(true);
+      }
       const cachedKey = window.sessionStorage.getItem(BACKUP_KEY_SESSION);
       if (cachedKey) setSavedBackupKey(cachedKey);
     } catch {
@@ -123,6 +132,16 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     payload: Record<string, unknown>,
     allowPolling: boolean
   ) => {
+    if(payload.action==="verify"){
+      const txHash=payload.txHash;
+      let attempt=crypto.randomUUID();
+      try {
+        const old=JSON.parse(sessionStorage.getItem(PENDING_PAYMENT)||"null");
+        if(old?.txHash===txHash && old?.rail===payload.rail && old?.attempt) attempt=old.attempt;
+        sessionStorage.setItem(PENDING_PAYMENT,JSON.stringify({rail:payload.rail,txHash,attempt}));
+      } catch { /* Keep the same attempt in memory for this polling cycle. */ }
+      payload={...payload,attempt};
+    }
     const maxAttempts = allowPolling ? 12 : 1;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       setBusyStep(
@@ -134,14 +153,20 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
-      });
-      const data = await res.json();
+        signal:AbortSignal.timeout(25000),
+      }).catch(()=>null);
+      const data = await res?.json().catch(()=>null);
+      if(!res || !data){
+        if(allowPolling && attempt<maxAttempts){await new Promise(r=>setTimeout(r,3000));continue;}
+        throw new Error("Connection interrupted. Retry verification with the saved transaction. Do not pay again.");
+      }
       if (res.ok && data?.ok) {
         if (data.backupKey) {
           const bk = String(data.backupKey);
           setSavedBackupKey(bk);
           try {
             window.sessionStorage.setItem(BACKUP_KEY_SESSION, bk);
+            if(payload.action==="verify") sessionStorage.removeItem(PENDING_PAYMENT);
           } catch {
             // ignore
           }
@@ -164,8 +189,13 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
   const handlePayWithWallet = async () => {
     setError("");
     setBusy(true);
+    if(manualTx.trim()){setBusy(false);setShowRestore(true);setError("A payment hash is already entered. Verify it before making a new payment.");return;}
     setBusyStep("Connecting wallet…");
     try {
+      const readiness:ProStatusData=await fetch("/api/pro/status",{cache:"no-store"}).then(r=>r.json());
+      if(!readiness.paymentAvailable || !readiness.archiveAvailable || !readiness.rails[rail]?.treasury ||
+        readiness.rails[rail]?.treasury!==status?.rails?.[rail]?.treasury)
+        throw new Error("Payments unavailable or configuration changed. Refresh before paying.");
       if (rail === "base_usdc" || rail === "arb_usdc") {
         const railCfg = status?.rails?.[rail];
         if (!railCfg?.treasury) {
@@ -179,6 +209,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         const provider = chosen.provider;
         const from = await connectEvmWallet(provider);
         await ensureEvmChain(provider, railCfg.chainId);
+        await verifyAccount(provider,from,railCfg.chainId);
 
         setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
         const txHash = (await provider.request({
@@ -194,11 +225,12 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         })) as string;
 
         setManualTx(txHash);
+        setShowRestore(true);
         setBusyStep("Waiting for L2 confirmation…");
         await new Promise((r) => setTimeout(r, 2500));
         await verifyOnServerWithPolling({ action: "verify", rail, txHash }, true);
       } else {
-        const railCfg = status?.rails?.solana_usdc;
+        const railCfg = status?.rails?.[rail];
         if (!railCfg?.treasury) {
           throw new Error("Solana treasury address is not configured yet.");
         }
@@ -214,10 +246,6 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         const from = await connectSolanaWallet(provider);
         const payerPk = new PublicKey(from);
         const treasuryPk = new PublicKey(railCfg.treasury);
-        const usdcMint = new PublicKey(railCfg.usdcMint);
-        const senderAta = getAssociatedTokenAddressSync(usdcMint, payerPk);
-        const recipientAta = getAssociatedTokenAddressSync(usdcMint, treasuryPk);
-
         const bhRes = await fetch("/api/solana-rpc", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -234,27 +262,25 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         const tx = new Transaction({
           recentBlockhash: blockhash,
           feePayer: payerPk,
-        })
-          .add(
-            createAssociatedTokenAccountIdempotentInstruction(
-              payerPk,
-              recipientAta,
-              treasuryPk,
-              usdcMint
-            )
-          )
-          .add(
-            createTransferCheckedInstruction(
-              senderAta,
-              usdcMint,
-              recipientAta,
-              payerPk,
-              BigInt(plan.priceUsd) * 1_000_000n,
-              6
-            )
-          );
-
-        setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
+        });
+        if (rail === "solana_sol") {
+          const refreshed: ProStatusData = await fetch("/api/pro/status",{cache:"no-store"}).then(r=>r.json());
+          if (!refreshed.paymentAvailable || !refreshed.archiveAvailable || !refreshed.rails.solana_sol?.treasury || refreshed.plan.priceSol !== plan.priceSol ||
+              refreshed.rails.solana_sol.treasury !== railCfg.treasury) {
+            throw new Error("SOL quote changed. Refresh the pass price before signing.");
+          }
+          const lamports = Math.round(plan.priceSol * 1e9);
+          if (!Number.isSafeInteger(lamports) || lamports <= 0) throw new Error("Invalid SOL quote");
+          tx.add(SystemProgram.transfer({fromPubkey:payerPk,toPubkey:treasuryPk,lamports}));
+          setBusyStep(`Confirm ${plan.priceSol} SOL in ${chosen.name}…`);
+        } else {
+          const mint = new PublicKey(status!.rails.solana_usdc.usdcMint);
+          const sender = getAssociatedTokenAddressSync(mint,payerPk);
+          const receiver = getAssociatedTokenAddressSync(mint,treasuryPk);
+          tx.add(createAssociatedTokenAccountIdempotentInstruction(payerPk,receiver,treasuryPk,mint))
+            .add(createTransferCheckedInstruction(sender,mint,receiver,payerPk,BigInt(plan.priceUsd)*1_000_000n,6));
+          setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
+        }
         const signed = await provider.signTransaction(tx);
         const bytes = signed.serialize();
         let bin = "";
@@ -270,12 +296,13 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
           }),
         }).then((r) => r.json());
         const sig = sendRes?.result;
-        if (!sig) throw new Error(sendRes?.error?.message || "Solana USDC payment failed");
+        if (!sig) throw new Error(sendRes?.error?.message || "Solana payment failed");
 
         setManualTx(sig);
+        setShowRestore(true);
         setBusyStep("Confirming on Solana…");
         await new Promise((r) => setTimeout(r, 3000));
-        await verifyOnServerWithPolling({ action: "verify", rail: "solana_usdc", txHash: sig }, true);
+        await verifyOnServerWithPolling({ action: "verify", rail, txHash: sig }, true);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Payment cancelled");
@@ -349,8 +376,8 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
               <Sparkles className="w-4 h-4 text-sky-400" />
               <DialogTitle className="font-display text-sm font-semibold text-white">
                 {status?.active || justActivated
-                  ? "AI Deep Research Pass · Active"
-                  : `AI Deep Research Pass · $${plan.priceUsd}`}
+                  ? "Deep Research Pass · Active"
+                  : `Deep Research Pass · $${plan.priceUsd}`}
               </DialogTitle>
             </div>
             <DialogClose
@@ -364,13 +391,11 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
           <div className="p-5 space-y-4">
             <DialogDescription className="space-y-2 text-xs text-indigo-100/82 leading-relaxed">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-400/15 border border-sky-400/35 font-mono text-[11px] text-sky-300">
-                1 Pass = ALL 7 ecosystems · {plan.credits} deep wallets · {plan.durationDays} days
+                1 Pass · {plan.credits} archive credits · {plan.durationDays} days
               </span>
               <span className="block text-slate-300">
-                Standard trackers only check popular DeFi lists.{" "}
-                <strong className="text-white font-medium">AI Deep Research</strong> replays your
-                entire lifetime history since <strong className="text-white font-medium">Genesis (2015–2026)</strong> and
-                runs our <strong className="text-sky-300 font-medium">DeepSeek AI On-Chain Detective</strong> to identify forgotten contracts, filter scams &amp; build an exact recovery plan.
+                One credit per successful EVM or Solana archive scan. Other ecosystems use the standard scan at no credit cost.
+                {" "}{status?.aiAvailable ? "Optional DeepSeek analysis uses transaction samples and contract data. AI suggestions require verification." : "AI is offline. You receive the rule-based recovery plan."}
               </span>
             </DialogDescription>
 
@@ -379,12 +404,10 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                 <History className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-slate-100 font-medium">
-                    Genesis–2026 History across 15+ Chains + DeepSeek AI
+                    EVM transfer history and Solana activity samples
                   </div>
                   <div className="text-[11px] text-indigo-100/82 leading-snug mt-0.5">
-                    Scans every contract &amp; Solana program since block 0, resolves verified names
-                    via Sourcify/Blockscout, queries live <code className="text-slate-300">balanceOf / earned</code>,
-                    and runs deep Solana GPA protocol checks.
+                    Checks up to 15 EVM networks and 12,000 transfers per direction per network. Reviews up to 150 transactions across 15,000 Solana signatures. Provider limits may reduce coverage.
                   </div>
                 </div>
               </div>
@@ -393,11 +416,10 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                 <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-slate-50 font-medium">
-                    All 7 Ecosystems Unlocked at Once ({plan.credits} wallet credits)
+                    Batch scans up to {plan.proMaxWallets} public addresses
                   </div>
                   <div className="text-[11px] text-indigo-200/70 leading-snug mt-0.5">
-                    Ethereum, Arbitrum, Base, Optimism, Polygon, BNB, Avalanche, Linea, zkSync,
-                    Scroll, Blast, Solana, BTC, Starknet, Sui, Aptos &amp; Cosmos. Never pay per chain.
+                    Standard balances across seven ecosystems. Resume interrupted scans in this tab for up to 24 hours.
                   </div>
                 </div>
               </div>
@@ -406,10 +428,10 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                 <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-slate-50 font-medium">
-                    Zero Codes · Instant Auto-Activation
+                    Activate after network confirmation
                   </div>
                   <div className="text-[11px] text-indigo-200/70 leading-snug mt-0.5">
-                    Sign 1 transfer of ${plan.priceUsd} USDC → verified on-chain automatically → pass
+                    Sign one transfer in USDC or SOL → verified on-chain automatically → pass
                     activates in this browser with an optional cross-device backup key.
                   </div>
                 </div>
@@ -465,7 +487,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                   }}
                   className="w-full h-9 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-sans font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
-                  <span>Start AI Deep Research</span>
+                  <span>Start Deep Research</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -475,17 +497,19 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                   <div className="text-[11px] font-mono text-indigo-100/82">
                     Choose payment method (any 1 rail unlocks ALL 7 ecosystems):
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                     {(
                       [
                         ["base_usdc", "Base", `${plan.priceUsd} USDC`],
                         ["arb_usdc", "Arbitrum", `${plan.priceUsd} USDC`],
                         ["solana_usdc", "Solana", `${plan.priceUsd} USDC`],
+                        ["solana_sol", "Solana", `${plan.priceSol} SOL`],
                       ] as const
                     ).map(([id, net, amt]) => (
                       <button
                         key={id}
                         type="button"
+                        disabled={busy || !status?.rails[id]?.treasury}
                         onClick={() => {
                           setRail(id);
                           setError("");
@@ -526,7 +550,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
 
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !status?.paymentAvailable || !status?.archiveAvailable || !status?.rails[rail]?.treasury}
                   onClick={handlePayWithWallet}
                   className="w-full h-10 rounded-lg bg-white hover:bg-cyan-50 disabled:opacity-45 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
@@ -538,12 +562,13 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                   <span>
                     {busy
                       ? busyStep || "Confirming on-chain…"
-                      : `Unlock All 7 Chains · ${plan.priceUsd} USDC (${
+                      : rail === "solana_sol" ? `Unlock pass · ${plan.priceSol} SOL` : `Unlock pass · ${plan.priceUsd} USDC (${
                           rail === "base_usdc" ? "Base" : rail === "arb_usdc" ? "Arbitrum" : "Solana"
                         })`}
                   </span>
                 </button>
 
+                {status && (!status.archiveAvailable||!status.paymentAvailable) && <p>Archive or payment service unavailable. Purchases paused.</p>}
                 {status?.sandboxAvailable && (
                   <button
                     type="button"

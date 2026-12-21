@@ -24,10 +24,15 @@
 
 ---
 
-## Two Clear Modes
+## Scan and recover
 
-1. **`Unbury` *(Safe for main wallets)*** — Read-only scan on public addresses only. Surfaces buried funds separately from your regular wallet tokens and provides 1-click on-chain claims &amp; safe empty-account rent reclaim without ever touching main holdings.
-2. **`Empty Wallet` *(For old or burner wallets)*** — Consolidate everything into 1 destination address either via **`1 Wallet (Browser)`** (non-custodial Phantom / Rabby / MetaMask / Argent X with EIP-5792 batching, Relay v2 / LI.FI bridges, Jupiter swaps, Starknet 1-click multicall) or **`Batch 2–50 (Local)`** (runs 100% locally on `127.0.0.1` with AES-256-GCM encrypted vault).
+**Recover** checks public addresses. The result splits the portfolio into available wallet and DeFi balances, potential claims before fees, locked funds and amounts requiring review. Unpriced assets and missing data have separate coverage warnings. Retry affected wallets from the coverage panel.
+
+**Local history** is optional. It keeps up to 20 scans in this browser, including public addresses, totals, claim identifiers and unlock dates. Changes compare complete scans for the same address set and mode. Standard rechecks can run every 15 minutes while the Recover tab is visible. An interrupted job keeps a separate tab checkpoint for up to 24 hours, including completed results. Dismiss it to remove the checkpoint. Export reported unlock dates to a calendar with the ICS download.
+
+**Empty Wallet** supports a browser wallet or local batch mode at `127.0.0.1`. For EVM consolidation, use **Preview net**. Supported quotes are ranked by estimated output after network gas. Fees already included in the quoted output are counted once. On Solana, check the fee preview and any explicit burn list before signing.
+
+**Cash Out** prepares one same-network EVM deposit to an exchange such as Bybit, Binance or OKX. Use the current deposit page to verify the asset, exact token contract, network, minimum and personal deposit address. Confirm that deposits are enabled and no tag or memo is required. Supported sender networks are Ethereum, Arbitrum One, Base, Optimism, BNB Smart Chain and Polygon. This list does not establish exchange support. Bridge to your own wallet first. The app checks gas and available balance twice. Only the exchange can confirm the credit.
 
 ---
 
@@ -45,12 +50,11 @@
   - **Hidden PDAs &amp; Airdrops:** **Streamflow** vesting &amp; drops, **Jupiter JUP Escrow &amp; ASR/Genesis** (on-chain PDA verified), **Pyth Network Staking**, **Marginfi**, **Drift Subaccount**, **BONK Rewards &amp; VSR**, **Fragmetric**, **Zeta**, **Wormhole W**, **OpenBook v1 OpenOrders**, **Magic Eden &amp; Tensor Bidding Escrows**, **Pump.fun Creator Vault**
   - **Live NFT Instant-Sell Bids:** Magic Eden MMM pool offers with artwork cards &amp; real pool liquidity checks
 - **Bitcoin, Starknet, Sui, Aptos &amp; Cosmos IBC:**
-  - **Bitcoin:** SegWit / Taproot / Legacy UTXOs with strict Ordinals &amp; Runes dust guard + Fractal Bitcoin
+  - **Bitcoin:** SegWit / Taproot / Legacy UTXOs with a small-output precaution for potential inscriptions and dust + Fractal Bitcoin
   - **Starknet:** 13 tokens, **Ekubo**, **zkLend**, **Nostra**, **JediSwap LP**, 1-click Account Abstraction exit via AVNU Paymaster + Layerswap
   - **Sui:** SUI, staked SUI, and **Sui Kiosk** unwithdrawn NFT sale profits
   - **Aptos &amp; Cosmos IBC:** Liquid balances, delegated stake, unclaimed validator rewards &amp; unbonding timers (`ATOM`, `TIA`, `OSMO`, `INJ`, `SEI`, `NTRN`)
-- **Deep Research Pass (`2015–2026` Activity Archaeology):**
-  - Replays full wallet lifetime history (`fromBlock: "0x0"`) to discover dead, delisted, and unindexed contracts/programs and queries live on-chain `balanceOf` / `earned`.
+- **Deep Research Pass** adds bounded EVM and Solana archive checks. The EVM scanner requests up to 12 pages of 1,000 transfers per direction per supported network within its retrieval window. It inspects up to ten candidate contracts per network. Blockscout fallback covers token transfers. Solana samples up to 150 transactions across up to 15,000 signatures. The report marks limited coverage and source errors. Optional AI can prioritize observed records only.
 
 ---
 
@@ -89,7 +93,7 @@ For production deployment on Vercel (Upstash Redis + Cloudflare Turnstile + env 
 
 Defined openly in [`src/config/fees.ts`](./src/config/fees.ts):
 - **Read-Only Multi-Chain Scan &amp; 1-Click Claims:** Free (`0%`)
-- **Deep Research Pass (`2015–2026` Activity Archaeology):** `3 USDC` (Base / Arbitrum / Solana) unlocks all 7 ecosystems &amp; 50 deep wallet credits for 30 days
+- **Deep Research Pass** costs 3 USDC on Base, Arbitrum or Solana, or the quoted SOL equivalent if enabled. It includes 50 archive credits for 30 days. A successful sampled archive check costs one credit per EVM or Solana address. Wallets with reported scan errors are skipped at settlement. Resuming the same job within 24 hours avoids a second debit for an already settled wallet. Standard checks use no archive credits.
 - **Solana ATA Rent Reclaim:** `1.5%` of reclaimed rent (`0%` when self-hosted with treasury unset or `NEXT_PUBLIC_PROTOCOL_FEE_BPS=0`)
 - **Swap / Bridge Integrator:** `0.50%` native partner fee baked into Relay / LI.FI / Jupiter quotes (`0` extra wallet popups)
 

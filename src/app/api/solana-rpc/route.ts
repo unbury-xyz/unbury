@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 
 const ALLOWED_METHODS = new Set([
   "getLatestBlockhash",
+  "getFeeForMessage",
   "getSignatureStatuses",
   "simulateTransaction",
   "sendTransaction",

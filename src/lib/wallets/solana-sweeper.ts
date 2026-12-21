@@ -10,10 +10,7 @@ import {
   TransactionInstruction,
   VersionedTransaction,
 } from "@solana/web3.js";
-import {
-  createBurnInstruction,
-  createCloseAccountInstruction,
-} from "@solana/spl-token";
+import { createBurnInstruction, createCloseAccountInstruction } from "@solana/spl-token";
 import { FEE_CONFIG, computeFeeSplit } from "@/config/fees";
 import type { SolanaStakeAction, SolanaTokenAccountItem } from "@/lib/types";
 
@@ -63,9 +60,7 @@ export function discoverSolanaWallets(): DiscoveredSolanaWallet[] {
   return list;
 }
 
-export async function connectSolanaWallet(
-  provider: SolanaWalletProvider
-): Promise<string> {
+export async function connectSolanaWallet(provider: SolanaWalletProvider): Promise<string> {
   const res = await provider.connect();
   const pk = res?.publicKey?.toBase58?.() || provider.publicKey?.toBase58?.();
   if (!pk) throw new Error("Solana wallet did not return a public key");
@@ -140,6 +135,17 @@ async function waitForSolanaConfirmation(signature: string, timeoutMs = 35_000):
     }
     await new Promise((r) => setTimeout(r, 1400));
   }
+  throw new Error(`Confirmation pending. Check ${signature} on Solscan before retrying.`);
+}
+
+async function estimateFee(message: Uint8Array) {
+  const res = await solanaRpcCall<{ value: number | null }>("getFeeForMessage", [
+    uint8ToBase64(message),
+    { commitment: "confirmed" },
+  ]);
+  if (!res?.value || !Number.isSafeInteger(res.value) || res.value < 0)
+    throw new Error("No valid network fee. Refresh the quote.");
+  return BigInt(res.value);
 }
 
 export interface SolanaBatchReclaimResult {
@@ -148,6 +154,7 @@ export interface SolanaBatchReclaimResult {
   skippedAccounts: number;
   grossReclaimedSol: number;
   protocolFeeSol: number;
+  networkFeeSol: number;
   netUserSol: number;
   effectiveFeeBps: number;
   confirmed: boolean;
@@ -166,42 +173,33 @@ export async function executeSolanaBatchedReclaim(params: {
   provider: SolanaWalletProvider;
   ownerAddress: string;
   selectedAccounts: SolanaTokenAccountItem[];
-  allowBurnNfts?: boolean;
+  allowBurnDust?: boolean;
 }): Promise<SolanaBatchReclaimResult> {
-  const { provider, ownerAddress, selectedAccounts, allowBurnNfts = false } = params;
+  const { provider, ownerAddress, selectedAccounts, allowBurnDust = false } = params;
   const ownerPk = new PublicKey(ownerAddress);
 
   const safeAccounts = selectedAccounts.filter((acc) => {
     if (acc.protectedReason && /frozen/i.test(acc.protectedReason)) return false;
-    if (acc.category === "nft_protected" && !allowBurnNfts) return false;
-    if (acc.category === "liquid_token" || acc.category === "unpriced_token") return false;
-    return true;
+    return (
+      (acc.category === "empty_ata" && acc.rawAmount === "0") ||
+      (allowBurnDust &&
+        acc.category === "dust_burnable" &&
+        acc.priceUsd > 0 &&
+        safeBigInt(acc.rawAmount) > 0n)
+    );
   });
 
   if (safeAccounts.length === 0) {
     throw new Error("No eligible Solana token accounts selected.");
   }
 
-  // Preflight Guard #1: Solana deducts network tx fee BEFORE rent refund executes.
-  // Catch 0-SOL wallets cleanly instead of cryptic InsufficientFundsForFee RPC errors!
-  try {
-    const balRes = await solanaRpcCall<{ value?: number }>("getBalance", [
-      ownerAddress,
-      { commitment: "confirmed" },
-    ]);
-    if (typeof balRes?.value === "number" && balRes.value < 25_000) {
-      throw new Error(
-        "Wallet needs ~0.0001 SOL (~$0.005) for Solana network fee before reclaiming ATA rent."
-      );
-    }
-  } catch (e) {
-    if (e instanceof Error && e.message.includes("Wallet needs")) throw e;
-  }
-
-  const latest = await solanaRpcCall<{ value: { blockhash: string } }>(
-    "getLatestBlockhash",
-    [{ commitment: "finalized" }]
-  );
+  const balance = await solanaRpcCall<{ value: number }>("getBalance", [
+    ownerAddress,
+    { commitment: "confirmed" },
+  ]);
+  const latest = await solanaRpcCall<{ value: { blockhash: string } }>("getLatestBlockhash", [
+    { commitment: "finalized" },
+  ]);
   const blockhash = latest?.value?.blockhash;
   if (!blockhash) throw new Error("Failed to fetch Solana blockhash");
 
@@ -231,7 +229,7 @@ export async function executeSolanaBatchedReclaim(params: {
           fromPubkey: ownerPk,
           toPubkey: new PublicKey(FEE_CONFIG.treasury.solana),
           lamports: Number(split.feeAmount),
-        })
+        }),
       );
     }
 
@@ -254,7 +252,7 @@ export async function executeSolanaBatchedReclaim(params: {
       ]);
       return sim?.value?.err === null;
     } catch {
-      return true; // if RPC simulation hiccups, defer to wallet simulation
+      throw new Error("Solana simulation unavailable. Retry before signing.");
     }
   };
 
@@ -262,6 +260,8 @@ export async function executeSolanaBatchedReclaim(params: {
   let totalGrossLamports = 0n;
   let totalFeeLamports = 0n;
   let effectiveFeeBps = 0;
+  const included: SolanaTokenAccountItem[] = [];
+  const returns: bigint[] = [];
   let closedCount = 0;
   let skippedAccounts = 0;
 
@@ -271,6 +271,8 @@ export async function executeSolanaBatchedReclaim(params: {
     const chunkOk = await simulateUnsigned(built.tx);
 
     if (chunkOk) {
+      returns.push(built.chunkRentLamports - built.split.feeAmount);
+      included.push(...chunk);
       txs.push(built.tx);
       effectiveFeeBps = built.split.effectiveBps;
       totalGrossLamports += built.chunkRentLamports;
@@ -291,6 +293,10 @@ export async function executeSolanaBatchedReclaim(params: {
       }
       if (validSubset.length > 0) {
         const rebuilt = buildChunkTx(validSubset);
+        if (!(await simulateUnsigned(rebuilt.tx)))
+          throw new Error("Rebuilt batch did not simulate. Refresh and try again.");
+        returns.push(rebuilt.chunkRentLamports - rebuilt.split.feeAmount);
+        included.push(...validSubset);
         txs.push(rebuilt.tx);
         effectiveFeeBps = rebuilt.split.effectiveBps;
         totalGrossLamports += rebuilt.chunkRentLamports;
@@ -304,10 +310,30 @@ export async function executeSolanaBatchedReclaim(params: {
 
   if (txs.length === 0) {
     throw new Error(
-      "All selected accounts failed on-chain preflight (frozen or Token-2022 withheld transfer fee)."
+      "All selected accounts failed on-chain preflight (frozen or Token-2022 withheld transfer fee).",
     );
   }
 
+  const fees = await Promise.all(txs.map((tx) => estimateFee(tx.serializeMessage())));
+  const networkFee = fees.reduce((n, v) => n + v, 0n);
+  const net = totalGrossLamports - totalFeeLamports - networkFee;
+  if (net <= 0n || fees.some((fee, i) => fee >= returns[i]))
+    throw new Error("Network fees exceed reclaimable rent.");
+  if (BigInt(balance.value) < networkFee)
+    throw new Error("Insufficient SOL for network fees before rent is returned.");
+  const burns = included.filter((a) => a.category === "dust_burnable");
+  const sol = (v: bigint) => Number(v) / LAMPORTS_PER_SOL;
+  if (
+    !window.confirm(
+      [
+        `Close ${closedCount} accounts · ${txs.length} transaction(s)`,
+        ...burns.map((a) => `Permanently burn ${a.uiAmount} ${a.symbol} (${a.mint})`),
+        `Gross ${sol(totalGrossLamports)} SOL · App fee ${sol(totalFeeLamports)} SOL · Network ≈ ${sol(networkFee)} SOL`,
+        `Estimated rent returned after fees: ${sol(net)} SOL. Review in wallet?`,
+      ].join("\n"),
+    )
+  )
+    throw new Error("Cancelled before signing.");
   let signedTxs: Transaction[];
   if (typeof provider.signAllTransactions === "function") {
     signedTxs = await provider.signAllTransactions(txs);
@@ -341,7 +367,8 @@ export async function executeSolanaBatchedReclaim(params: {
     skippedAccounts,
     grossReclaimedSol,
     protocolFeeSol,
-    netUserSol: grossReclaimedSol - protocolFeeSol,
+    networkFeeSol: sol(networkFee),
+    netUserSol: sol(net),
     effectiveFeeBps,
     confirmed: true,
   };
@@ -384,6 +411,17 @@ export async function executeSolanaTokenSwapToSol(params: {
 
   const txBytes = base64ToUint8(String(data.swapTransaction));
   const vtx = VersionedTransaction.deserialize(txBytes);
+  if (vtx.message.staticAccountKeys[0].toBase58() !== ownerAddress)
+    throw new Error("Unexpected swap fee payer.");
+  const fee = await estimateFee(vtx.message.serialize());
+  const min = safeBigInt(data.minimumLamports);
+  if (min <= fee) throw new Error("Minimum output does not cover network fees.");
+  if (
+    !window.confirm(
+      `Swap ${account.uiAmount} ${account.symbol} (${account.mint}) via Jupiter?\nExpected ${data.outSol} SOL · App fee ${Number(data.platformFeeBps) / 100}% included.\nMinimum after estimated network fee: ${Number(min - fee) / LAMPORTS_PER_SOL} SOL. Review in wallet?`,
+    )
+  )
+    throw new Error("Cancelled before signing.");
   const signed = await provider.signTransaction(vtx);
   const rawBase64 = uint8ToBase64(signed.serialize());
 
@@ -430,10 +468,9 @@ export async function executeSolanaStakeAction(params: {
           authorizedPubkey: ownerPk,
         });
 
-  const latest = await solanaRpcCall<{ value: { blockhash: string } }>(
-    "getLatestBlockhash",
-    [{ commitment: "confirmed" }]
-  );
+  const latest = await solanaRpcCall<{ value: { blockhash: string } }>("getLatestBlockhash", [
+    { commitment: "confirmed" },
+  ]);
   tx.recentBlockhash = latest.value.blockhash;
   tx.feePayer = ownerPk;
 

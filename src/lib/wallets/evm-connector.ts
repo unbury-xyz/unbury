@@ -1,6 +1,16 @@
 "use client";
 
-import { encodeFunctionData, parseAbi, parseAbiItem } from "viem";
+import { checkedRecipient, gasCost, verifyAccount } from "../cash-out";
+import { compareRoutes, type Route } from "./routes";
+import {
+  formatEther,
+  formatUnits,
+  zeroAddress,
+  toHex,
+  encodeFunctionData,
+  parseAbi,
+  parseAbiItem,
+} from "viem";
 import { EVM_CHAINS } from "@/config/chains";
 import type {
   EvmDefiWithdrawAction,
@@ -37,18 +47,6 @@ function parseRawAmountBigInt(holding: EvmTokenHolding): bigint {
     const b = BigInt(s);
     if (b > 0n) return b;
   }
-  // Safe decimal fallback if Rabby returned scientific notation
-  if (holding.balance > 0 && Number.isFinite(holding.balance) && holding.symbol !== "Tokens") {
-    const dec = Math.min(18, Math.max(0, holding.decimals || 18));
-    const fixed = holding.balance.toFixed(Math.min(dec, 10));
-    const [whole, frac = ""] = fixed.split(".");
-    const padded = frac.padEnd(dec, "0").slice(0, dec);
-    try {
-      return BigInt(whole) * 10n ** BigInt(dec) + BigInt(padded || "0");
-    } catch {
-      return 0n;
-    }
-  }
   return 0n;
 }
 
@@ -67,7 +65,7 @@ function encodeSetApprovalForAll(operator: string, approved = true): string {
 async function waitForEvmTxReceipt(
   provider: EIP1193Provider,
   txHash: string,
-  timeoutMs = 60_000
+  timeoutMs = 60_000,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -76,7 +74,7 @@ async function waitForEvmTxReceipt(
         method: "eth_getTransactionReceipt",
         params: [txHash],
       })) as { status?: string } | null;
-      if (receipt) {
+      if (receipt?.status === "0x0" || receipt?.status === "0x1") {
         if (receipt.status === "0x0") {
           throw new Error("Approval transaction reverted on-chain");
         }
@@ -87,13 +85,10 @@ async function waitForEvmTxReceipt(
     }
     await new Promise((r) => setTimeout(r, 1200));
   }
-  return false;
+  throw new Error(`Approval not confirmed. Check ${txHash} before retrying.`);
 }
 
-async function estimateNativeGasReserve(
-  provider: EIP1193Provider,
-  chainId: number
-): Promise<bigint> {
+async function estimateNativeGasReserve(provider: EIP1193Provider, chainId: number): Promise<bigint> {
   // Minimum safety floor per chain family
   const minFloor =
     chainId === 1
@@ -165,9 +160,7 @@ export function discoverEvmWallets(): Promise<DiscoveredEvmWallet[]> {
   });
 }
 
-export async function connectEvmWallet(
-  provider: EIP1193Provider
-): Promise<string> {
+export async function connectEvmWallet(provider: EIP1193Provider): Promise<string> {
   const accounts = (await provider.request({
     method: "eth_requestAccounts",
   })) as string[];
@@ -175,10 +168,7 @@ export async function connectEvmWallet(
   return accounts[0];
 }
 
-export async function ensureEvmChain(
-  provider: EIP1193Provider,
-  chainId: number
-): Promise<void> {
+export async function ensureEvmChain(provider: EIP1193Provider, chainId: number): Promise<void> {
   const hexChainId = `0x${chainId.toString(16)}`;
   try {
     await provider.request({
@@ -245,214 +235,117 @@ export interface EvmSweepStepResult {
   error?: string;
 }
 
-/**
- * Execute a non-custodial cross-chain consolidation (Relay v2 + LI.FI fallback)
- * or direct same-chain transfer (native or ERC-20) via Rabby / MetaMask.
- */
+/** Rank executable quotes by estimated output less network gas. */
 export async function executeEvmRelaySweep(params: {
   provider: EIP1193Provider;
   userAddress: string;
   destinationAddress: string;
   destinationChainId: number;
   holding: EvmTokenHolding;
+  nativeUsd: number;
+  review: (message: string) => boolean;
 }): Promise<EvmSweepStepResult> {
-  const { provider, userAddress, destinationAddress, destinationChainId, holding } =
+  const { provider, userAddress, destinationAddress, destinationChainId, holding, nativeUsd, review } =
     params;
-
-  const cleanDest = destinationAddress.trim();
-  if (!EVM_ADDR_RE.test(cleanDest)) {
-    return {
-      holding,
-      routeProvider: "validation",
-      error: "Enter a valid 0x recipient address",
-    };
-  }
-
-  if (!holding.chainId || holding.chainId <= 0) {
-    return {
-      holding,
-      routeProvider: "direct",
-      error: "Chain ID unavailable for automated bridging — withdraw directly in wallet",
-    };
-  }
-
-  const sameChain = holding.chainId === destinationChainId;
-  const sameWallet = cleanDest.toLowerCase() === userAddress.toLowerCase();
-
-  if (sameChain && sameWallet && holding.isNative) {
-    return {
-      holding,
-      routeProvider: "direct",
-      error: "Already on target chain and wallet",
-    };
-  }
-
-  let rawAmount = parseRawAmountBigInt(holding);
-  if (rawAmount <= 0n) {
-    return {
-      holding,
-      routeProvider: "validation",
-      error: "Exact token amount unavailable — open explorer to withdraw manually",
-    };
-  }
-
-  await ensureEvmChain(provider, holding.chainId);
-
-  const chainCfg = EVM_CHAINS.find((c) => c.id === holding.chainId);
-  const toExplorerTx = (hash: string) =>
-    chainCfg ? `${chainCfg.explorerTx}${hash}` : undefined;
-
-  // Dynamic live gas reserve when sweeping native gas coins OR native gas preflight check for ERC-20s
-  if (holding.isNative) {
-    const gasReserve = await estimateNativeGasReserve(provider, holding.chainId);
-    if (rawAmount <= gasReserve) {
-      return {
-        holding,
-        routeProvider: "gas-guard",
-        error: "Balance too small to cover chain gas fee",
-      };
-    }
-    rawAmount = rawAmount - gasReserve;
-  } else {
-    try {
-      const nativeBalHex = (await provider.request({
-        method: "eth_getBalance",
-        params: [userAddress, "latest"],
-      })) as string;
-      if (nativeBalHex && BigInt(nativeBalHex) === 0n) {
-        return {
-          holding,
-          routeProvider: "gas-guard",
-          error: `Needs a tiny amount of native gas on ${holding.chainName} to move ${holding.symbol}`,
-        };
-      }
-    } catch {
-      // let wallet estimate if provider blocks eth_getBalance
-    }
-  }
-
-  // Same-chain direct transfer shortcut (both native coin AND ERC-20 when sending to another address!)
+  const { chainId } = holding;
+  const sameWallet = destinationAddress.toLowerCase() === userAddress.toLowerCase();
+  const sameChain = chainId === destinationChainId;
+  const to = sameWallet ? userAddress : checkedRecipient(destinationAddress, userAddress);
+  if (!chainId || (sameChain && sameWallet && holding.isNative))
+    throw new Error("Select a different destination.");
+  if (!holding.isNative && !EVM_ADDR_RE.test(holding.tokenAddress || ""))
+    throw new Error("Missing token contract.");
+  const raw = parseRawAmountBigInt(holding);
+  await ensureEvmChain(provider, chainId);
+  await verifyAccount(provider, userAddress, chainId);
+  const reserve = holding.isNative ? await estimateNativeGasReserve(provider, chainId) : 0n;
+  const amount = raw - reserve;
+  if (amount <= 0n) throw new Error("Exact balance unavailable or insufficient after gas reserve.");
+  const native = BigInt(
+    String(await provider.request({ method: "eth_getBalance", params: [userAddress, "latest"] })),
+  );
+  if (native <= 0n || (holding.isNative && native < raw))
+    throw new Error("Insufficient native balance. Rescan the wallet.");
+  const started = Date.now();
+  let routes: Route[];
   if (sameChain && !sameWallet) {
-    if (holding.isNative) {
-      const txHash = (await provider.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: userAddress,
-            to: cleanDest,
-            value: `0x${rawAmount.toString(16)}`,
-          },
-        ],
-      })) as string;
-      return {
-        holding,
-        txHash,
-        explorerTxUrl: toExplorerTx(txHash),
-        routeProvider: "direct-transfer",
-        estimatedOutUsd: holding.usdValue,
-      };
-    }
-
-    if (holding.tokenAddress && EVM_ADDR_RE.test(holding.tokenAddress)) {
-      const txHash = (await provider.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: userAddress,
-            to: holding.tokenAddress,
-            data: encodeErc20Transfer(cleanDest, rawAmount),
-            value: "0x0",
-          },
-        ],
-      })) as string;
-      return {
-        holding,
-        txHash,
-        explorerTxUrl: toExplorerTx(txHash),
-        routeProvider: "erc20-transfer",
-        estimatedOutUsd: holding.usdValue,
-      };
-    }
-  }
-
-  // Cross-chain bridge / same-chain swap to native via Relay v2 (+ automatic LI.FI fallback)
-  const quoteRes = await fetch("/api/quote/bridge", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      provider: "relay",
-      user: userAddress,
-      recipient: cleanDest,
-      originChainId: holding.chainId,
-      destinationChainId,
-      originCurrency:
-        holding.tokenAddress || "0x0000000000000000000000000000000000000000",
-      destinationCurrency: "0x0000000000000000000000000000000000000000",
-      amount: rawAmount.toString(),
-    }),
-  });
-  const quote = await quoteRes.json();
-  if (!quoteRes.ok || !Array.isArray(quote?.steps) || quote.steps.length === 0) {
-    return {
-      holding,
-      routeProvider: "relay",
-      error: quote?.error || "No bridge route available for this amount/chain",
+    const tx = {
+      from: userAddress,
+      to: holding.isNative ? to : holding.tokenAddress!,
+      data: holding.isNative ? "0x" : encodeErc20Transfer(to, amount),
+      value: holding.isNative ? toHex(amount) : "0x0",
     };
+    const gasUsd = Number(formatEther(await gasCost(provider, tx))) * nativeUsd;
+    const outUsd = Number(formatUnits(amount, holding.decimals)) * holding.priceUsd;
+    if (!(outUsd > gasUsd && gasUsd > 0 && Number.isFinite(outUsd)))
+      throw new Error("Transfer uneconomic or gas price unavailable.");
+    routes = [{ name: "direct", txs: [tx], appUsd: 0, gasUsd, outUsd, netUsd: outUsd - gasUsd }];
+  } else {
+    routes = await compareRoutes(
+      provider,
+      {
+        user: userAddress,
+        recipient: to,
+        originChainId: chainId,
+        destinationChainId,
+        originCurrency: holding.isNative ? zeroAddress : holding.tokenAddress!,
+        amount: amount.toString(),
+      },
+      nativeUsd,
+    );
   }
-
-  // Collect ordered transaction items; wait for receipt after approve step so deposit simulation succeeds!
-  const txSteps: Array<{ stepId: string; to: string; data: string; value: string }> = [];
-  for (const step of quote.steps) {
-    if (step?.kind && step.kind !== "transaction") continue;
-    for (const item of step?.items || []) {
-      const tx = item?.data;
-      if (!tx?.to) continue;
-      txSteps.push({
-        stepId: String(step.id || "tx"),
-        to: tx.to,
-        data: tx.data || "0x",
-        value: tx.value ? `0x${BigInt(tx.value).toString(16)}` : "0x0",
-      });
-    }
+  const best = routes[0];
+  if (!best)
+    throw new Error("No supported route with a positive estimated net amount. No transaction sent.");
+  const source = EVM_CHAINS.find((c) => c.id === chainId);
+  const target = EVM_CHAINS.find((c) => c.id === destinationChainId);
+  const txs = best.txs;
+  const lines = [
+    `${formatUnits(amount, holding.decimals)} ${holding.symbol} on ${holding.chainName} → ${target?.name || destinationChainId} (${best.name === "direct" ? holding.symbol : target?.nativeSymbol || "native coin"})`,
+    `Recipient: ${to}`,
+    ...(reserve ? [`Held back for gas: ${formatEther(reserve)} ${holding.symbol}`] : []),
+    ...routes.map(
+      (r, i) =>
+        `${i ? "" : "Selected · "}${r.name}: $${r.outUsd.toFixed(4)} out − ~$${r.gasUsd.toFixed(4)} gas ≈ $${r.netUsd.toFixed(4)} net`,
+    ),
+    `App fee included in output: ~$${best.appUsd.toFixed(4)}. Final fees can vary.`,
+    ...txs.map((t) =>
+      t.data.startsWith("0x095ea7b3")
+        ? `Approve exact input for 0x${t.data.slice(34, 74)}`
+        : `Transaction to ${t.to}`,
+    ),
+    `Review ${txs.length} transaction(s) in your wallet?`,
+  ];
+  if (!review(lines.join("\n"))) throw new Error("Cancelled before signing.");
+  let txHash = "";
+  for (let i = 0; i < txs.length; i++) {
+    const tx = txs[i];
+    const gas = await gasCost(provider, tx);
+    const available = BigInt(
+      String(await provider.request({ method: "eth_getBalance", params: [userAddress, "latest"] })),
+    );
+    if (
+      available < BigInt(tx.value) + gas ||
+      (nativeUsd > 0 && Number(formatEther(gas)) * nativeUsd > best.gasUsd * 1.3)
+    )
+      throw new Error("Gas changed or insufficient balance. Review a new quote.");
+    await verifyAccount(provider, userAddress, chainId);
+    if (Date.now() - started > 60000)
+      throw new Error("Quote expired. Check any pending approvals and review a new quote.");
+    txHash = String(
+      await provider.request({
+        method: "eth_sendTransaction",
+        params: [{ ...tx, chainId: toHex(chainId) }],
+      }),
+    );
+    if (i < txs.length - 1) await waitForEvmTxReceipt(provider, txHash);
   }
-
-  if (txSteps.length === 0) {
-    return {
-      holding,
-      routeProvider: String(quote.routeProvider || "relay"),
-      error: "Quote returned no executable transaction calldata",
-    };
-  }
-
-  let lastTxHash = "";
-  for (let i = 0; i < txSteps.length; i++) {
-    const step = txSteps[i];
-    const hash = (await provider.request({
-      method: "eth_sendTransaction",
-      params: [
-        {
-          from: userAddress,
-          to: step.to,
-          data: step.data,
-          value: step.value,
-        },
-      ],
-    })) as string;
-    lastTxHash = hash;
-
-    // Wait for on-chain mining before sending the next step (e.g. ERC-20 approve -> bridge deposit!)
-    if (i < txSteps.length - 1) {
-      await waitForEvmTxReceipt(provider, hash);
-    }
-  }
-
-  const outUsd = Number(quote?.details?.currencyOut?.amountUsd || 0);
   return {
     holding,
-    txHash: lastTxHash || undefined,
-    explorerTxUrl: lastTxHash ? toExplorerTx(lastTxHash) : undefined,
-    routeProvider: String(quote.routeProvider || "relay"),
-    estimatedOutUsd: outUsd || holding.usdValue,
+    txHash,
+    explorerTxUrl: source ? source.explorerTx + txHash : undefined,
+    routeProvider: best.name,
+    estimatedOutUsd: best.outUsd,
   };
 }
 
@@ -591,13 +484,20 @@ export async function executeEvmChainBatchSend(params: {
   holdings: EvmTokenHolding[];
 }): Promise<{ mode: "eip5792" | "sequential"; batchIdOrHashes: string[]; count: number }> {
   const { provider, userAddress, destinationAddress, chainId, holdings } = params;
-  const cleanDest = destinationAddress.trim();
+  const cleanDest = checkedRecipient(destinationAddress.trim(), userAddress);
   if (!EVM_ADDR_RE.test(cleanDest) || cleanDest.toLowerCase() === userAddress.toLowerCase()) {
     throw new Error("Enter a different 0x recipient address to batch-send same-chain tokens.");
   }
 
   await ensureEvmChain(provider, chainId);
+  await verifyAccount(provider, userAddress, chainId);
   const gasReserve = await estimateNativeGasReserve(provider, chainId);
+  const nativeUsd = holdings.find((h) => h.isNative)?.priceUsd || holdings[0]?.nativePriceUsd;
+  if (!nativeUsd || !Number.isFinite(nativeUsd) || nativeUsd <= 0)
+    throw new Error("Native gas price unavailable. Review individual transfers.");
+  let fees = 0n;
+  let total = 0;
+  const descriptions: string[] = [];
 
   // Order ERC-20 transfers FIRST, native gas coin LAST!
   const ordered = [
@@ -607,6 +507,7 @@ export async function executeEvmChainBatchSend(params: {
 
   const calls: Array<{ to: string; value: string; data: string }> = [];
   for (const h of ordered) {
+    if (h.chainId !== chainId) throw new Error("Batch network mismatch.");
     let amt = parseRawAmountBigInt(h);
     if (amt <= 0n) continue;
     if (h.isNative) {
@@ -621,12 +522,40 @@ export async function executeEvmChainBatchSend(params: {
         data: encodeErc20Transfer(cleanDest, amt),
       });
     }
+    const call = calls.at(-1)!;
+    const fee = await gasCost(provider, { ...call, from: userAddress });
+    const value = Number(formatUnits(amt, h.decimals)) * h.priceUsd;
+    if (!Number.isFinite(value) || value <= Number(formatEther(fee)) * nativeUsd) {
+      calls.pop();
+      continue;
+    }
+    fees += fee;
+    total += value;
+    descriptions.push(`${formatUnits(amt, h.decimals)} ${h.symbol}`);
   }
 
   if (calls.length === 0) {
     throw new Error("No sweepable balances left after gas reserve on this chain.");
   }
 
+  const gasUsd = Number(formatEther(fees)) * nativeUsd;
+  const native = BigInt(
+    String(await provider.request({ method: "eth_getBalance", params: [userAddress, "latest"] })),
+  );
+  if (native < calls.reduce((n, c) => n + BigInt(c.value), fees))
+    throw new Error("Insufficient gas for batch.");
+  if (
+    !window.confirm(
+      [
+        `Network ${chainId} → ${cleanDest}`,
+        ...descriptions,
+        `Skipped ${holdings.length - calls.length} assets. Gas ≈ $${gasUsd.toFixed(4)}. Net ≈ $${(total - gasUsd).toFixed(4)}.`,
+        "Review these transfers in your wallet?",
+      ].join("\n"),
+    )
+  )
+    throw new Error("Cancelled before signing.");
+  await verifyAccount(provider, userAddress, chainId);
   // Try EIP-5792 atomic/batched wallet_sendCalls (1 popup in Rabby / MetaMask / Coinbase Smart Wallet)
   try {
     const res = (await provider.request({
@@ -645,18 +574,55 @@ export async function executeEvmChainBatchSend(params: {
     return { mode: "eip5792", batchIdOrHashes: [id], count: calls.length };
   } catch (e: unknown) {
     const code = (e as { code?: number })?.code;
-    if (code === 4001) throw e; // User explicitly rejected popup
+    // Never replay a batch after a timeout or an ambiguous wallet response.
+    if (code !== 4200 && code !== -32601) throw e;
+    if (!window.confirm(`Batching unavailable. Review ${calls.length} individual transfers?`))
+      throw new Error("Cancelled before signing.");
     // Fallback for older wallets without EIP-5792 support
     const hashes: string[] = [];
     for (const c of calls) {
+      await verifyAccount(provider, userAddress, chainId);
       const h = (await provider.request({
         method: "eth_sendTransaction",
-        params: [{ from: userAddress, to: c.to, value: c.value, data: c.data }],
+        params: [{ from: userAddress, to: c.to, value: c.value, data: c.data, chainId: toHex(chainId) }],
       })) as string;
       hashes.push(h);
     }
     return { mode: "sequential", batchIdOrHashes: hashes, count: hashes.length };
   }
+}
+
+async function reviewRecovery(
+  provider: EIP1193Provider,
+  from: string,
+  action: { chainId: number; contractAddress: string; chainName: string },
+  data: string,
+  grossUsd: number,
+  nativeUsd: number,
+) {
+  const tx = { from, to: action.contractAddress, data, value: "0x0", chainId: toHex(action.chainId) };
+  await verifyAccount(provider, from, action.chainId);
+  const gas = await gasCost(provider, tx);
+  const gasUsd = Number(formatEther(gas)) * nativeUsd;
+  if (!Number.isFinite(grossUsd) || !Number.isFinite(gasUsd) || gasUsd <= 0 || grossUsd <= gasUsd)
+    throw new Error(
+      "Claim amount or gas could not be verified, or fees exceed the expected return. Review on the protocol site.",
+    );
+  const available = BigInt(
+    String(await provider.request({ method: "eth_getBalance", params: [from, "latest"] })),
+  );
+  if (available < gas) throw new Error("Insufficient native balance to pay gas.");
+  const created = Date.now();
+  if (
+    !window.confirm(
+      `${action.chainName} · ${action.contractAddress}\nEstimated position $${grossUsd.toFixed(4)} − gas ~$${gasUsd.toFixed(4)} ≈ $${(grossUsd - gasUsd).toFixed(4)} net.\nReview one transaction and verify the simulated payout in your wallet?`,
+    )
+  )
+    throw new Error("Cancelled before signing.");
+  await verifyAccount(provider, from, action.chainId);
+  if (Date.now() - created > 60000 || (await gasCost(provider, tx)) * 100n > gas * 130n)
+    throw new Error("Gas estimate changed or expired. Preview again.");
+  return String(await provider.request({ method: "eth_sendTransaction", params: [tx] }));
 }
 
 /**
@@ -668,6 +634,8 @@ export async function executeEvmHiddenClaim(params: {
   provider: EIP1193Provider;
   userAddress: string;
   claim: EvmHiddenClaimAction;
+  grossUsd: number;
+  nativeUsd: number;
 }): Promise<{ txHash: string; explorerTxUrl?: string }> {
   const { provider, userAddress, claim } = params;
   await ensureEvmChain(provider, claim.chainId);
@@ -678,9 +646,7 @@ export async function executeEvmHiddenClaim(params: {
       throw new Error("Circle CCTP attestation is not ready yet — rescan in a moment.");
     }
     data = encodeFunctionData({
-      abi: parseAbi([
-        "function receiveMessage(bytes message, bytes attestation) returns (bool)",
-      ]),
+      abi: parseAbi(["function receiveMessage(bytes message, bytes attestation) returns (bool)"]),
       functionName: "receiveMessage",
       args: [claim.messageBytes as `0x${string}`, claim.attestation as `0x${string}`],
     });
@@ -736,10 +702,7 @@ export async function executeEvmHiddenClaim(params: {
     data = encodeFunctionData({
       abi: parseAbi(["function claimWithdrawals(uint256[] _requestIds, uint256[] _hints)"]),
       functionName: "claimWithdrawals",
-      args: [
-        claim.lidoRequestIds.map((id) => BigInt(id)),
-        claim.lidoHints.map((h) => BigInt(h)),
-      ],
+      args: [claim.lidoRequestIds.map((id) => BigInt(id)), claim.lidoHints.map((h) => BigInt(h))],
     });
   } else if (claim.kind === "blur_withdraw") {
     if (!claim.amountWei || BigInt(claim.amountWei) <= 0n) {
@@ -754,17 +717,14 @@ export async function executeEvmHiddenClaim(params: {
     throw new Error("Unsupported claim action type");
   }
 
-  const txHash = (await provider.request({
-    method: "eth_sendTransaction",
-    params: [
-      {
-        from: userAddress,
-        to: claim.contractAddress,
-        data,
-        value: "0x0",
-      },
-    ],
-  })) as string;
+  const txHash = await reviewRecovery(
+    provider,
+    userAddress,
+    claim,
+    data,
+    params.grossUsd,
+    params.nativeUsd,
+  );
 
   const chainCfg = EVM_CHAINS.find((c) => c.id === claim.chainId);
   const explorerBase =
@@ -803,10 +763,7 @@ function parseRabbyFuncToAbiItem(funcStr: string) {
   return parseAbiItem(`function ${sig}`);
 }
 
-function coerceRabbyArgs(
-  inputs: readonly { type: string }[],
-  rawParams: unknown[]
-): unknown[] {
+function coerceRabbyArgs(inputs: readonly { type: string }[], rawParams: unknown[]): unknown[] {
   return inputs.map((inp, idx) => {
     const val = rawParams[idx];
     if (inp.type.startsWith("uint") || inp.type.startsWith("int")) {
@@ -828,10 +785,14 @@ export async function executeEvmDefiWithdraw(params: {
   provider: EIP1193Provider;
   userAddress: string;
   action: EvmDefiWithdrawAction;
+  grossUsd: number;
+  nativeUsd: number;
 }): Promise<{ txHash: string; explorerTxUrl?: string }> {
   const { provider, userAddress, action } = params;
   if (!EVM_ADDR_RE.test(action.contractAddress) || !SAFE_WITHDRAW_FN_RE.test(action.func)) {
-    throw new Error("This DeFi withdrawal signature did not pass safety validation — withdraw on protocol site.");
+    throw new Error(
+      "This DeFi withdrawal signature did not pass safety validation — withdraw on protocol site.",
+    );
   }
 
   const abiItem = parseRabbyFuncToAbiItem(action.func);
@@ -858,20 +819,19 @@ export async function executeEvmDefiWithdraw(params: {
       (simErr as { shortMessage?: string; message?: string })?.shortMessage ||
       (simErr as { message?: string })?.message ||
       "Simulation reverted on-chain";
-    throw new Error(`Preflight simulation reverted (${msg.slice(0, 90)}) — withdraw directly on protocol UI.`);
+    throw new Error(
+      `Preflight simulation reverted (${msg.slice(0, 90)}) — withdraw directly on protocol UI.`,
+    );
   }
 
-  const txHash = (await provider.request({
-    method: "eth_sendTransaction",
-    params: [
-      {
-        from: userAddress,
-        to: action.contractAddress,
-        data,
-        value: "0x0",
-      },
-    ],
-  })) as string;
+  const txHash = await reviewRecovery(
+    provider,
+    userAddress,
+    action,
+    data,
+    params.grossUsd,
+    params.nativeUsd,
+  );
 
   const chainCfg = EVM_CHAINS.find((c) => c.id === action.chainId);
   return {

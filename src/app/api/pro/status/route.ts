@@ -1,9 +1,11 @@
+import {hasLiveSolPrice} from "@/lib/prices";
 import { NextRequest, NextResponse } from "next/server";
 import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
 import {
   PAYMENT_RAILS,
   PRO_COOKIE_NAME,
   PRO_PLAN,
+  canAcceptPayments,
   getDynamicSolPassPrice,
   isSandboxProAllowed,
   resolveActiveProPass,
@@ -15,12 +17,16 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const cookieToken = req.cookies.get(PRO_COOKIE_NAME)?.value;
   const headerToken = req.headers.get("x-pro-token");
-  const [pass, solPricing] = await Promise.all([
+  const [pass, solPricing,paymentAvailable] = await Promise.all([
     resolveActiveProPass(cookieToken, headerToken),
     getDynamicSolPassPrice(),
+    canAcceptPayments(),
   ]);
 
   return NextResponse.json({
+    paymentAvailable,
+    aiAvailable: Boolean(process.env.DEEPSEEK_API_KEY?.trim() || process.env.AI_API_KEY?.trim()),
+    archiveAvailable: Boolean(process.env.ALCHEMY_API_KEY?.trim() || process.env.SOLANA_RPC_URL?.trim()),
     active: Boolean(pass),
     pass: pass
       ? {
@@ -55,7 +61,7 @@ export async function GET(req: NextRequest) {
       solana_sol: {
         ...PAYMENT_RAILS.solana_sol,
         displayAmount: `${solPricing.solAmount} SOL`,
-        treasury: isTreasuryConfigured("solana") ? FEE_CONFIG.treasury.solana : null,
+        treasury: hasLiveSolPrice() && isTreasuryConfigured("solana") ? FEE_CONFIG.treasury.solana : null,
       },
     },
     sandboxAvailable: isSandboxProAllowed(),

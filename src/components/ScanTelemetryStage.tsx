@@ -120,17 +120,17 @@ export function ScanTelemetryStage({
           <div>
             <div className="flex items-center gap-2">
               <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-sky-400">
-                {deepResearch ? `AI DEEP AUDIT · ${progressPct}%` : `LIVE ON-CHAIN RADAR · ${progressPct}%`}
+                {deepResearch ? `DEEP SCAN · ${progressPct}%` : `LIVE ON-CHAIN RADAR · ${progressPct}%`}
               </span>
               <span className="text-slate-600">·</span>
               <span className="font-mono text-[11px] text-indigo-100/82">
                 {totalAddresses} {totalAddresses === 1 ? "wallet" : "wallets"}
-                {deepResearch ? " · Genesis–2026" : ""}
+                {deepResearch ? " · Archive" : ""}
               </span>
             </div>
             <h3 className="font-display text-base sm:text-lg font-medium text-white tracking-tight mt-0.5">
               {deepResearch
-                ? "Auditing lifetime contracts, bridges, stakes & AI triage…"
+                ? "Checking archived activity, bridges and stakes…"
                 : "Scanning 100+ chains, bridges, Safes, stakes & NFT bids…"}
             </h3>
           </div>

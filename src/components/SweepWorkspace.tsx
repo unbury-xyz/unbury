@@ -366,7 +366,7 @@ export function SweepWorkspace({
         provider: activeSolWallet.provider,
         ownerAddress: solAddr,
         selectedAccounts: selectedSolAccounts,
-        allowBurnNfts: false,
+        allowBurnDust: proBurnMode && !isRecoverMode,
       });
       setSolResult(res);
       setTimeout(async () => {
@@ -419,7 +419,8 @@ export function SweepWorkspace({
       const addr = await connectEvmWallet(w.provider);
       setActiveEvmWallet(w);
       setEvmAddr(addr);
-      if (!evmDestAddr) setEvmDestAddr(addr);
+      setEvmDestAddr(addr);
+      setEvmScan(null);
       const rep = await scanAddress(addr);
       setEvmScan(rep.evm[0] || null);
     } catch (e) {
@@ -432,6 +433,7 @@ export function SweepWorkspace({
   const handleDisconnectEvm = () => {
     setActiveEvmWallet(null);
     setEvmAddr("");
+    setEvmDestAddr("");
     setEvmScan(null);
     setEvmTxMap({});
     setNftSellMap({});
@@ -465,6 +467,8 @@ export function SweepWorkspace({
         destinationAddress: evmDestAddr.trim() || evmAddr,
         destinationChainId: evmDestChain,
         holding,
+        nativeUsd: holding.nativePriceUsd || (holding.isNative ? holding.priceUsd : 0),
+        review:message=>window.confirm(message),
       });
       setEvmTxMap((m) => ({
         ...m,
@@ -578,6 +582,8 @@ export function SweepWorkspace({
         provider: activeEvmWallet.provider,
         userAddress: evmAddr,
         claim: finding.claimAction,
+        grossUsd:finding.usdValue,
+        nativeUsd:evmScan?.gasPricesUsd?.[finding.claimAction.chainId]||0,
       });
       setClaimMap((m) => ({
         ...m,
@@ -603,6 +609,8 @@ export function SweepWorkspace({
         provider: activeEvmWallet.provider,
         userAddress: evmAddr,
         action: prot.withdrawAction,
+        grossUsd:prot.actionUsd||0,
+        nativeUsd:evmScan?.gasPricesUsd?.[prot.withdrawAction.chainId]||0,
       });
       setDefiWithdrawMap((m) => ({
         ...m,
@@ -629,7 +637,7 @@ export function SweepWorkspace({
     if (!evmScan) return [];
     const fromHidden = (evmScan.hiddenPositions || []).filter((h) => Boolean(h.claimAction));
     const fromAirdrops: EvmHiddenFinding[] = (evmScan.airdrops || [])
-      .filter((a) => Boolean(a.claimAction))
+      .filter((a) => a.status==="claimable" && !a.feeWarning && Boolean(a.claimAction))
       .map((a) => ({
         id: a.id,
         protocol: a.project,
@@ -1133,7 +1141,7 @@ export function SweepWorkspace({
                         </span>
                       </div>
                       <div className="pt-3 border-t border-white/[0.08] flex justify-between text-sm font-medium">
-                        <span className="text-white">You receive</span>
+                        <span className="text-white">Before network fees</span>
                         <span className="text-emerald-400 tabular-nums">
                           +{solFeePreview.netSol.toFixed(5)} SOL
                         </span>
@@ -1282,11 +1290,11 @@ export function SweepWorkspace({
                                 rel="noreferrer"
                                 className="underline inline-flex items-center gap-0.5"
                               >
-                                <span>Claimed {shortAddr(st.txHash, 8, 6)}</span>
+                                <span>Submitted {shortAddr(st.txHash, 8, 6)}</span>
                                 <ArrowUpRight className="w-3 h-3" />
                               </a>
                             ) : (
-                              <span>Claimed {shortAddr(st.txHash, 8, 6)}</span>
+                              <span>Submitted {shortAddr(st.txHash, 8, 6)}</span>
                             )}
                           </div>
                         )}
@@ -1302,7 +1310,7 @@ export function SweepWorkspace({
                         }
                         className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed shrink-0"
                       >
-                        {st?.loading ? "Signing…" : action.buttonLabel}
+                        {st?.loading ? "Checking…" : "Preview claim"}
                       </button>
                     </div>
                   );
@@ -1319,7 +1327,7 @@ export function SweepWorkspace({
                   1-Click Direct DeFi Withdrawals ({withdrawableEvmDefi.length} · Simulated Before Signing)
                 </span>
                 <span className="text-emerald-400 tabular-nums font-semibold">
-                  ${withdrawableEvmDefi.reduce((s, p) => s + p.usdValue, 0).toFixed(2)}
+                  ${withdrawableEvmDefi.reduce((s, p) => s + (p.actionUsd ?? p.usdValue), 0).toFixed(2)}
                 </span>
               </div>
               <div className="divide-y divide-white/[0.045]">
@@ -1337,7 +1345,7 @@ export function SweepWorkspace({
                             {prot.chainName}
                           </span>
                           <span className="font-mono text-emerald-400 tabular-nums font-medium">
-                            ${prot.usdValue.toFixed(2)}
+                            ${(prot.actionUsd ?? prot.usdValue).toFixed(2)}
                           </span>
                         </div>
                         <div className="font-mono text-[11px] text-indigo-100/75 mt-0.5">
@@ -1355,11 +1363,11 @@ export function SweepWorkspace({
                                 rel="noreferrer"
                                 className="underline inline-flex items-center gap-0.5"
                               >
-                                <span>Withdrawn {shortAddr(st.txHash, 8, 6)}</span>
+                                <span>Submitted {shortAddr(st.txHash, 8, 6)}</span>
                                 <ArrowUpRight className="w-3 h-3" />
                               </a>
                             ) : (
-                              <span>Withdrawn {shortAddr(st.txHash, 8, 6)}</span>
+                              <span>Submitted {shortAddr(st.txHash, 8, 6)}</span>
                             )}
                           </div>
                         )}
@@ -1370,7 +1378,7 @@ export function SweepWorkspace({
                         disabled={!activeEvmWallet || st?.loading}
                         className="h-7 px-3 rounded-md bg-sky-400 hover:bg-sky-300 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed shrink-0"
                       >
-                        {st?.loading ? "Simulating…" : "Withdraw 1-Click"}
+                        {st?.loading ? "Simulating…" : "Preview withdrawal"}
                       </button>
                     </div>
                   );
@@ -1631,10 +1639,8 @@ export function SweepWorkspace({
                             className="h-7 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.16] disabled:opacity-35 text-slate-50 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
                           >
                             {st?.loading
-                              ? "Signing…"
-                              : h.chainId === evmDestChain
-                                ? "Send"
-                                : "Bridge"}
+                              ? "Checking…"
+                              : "Preview net"}
                           </button>
                         )}
                       </div>

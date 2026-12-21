@@ -14,7 +14,7 @@ const PROTOCOLS = [
   { name: "Magic Eden MMM", dot: "bg-fuchsia-400" },
   { name: "Uniswap v3 Fees", dot: "bg-pink-400" },
   { name: "Jupiter & Pyth", dot: "bg-lime-400" },
-  { name: "DeepSeek AI Audit", dot: "bg-sky-300" },
+  { name: "Archive analysis", dot: "bg-sky-300" },
 ] as const;
 
 export function ProtocolTicker() {

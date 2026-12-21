@@ -53,6 +53,12 @@ export async function scanStarknetAddress(
     provider = new RpcProvider({ nodeUrl: "https://starknet-rpc.publicnode.com" });
   }
 
+  let failedCalls = 0;
+  const check = async (...args: Parameters<typeof safeCall>) => {
+    const result = await safeCall(...args);
+    if (!result) failedCalls++;
+    return result;
+  };
   const tokens: StarknetTokenHolding[] = [];
   const lpPositions: StarknetLpPosition[] = [];
   const defiPositions: StarknetDefiPosition[] = [];
@@ -69,7 +75,7 @@ export async function scanStarknetAddress(
   const [tokenResults, , ekuboNftRes, lendingResults] = await Promise.all([
     Promise.all(
       STARKNET_TOKENS.map(async (tok) => {
-        const res = await safeCall(provider, tok.address, "balanceOf", [address]);
+        const res = await check(provider, tok.address, "balanceOf", [address]);
         if (!res) return null;
         const raw = parseU256(res, 0);
         if (raw <= 0n) return null;
@@ -90,13 +96,13 @@ export async function scanStarknetAddress(
     ),
     Promise.all(
       STARKNET_JEDISWAP_LPS.map(async (lp) => {
-        const balRes = await safeCall(provider, lp.pairAddress, "balanceOf", [address]);
+        const balRes = await check(provider, lp.pairAddress, "balanceOf", [address]);
         const lpRaw = parseU256(balRes || undefined, 0);
         if (lpRaw <= 0n) return;
 
         const [supRes, resvRes] = await Promise.all([
-          safeCall(provider, lp.pairAddress, "totalSupply", []),
-          safeCall(provider, lp.pairAddress, "get_reserves", []),
+          check(provider, lp.pairAddress, "totalSupply", []),
+          check(provider, lp.pairAddress, "get_reserves", []),
         ]);
         const totalSupply = parseU256(supRes || undefined, 0);
         const r0 = parseU256(resvRes || undefined, 0);
@@ -128,10 +134,10 @@ export async function scanStarknetAddress(
         }
       })
     ),
-    safeCall(provider, STARKNET_EKUBO_POSITIONS_NFT, "balanceOf", [address]),
+    check(provider, STARKNET_EKUBO_POSITIONS_NFT, "balanceOf", [address]),
     Promise.all(
       STARKNET_LENDING_RECEIPTS.map(async (rec) => {
-        const res = await safeCall(provider, rec.address, "balanceOf", [address]);
+        const res = await check(provider, rec.address, "balanceOf", [address]);
         if (!res) return null;
         const raw = parseU256(res, 0);
         if (raw <= 0n) return null;
@@ -196,6 +202,6 @@ export async function scanStarknetAddress(
     totalLpUsd,
     totalDefiUsd,
     totalUsd,
-    errors,
+    errors: failedCalls ? [`${failedCalls} Starknet balance or protocol lookups unavailable`] : errors,
   };
 }

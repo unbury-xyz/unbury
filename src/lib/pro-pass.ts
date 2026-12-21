@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SOLANA_CONSTANTS, resolveArchiveSolanaRpc } from "@/config/chains";
 import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
-import { getCorePrices } from "@/lib/prices";
+import { hasLiveSolPrice, getCorePrices } from "@/lib/prices";
 import { hasUpstash, upstashCmd } from "@/lib/redis";
 
 export const PRO_COOKIE_NAME = "dz_pro_session";
@@ -56,6 +56,7 @@ export const PAYMENT_RAILS = {
 export type PaymentRailId = keyof typeof PAYMENT_RAILS;
 
 export interface ProPassRecord {
+  activationDigest?: string;
   passId: string;
   rail: PaymentRailId | "local_sandbox";
   txHash: string;
@@ -69,17 +70,25 @@ export interface ProPassRecord {
 interface LocalStoreData {
   passes: Record<string, ProPassRecord>;
   usedTx: Record<string, string>;
+  scans?: Record<string, number>;
 }
 
 const STORE_PATH = path.join(process.cwd(), ".dustzero-pro-store.json");
-const ERC20_TRANSFER_TOPIC =
-  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
-const inFlightTxClaims = new Set<string>();
+export async function canAcceptPayments(): Promise<boolean> {
+  // Serverless filesystems and ephemeral signing keys cannot preserve a purchase.
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.DUSTZERO_LOCAL_MODE !== "1" &&
+    (!hasUpstash() || !process.env.PRO_PASS_SECRET?.trim())
+  )
+    return false;
+  return !hasUpstash() || (await upstashCmd<string>(["PING"])) === "PONG";
+}
 
 function getSigningSecret(): string {
-  const configured =
-    process.env.PRO_PASS_SECRET?.trim() || process.env.ALCHEMY_API_KEY?.trim();
+  const configured = process.env.PRO_PASS_SECRET?.trim() || process.env.ALCHEMY_API_KEY?.trim();
   if (configured) return configured;
   if (process.env.NODE_ENV === "production" && process.env.DUSTZERO_LOCAL_MODE !== "1") {
     return EPHEMERAL_FALLBACK_SECRET;
@@ -88,10 +97,7 @@ function getSigningSecret(): string {
 }
 
 export function signPassToken(passId: string): string {
-  const sig = crypto
-    .createHmac("sha256", getSigningSecret())
-    .update(passId)
-    .digest("base64url");
+  const sig = crypto.createHmac("sha256", getSigningSecret()).update(passId).digest("base64url");
   return `${passId}.${sig}`;
 }
 
@@ -102,10 +108,7 @@ export function verifyPassToken(token: string | undefined | null): string | null
   if (dot <= 0) return null;
   const passId = trimmed.slice(0, dot);
   const sig = trimmed.slice(dot + 1);
-  const expected = crypto
-    .createHmac("sha256", getSigningSecret())
-    .update(passId)
-    .digest("base64url");
+  const expected = crypto.createHmac("sha256", getSigningSecret()).update(passId).digest("base64url");
   if (sig.length !== expected.length) return null;
   try {
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
@@ -121,12 +124,11 @@ export async function getDynamicSolPassPrice(): Promise<{
   maxLamports: number;
 }> {
   const prices = await getCorePrices().catch(() => ({ solana: 55 }));
-  const solUsd = Math.max(10, Number(prices.solana || 55));
+  const solUsd = Number(prices.solana);
   const exactSol = PRO_PLAN.priceUsd / solUsd;
-  const roundedSol = Math.ceil(exactSol * 1000) / 1000;
-  // Allow +/-18% price drift tolerance around $3 while still blocking whale tx spoofing
-  const minLamports = Math.floor(exactSol * 0.85 * 1e9);
-  const maxLamports = Math.ceil(exactSol * 1.25 * 1e9);
+  const roundedSol = Math.ceil(exactSol * 1e6) / 1e6;
+  const minLamports = Math.floor(roundedSol * 0.98 * 1e9);
+  const maxLamports = Math.ceil(roundedSol * 1.02 * 1e9);
   return { solAmount: roundedSol, minLamports, maxLamports };
 }
 
@@ -137,6 +139,7 @@ function readLocalStore(): LocalStoreData {
     return {
       passes: parsed.passes || {},
       usedTx: parsed.usedTx || {},
+      scans: parsed.scans || {},
     };
   } catch {
     return { passes: {}, usedTx: {} };
@@ -144,10 +147,12 @@ function readLocalStore(): LocalStoreData {
 }
 
 function writeLocalStore(data: LocalStoreData): void {
+  const tmp = STORE_PATH + ".tmp-" + crypto.randomUUID();
   try {
-    fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), { mode: 0o600 });
-  } catch {
-    // ignore read-only fs
+    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, STORE_PATH);
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
   }
 }
 
@@ -166,6 +171,7 @@ export async function getProPass(passId: string): Promise<ProPassRecord | null> 
         rec = null;
       }
     }
+    if (rec && atomicCredits == null) return null;
     if (rec && atomicCredits !== null && atomicCredits !== undefined) {
       const parsedCredits = Number(atomicCredits);
       if (Number.isFinite(parsedCredits)) {
@@ -180,52 +186,62 @@ export async function getProPass(passId: string): Promise<ProPassRecord | null> 
   return rec;
 }
 
-export async function saveProPass(rec: ProPassRecord, initCredits = false): Promise<void> {
+// Claim the payment, create the pass and initialise credits in a single transaction.
+const issueScript = `
+if redis.call('EXISTS',KEYS[1]) == 1 then return 0 end
+redis.call('SET',KEYS[2],ARGV[2],'EX',ARGV[4])
+redis.call('SET',KEYS[3],ARGV[3],'EX',ARGV[4])
+redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[4]*2)
+return 1`;
+
+export async function issuePass(rec: ProPassRecord): Promise<boolean> {
+  const key = rec.txHash.toLowerCase();
   if (hasUpstash()) {
-    const ttlSec = Math.max(60, Math.floor((Date.parse(rec.expiresAt) - Date.now()) / 1000));
-    await upstashCmd(["SET", `dz:pass:${rec.passId}`, JSON.stringify(rec), "EX", ttlSec]);
-    await upstashCmd(["SET", `dz:tx:${rec.txHash.toLowerCase()}`, rec.passId, "EX", ttlSec * 2]);
-    if (initCredits) {
-      await upstashCmd(["SET", `dz:credits:${rec.passId}`, rec.creditsRemaining, "EX", ttlSec]);
-    }
-  } else {
-    const store = readLocalStore();
-    store.passes[rec.passId] = rec;
-    store.usedTx[rec.txHash.toLowerCase()] = rec.passId;
-    writeLocalStore(store);
+    const ttl = Math.max(60, Math.ceil((Date.parse(rec.expiresAt) - Date.now()) / 1000));
+    const ok = await upstashCmd<number>([
+      "EVAL",
+      issueScript,
+      3,
+      `dz:tx:${key}`,
+      `dz:pass:${rec.passId}`,
+      `dz:credits:${rec.passId}`,
+      rec.passId,
+      JSON.stringify(rec),
+      rec.creditsRemaining,
+      ttl,
+    ]);
+    if (ok === null) throw new Error("Pass store unavailable");
+    return ok === 1;
   }
+  const store = readLocalStore();
+  if (store.usedTx[key]) return false;
+  store.passes[rec.passId] = rec;
+  store.usedTx[key] = rec.passId;
+  writeLocalStore(store);
+  return true;
 }
 
-export async function claimTxHashAtomically(txHash: string, passId: string): Promise<boolean> {
+export function activationDigest(attempt: unknown) {
+  if (typeof attempt !== "string" || !/^[a-f0-9-]{36}$/i.test(attempt)) return undefined;
+  return crypto.createHash("sha256").update(attempt).digest("hex");
+}
+
+// A dropped HTTP response can be retried by the same tab without exposing a pass
+// to someone who only knows the public payment transaction.
+export async function recoverActivation(rail: PaymentRailId, txHash: string, attempt: unknown) {
+  const digest = activationDigest(attempt);
+  if (!digest) return null;
   const key = txHash.toLowerCase();
-  if (inFlightTxClaims.has(key)) return false;
-  inFlightTxClaims.add(key);
-  try {
-    if (hasUpstash()) {
-      const ttlSec = PRO_PLAN.durationDays * 86_400 * 2;
-      const res = await upstashCmd<string | null>([
-        "SET",
-        `dz:tx:${key}`,
-        passId,
-        "EX",
-        ttlSec,
-        "NX",
-      ]);
-      return res === "OK";
-    }
-    const store = readLocalStore();
-    if (store.usedTx[key]) return false;
-    store.usedTx[key] = passId;
-    writeLocalStore(store);
-    return true;
-  } finally {
-    inFlightTxClaims.delete(key);
-  }
+  const id = hasUpstash()
+    ? await upstashCmd<string>(["GET", `dz:tx:${key}`])
+    : readLocalStore().usedTx[key];
+  if (!id) return null;
+  const rec = await getProPass(id);
+  return rec?.activationDigest === digest && rec.rail === rail && rec.txHash === txHash ? rec : null;
 }
 
 export async function isTxAlreadyUsed(txHash: string): Promise<boolean> {
   const key = txHash.toLowerCase();
-  if (inFlightTxClaims.has(key)) return true;
   if (hasUpstash()) {
     const existing = await upstashCmd<string>(["GET", `dz:tx:${key}`]);
     return Boolean(existing);
@@ -233,74 +249,79 @@ export async function isTxAlreadyUsed(txHash: string): Promise<boolean> {
   return Boolean(readLocalStore().usedTx[key]);
 }
 
-/**
- * Race-free atomic credit reservation in Upstash Redis (`DECRBY` + automatic rollback on < 0).
- * Eliminates parallel double-spend attacks where concurrent requests exhaust unlimited Deep scans.
- */
-export async function reserveProCredits(
-  passId: string,
-  amount: number
-): Promise<{ ok: boolean; remaining: number }> {
-  const delta = Math.max(1, Math.floor(amount));
+// Settle only completed addresses. A retried wave shares its id for 24h. Neither a
+// crashed worker nor an abandoned stream leaves an outstanding credit reservation.
+const settleScript = `
+local balance = tonumber(redis.call('GET',KEYS[1]))
+if not balance then return -2 end
+local fresh = {}
+for i=2,#KEYS do
+  if redis.call('EXISTS',KEYS[i]) == 0 then table.insert(fresh,KEYS[i]) end
+end
+if balance < #fresh then return -1 end
+if #fresh > 0 then
+  redis.call('SET',KEYS[1],balance-#fresh,'EX',ARGV[1])
+  for _,k in ipairs(fresh) do redis.call('SET',k,1,'EX',86400) end
+end
+return #fresh`;
+
+function receiptKeys(passId: string, job: string, wallets: string[]) {
+  return [...new Set(wallets)].map(
+    (wallet) =>
+      "dz:scan:" +
+      crypto
+        .createHash("sha256")
+        .update(JSON.stringify([passId, job, wallet]))
+        .digest("hex"),
+  );
+}
+
+export async function unpaidCount(passId: string, job: string, wallets: string[]) {
+  const keys = receiptKeys(passId, job, wallets);
+  if (!keys.length) return 0;
+  if (hasUpstash()) {
+    const paid = await upstashCmd<Array<string | null>>(["MGET", ...keys]);
+    return paid ? paid.filter((x) => !x).length : keys.length;
+  }
+  const receipts = readLocalStore().scans || {};
+  return keys.filter((k) => !(receipts[k] > Date.now())).length;
+}
+
+export async function settleCompleted(passId: string, job: string, wallets: string[]): Promise<number> {
+  if (!wallets.length) return 0;
   const rec = await getProPass(passId);
-  if (!rec) return { ok: false, remaining: 0 };
-
+  if (!rec) throw new Error("Pass no longer available. Restore it before retrying.");
+  const keys = receiptKeys(passId, job, wallets);
   if (hasUpstash()) {
-    const ttlSec = Math.max(60, Math.floor((Date.parse(rec.expiresAt) - Date.now()) / 1000));
-    const key = `dz:credits:${passId}`;
-    // Lazily seed atomic counter for legacy passes created prior to separate credit key
-    await upstashCmd(["SET", key, rec.creditsRemaining, "EX", ttlSec, "NX"]);
-    const after = await upstashCmd<number>(["DECRBY", key, delta]);
-    if (after === null || !Number.isFinite(Number(after))) {
-      return { ok: false, remaining: rec.creditsRemaining };
-    }
-    const numAfter = Number(after);
-    if (numAfter < 0) {
-      // Roll back atomically so credits never go negative
-      const restored = await upstashCmd<number>(["INCRBY", key, delta]);
-      return { ok: false, remaining: Math.max(0, Number(restored ?? numAfter + delta)) };
-    }
-    return { ok: true, remaining: numAfter };
+    const ttl = Math.max(60, Math.ceil((Date.parse(rec.expiresAt) - Date.now()) / 1000));
+    const count = await upstashCmd<number>([
+      "EVAL",
+      settleScript,
+      keys.length + 1,
+      `dz:credits:${passId}`,
+      ...keys,
+      ttl,
+    ]);
+    if (count === null || count === -2)
+      throw new Error("Credit service unavailable. Resume this scan to check settlement.");
+    if (count < 0) throw new Error("Insufficient credits. Resume with an active pass.");
+    return count;
   }
-
   const store = readLocalStore();
-  const localRec = store.passes[passId];
-  if (!localRec || localRec.creditsRemaining < delta) {
-    return { ok: false, remaining: localRec?.creditsRemaining || 0 };
-  }
-  localRec.creditsRemaining -= delta;
+  const receipts = (store.scans ??= {});
+  for (const [key, expiry] of Object.entries(receipts)) if (expiry <= Date.now()) delete receipts[key];
+  const fresh = keys.filter((k) => !receipts[k]);
+  const pass = store.passes[passId];
+  if (!pass || pass.creditsRemaining < fresh.length) throw new Error("Insufficient credits.");
+  pass.creditsRemaining -= fresh.length;
+  for (const key of fresh) receipts[key] = Date.now() + 86400000;
   writeLocalStore(store);
-  return { ok: true, remaining: localRec.creditsRemaining };
-}
-
-/** Refunds reserved credits if a scan fails/aborts before producing results. */
-export async function refundProCredits(passId: string, amount: number): Promise<void> {
-  const delta = Math.max(1, Math.floor(amount));
-  if (hasUpstash()) {
-    await upstashCmd(["INCRBY", `dz:credits:${passId}`, delta]);
-    return;
-  }
-  const store = readLocalStore();
-  const localRec = store.passes[passId];
-  if (localRec) {
-    localRec.creditsRemaining = Math.min(localRec.creditsTotal, localRec.creditsRemaining + delta);
-    writeLocalStore(store);
-  }
-}
-
-/** Backwards-compatible wrapper */
-export async function consumeProCredits(
-  passId: string,
-  amount: number
-): Promise<ProPassRecord | null> {
-  const res = await reserveProCredits(passId, amount);
-  if (!res.ok) return null;
-  return getProPass(passId);
+  return fresh.length;
 }
 
 export async function resolveActiveProPass(
   cookieToken?: string | null,
-  headerToken?: string | null
+  headerToken?: string | null,
 ): Promise<ProPassRecord | null> {
   const passId = verifyPassToken(headerToken) || verifyPassToken(cookieToken);
   if (!passId) return null;
@@ -328,10 +349,7 @@ async function fetchSolanaTransactionWithFailover(txHash: string): Promise<{
 } | null> {
   const serverArchive = resolveArchiveSolanaRpc(null, null, true);
   const endpoints = Array.from(
-    new Set([
-      ...(serverArchive ? [serverArchive] : []),
-      ...SOLANA_CONSTANTS.FALLBACK_RPCS,
-    ])
+    new Set([...(serverArchive ? [serverArchive] : []), ...SOLANA_CONSTANTS.FALLBACK_RPCS]),
   );
 
   for (const rpc of endpoints) {
@@ -358,7 +376,8 @@ async function fetchSolanaTransactionWithFailover(txHash: string): Promise<{
       if (!res.ok) continue;
       const j = (await res.json()) as { result?: unknown; error?: unknown };
       if (j?.error) continue;
-      if (j?.result) return j.result as NonNullable<Awaited<ReturnType<typeof fetchSolanaTransactionWithFailover>>>;
+      if (j?.result)
+        return j.result as NonNullable<Awaited<ReturnType<typeof fetchSolanaTransactionWithFailover>>>;
     } catch {
       // try next Solana RPC
     }
@@ -422,6 +441,8 @@ export async function verifyProPaymentOnChain(params: {
       return { ok: false, error: "Transaction reverted on-chain." };
     }
 
+    if (!receipt.blockNumber)
+      return { ok: false, pending: true, error: "Waiting for a confirmed payment block." };
     if (receipt.blockNumber) {
       const blkRes = await fetch(cfg.rpc, {
         method: "POST",
@@ -496,7 +517,7 @@ export async function verifyProPaymentOnChain(params: {
       };
     }
     const sumForTreasury = (
-      arr?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>
+      arr?: Array<{ owner?: string; mint?: string; uiTokenAmount?: { amount?: string } }>,
     ): bigint => {
       let total = 0n;
       for (const b of arr || []) {
@@ -545,8 +566,14 @@ export async function verifyProPaymentOnChain(params: {
         error: "Solana payment transaction is older than 30 minutes and cannot activate a new Pass.",
       };
     }
+    if (!hasLiveSolPrice())
+      return {
+        ok: false,
+        pending: true,
+        error: "Waiting for a live SOL price. Keep your signature and retry verification.",
+      };
     const keys = (tx.transaction?.message?.accountKeys || []).map((k) =>
-      typeof k === "string" ? k : k.pubkey
+      typeof k === "string" ? k : k.pubkey,
     );
     const idx = keys.indexOf(treasury);
     if (idx === -1) {
@@ -565,10 +592,7 @@ export async function verifyProPaymentOnChain(params: {
   return { ok: false, error: "Unsupported payment rail." };
 }
 
-export function createPassRecord(
-  rail: PaymentRailId | "local_sandbox",
-  txHash: string
-): ProPassRecord {
+export function createPassRecord(rail: PaymentRailId | "local_sandbox", txHash: string): ProPassRecord {
   const now = Date.now();
   const expires = now + PRO_PLAN.durationDays * 86_400_000;
   return {
@@ -586,6 +610,8 @@ export function createPassRecord(
 export function isSandboxProAllowed(): boolean {
   return (
     process.env.DUSTZERO_LOCAL_MODE === "1" ||
-    (!isTreasuryConfigured("evm") && !isTreasuryConfigured("solana"))
+    (process.env.NODE_ENV !== "production" &&
+      !isTreasuryConfigured("evm") &&
+      !isTreasuryConfigured("solana"))
   );
 }

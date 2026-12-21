@@ -88,7 +88,7 @@ async function fetchSuiViaGraphql(address: string): Promise<{
     if (!res.ok) return null;
     const json = (await res.json()) as SuiGraphqlResponse;
     const addrNode = json?.data?.address;
-    if (!addrNode) return { balances: [], stakedMist: 0n, kioskProfitsMist: 0n, protocolObjects: [] };
+    if (!addrNode || !Array.isArray(addrNode.balances?.nodes) || (json as {errors?: unknown[]}).errors?.length) return null;
 
     const balances = (addrNode.balances?.nodes || [])
       .filter((n) => n?.coinType?.repr && n?.totalBalance)
@@ -221,6 +221,7 @@ export async function scanSuiAddress(address: string): Promise<SuiAddressScan> {
   let data = await fetchSuiViaGraphql(address);
   if (!data) {
     data = await fetchSuiViaFallbackRpc(address);
+    if (data) errors.push("Sui RPC fallback. Kiosks and protocol objects unverified.");
   }
   if (!data) {
     errors.push("Sui endpoint temporarily unavailable");
@@ -280,6 +281,7 @@ export async function scanSuiAddress(address: string): Promise<SuiAddressScan> {
     address,
     suiBalance,
     stakedSui,
+    stakedUsd: stakedSui * suiPrice,
     kioskProfitsSui,
     tokens,
     protocolObjects: data.protocolObjects || [],

@@ -31,9 +31,15 @@ import { RecoveryAdvisorCard } from "./RecoveryAdvisorCard";
 import { RpcSettingsModal } from "./RpcSettingsModal";
 import { ScanResultsView } from "./ScanResultsView";
 import { ScanTelemetryStage, type TelemetryJob } from "./ScanTelemetryStage";
+import { ScanHistory } from "./ScanHistory";
+import { CashOut } from "./CashOut";
 import { SweepWorkspace } from "./SweepWorkspace";
 import { TreasureCard } from "./TreasureCard";
 import { TurnstileGuard } from "./TurnstileGuard";
+
+import {mergeSummaries} from "@/lib/recovery";
+import {persistJob,restoreJob,retryJob,type ScanJob} from "@/lib/scan-session";
+import {Coverage} from "./Coverage";
 
 const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
@@ -43,78 +49,10 @@ const PUBLIC_DEMO_ADDRESSES = [
   "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
 ].join("\n");
 
-function mergeSummaries(chunks: UnifiedScanSummary[]): UnifiedScanSummary {
-  if (chunks.length === 1) return chunks[0];
-  const base = chunks[0];
-  const sumNum = (fn: (s: UnifiedScanSummary) => number) =>
-    chunks.reduce((acc, s) => acc + (fn(s) || 0), 0);
-
-  const mergedReport = chunks.find((c) => c.recoveryReport?.mode === "deepseek_ai")?.recoveryReport || base.recoveryReport;
-  const allActions = chunks
-    .flatMap((c) => c.recoveryReport?.priorityActions || [])
-    .filter((a, i, arr) => arr.findIndex((x) => x.id === a.id) === i)
-    .slice(0, 14);
-  const allVerdicts = chunks
-    .flatMap((c) => c.recoveryReport?.contractVerdicts || [])
-    .filter((v, i, arr) => arr.findIndex((x) => x.chain === v.chain && x.address === v.address) === i)
-    .slice(0, 12);
-  const allWarnings = Array.from(
-    new Set(chunks.flatMap((c) => c.recoveryReport?.scamWarnings || []))
-  ).slice(0, 4);
-
-  return {
-    scannedAt: chunks[chunks.length - 1].scannedAt,
-    deepHistoryEnabled: chunks.some((c) => c.deepHistoryEnabled),
-    rpcMode: base.rpcMode,
-    deepHistoryNote: chunks.find((c) => c.deepHistoryNote)?.deepHistoryNote,
-    totalAddresses: sumNum((s) => s.totalAddresses),
-    totalFoundUsd: sumNum((s) => s.totalFoundUsd),
-    withdrawableNowUsd: sumNum((s) => s.withdrawableNowUsd),
-    lockedUsd: sumNum((s) => s.lockedUsd),
-    lockedHiddenUsd: sumNum((s) => s.lockedHiddenUsd || 0),
-    lockedRegularUsd: sumNum((s) => s.lockedRegularUsd || 0),
-    evmUsd: sumNum((s) => s.evmUsd),
-    evmProtocolsUsd: sumNum((s) => s.evmProtocolsUsd),
-    evmHiddenUsd: sumNum((s) => s.evmHiddenUsd),
-    hyperliquidUsd: sumNum((s) => s.hyperliquidUsd),
-    solanaLiquidUsd: sumNum((s) => s.solanaLiquidUsd),
-    solanaRentUsd: sumNum((s) => s.solanaRentUsd),
-    solanaRentSol: sumNum((s) => s.solanaRentSol),
-    solanaEmptyAtas: sumNum((s) => s.solanaEmptyAtas),
-    solanaBurnableDust: sumNum((s) => s.solanaBurnableDust),
-    solanaJupLockedUsd: sumNum((s) => s.solanaJupLockedUsd),
-    solanaProtocolsUsd: sumNum((s) => s.solanaProtocolsUsd),
-    nftOffersUsd: sumNum((s) => s.nftOffersUsd),
-    airdropsUsd: sumNum((s) => s.airdropsUsd),
-    starknetLiquidUsd: sumNum((s) => s.starknetLiquidUsd),
-    starknetLpUsd: sumNum((s) => s.starknetLpUsd),
-    starknetDefiUsd: sumNum((s) => s.starknetDefiUsd),
-    bitcoinUsd: sumNum((s) => s.bitcoinUsd),
-    suiUsd: sumNum((s) => s.suiUsd),
-    aptosUsd: sumNum((s) => s.aptosUsd),
-    cosmosUsd: sumNum((s) => s.cosmosUsd),
-    evm: chunks.flatMap((c) => c.evm),
-    solana: chunks.flatMap((c) => c.solana),
-    starknet: chunks.flatMap((c) => c.starknet),
-    bitcoin: chunks.flatMap((c) => c.bitcoin),
-    sui: chunks.flatMap((c) => c.sui),
-    aptos: chunks.flatMap((c) => c.aptos),
-    cosmos: chunks.flatMap((c) => c.cosmos),
-    recoveryReport: mergedReport
-      ? {
-          ...mergedReport,
-          priorityActions: allActions,
-          contractVerdicts: allVerdicts,
-          scamWarnings: allWarnings,
-        }
-      : undefined,
-  };
-}
-
 export function DustZeroApp() {
   const [activeTab, setActiveTab] = useState<AppTab>("recover");
   const [recoverView, setRecoverView] = useState<"scan" | "claim">("scan");
-  const [emptySubMode, setEmptySubMode] = useState<"single" | "batch">("single");
+  const [emptySubMode, setEmptySubMode] = useState<"single" | "batch" | "cash">("single");
   const [preferredSweepEco, setPreferredSweepEco] = useState<"solana" | "evm" | "starknet">("evm");
   const [inputText, setInputText] = useState("");
   const [deepHistory, setDeepHistory] = useState(false);
@@ -123,6 +61,8 @@ export function DustZeroApp() {
   const [telemetryJobs, setTelemetryJobs] = useState<TelemetryJob[]>([]);
   const [scanError, setScanError] = useState("");
   const [scanNeedsUpgrade, setScanNeedsUpgrade] = useState(false);
+  const [pending,setPending]=useState<ScanJob|null>(null);
+  const [lastJob,setLastJob]=useState<ScanJob|null>(null);
   const [summary, setSummary] = useState<UnifiedScanSummary | null>(null);
   const [byok, setByok] = useState<ByokRpcConfig>({
     alchemyKey: "",
@@ -150,6 +90,7 @@ export function DustZeroApp() {
 
   useEffect(() => {
     setByok(loadByokRpc());
+    setPending(restoreJob());
     refreshProStatus();
     fetch("/api/health")
       .then((r) => (r.ok ? r.json() : null))
@@ -254,7 +195,7 @@ export function DustZeroApp() {
     },
   ];
 
-  const runScan = async (overrideText?: string, overrideDeep?: boolean) => {
+  const runScan = async (overrideText?: string, overrideDeep?: boolean, resume?: ScanJob) => {
     const payloadText = overrideText ?? inputText;
     const useDeep = overrideDeep ?? false;
     setDeepHistory(useDeep);
@@ -273,6 +214,17 @@ export function DustZeroApp() {
       return;
     }
 
+    if (!proStatus?.active && check.addresses.length>(proStatus?.plan.freeMaxWallets||5)) {
+      setScanError("This list exceeds the free wallet limit. Select fewer wallets or restore your pass.");setScanNeedsUpgrade(true);return;
+    }
+    if (!resume && check.addresses.length > (proStatus?.plan.proMaxWallets || 50)) {
+      setScanError("Split this list into batches of at most 50 public addresses."); return;
+    }
+    const billable=check.addresses.filter(a=>a.ecosystem==="evm" || a.ecosystem==="solana").length;
+    if (!resume && useDeep && proStatus?.active && !archiveByokActive && billable > (proStatus.pass?.creditsRemaining||0)) {
+      setScanError(`This list needs up to ${billable} credits. Select fewer archive addresses.`); return;
+    }
+    if (resume && Date.now()-resume.created>=86400000) { setScanError("Resume window expired. Start a new scan.");return; }
     // Seed initial live probe rows immediately so radar opens at frame 0 with zero dead delay
     const initialJobs: TelemetryJob[] = [];
     const evmC = check.addresses.filter((a) => a.ecosystem === "evm").length;
@@ -298,27 +250,28 @@ export function DustZeroApp() {
     setScanStartedAt(Date.now());
     setScanning(true);
 
+    const addrStrings=check.addresses.map(a=>a.raw);
+    const job:ScanJob=resume||{id:crypto.randomUUID(),created:Date.now(),inputs:addrStrings,
+      remaining:addrStrings,deep:useDeep,results:[]};
+    setSummary(null);
+    setLastJob(null);
+    const waveSummaries=job.results.slice();
+    const checkpoint=(remaining:string[])=>{
+      const next=remaining.length?{...job,remaining,results:waveSummaries.slice()}:null;
+      setPending(next);
+      if (!persistJob(next) && next) setScanError("Tab storage is full. Resume in this window before reloading.");
+    };
+    checkpoint(addrStrings);
     try {
-      // Chunk large batches (>10 wallets, e.g. 50-wallet Deep Research Pass) into safe waves of 10
-      // so Vercel serverless functions NEVER hit timeout and partial progress is preserved cleanly!
-      const CHUNK_SIZE = useDeep ? 8 : 10;
-      const addrStrings = check.addresses.map((a) => a.raw);
-      const waves: string[] = [];
-      if (addrStrings.length <= CHUNK_SIZE) {
-        waves.push(payloadText);
-      } else {
-        for (let i = 0; i < addrStrings.length; i += CHUNK_SIZE) {
-          waves.push(addrStrings.slice(i, i + CHUNK_SIZE).join("\n"));
-        }
-      }
-
-      const waveSummaries: UnifiedScanSummary[] = [];
-
+      const size=proStatus?.active ? (useDeep ? 8 : 10) : Math.min(useDeep?5:10,proStatus?.plan.freeMaxWallets||5);
+      const waves:string[]=[];
+      for(let i=0;i<addrStrings.length;i+=size) waves.push(addrStrings.slice(i,i+size).join("\n"));
       for (let wIdx = 0; wIdx < waves.length; wIdx++) {
         const res = await fetch("/api/scan/stream", {
           method: "POST",
           headers: {
             "content-type": "application/json",
+            "x-scan-id":job.id,
             ...buildByokHeaders(byok, useDeep),
             ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
           },
@@ -409,20 +362,19 @@ export function DustZeroApp() {
 
         if (waveSummary) {
           waveSummaries.push(waveSummary);
+          checkpoint(addrStrings.slice((wIdx+1)*size));
+          if(wIdx===waves.length-1) setLastJob({...job,remaining:[],results:[]});
         } else {
+          setScanError(prev=>prev||"Connection interrupted. Resume the remaining addresses.");
           break;
         }
       }
 
-      if (waveSummaries.length > 0) {
-        const merged = mergeSummaries(waveSummaries);
-        await new Promise((r) => setTimeout(r, 180));
-        setSummary(merged);
-        if (merged.rpcMode === "pro_pass") refreshProStatus();
-      }
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Network error");
     } finally {
+      if (waveSummaries.length) setSummary(mergeSummaries(waveSummaries));
+      refreshProStatus();
       setScanning(false);
     }
   };
@@ -552,6 +504,7 @@ export function DustZeroApp() {
                     value={inputText}
                     onChange={(e) => {
                       setInputText(e.target.value);
+                      setSummary(null);setLastJob(null);
                       if (scanError) setScanError("");
                     }}
                     placeholder="Paste public address..."
@@ -631,7 +584,7 @@ export function DustZeroApp() {
                               ((Boolean(proStatus?.active) || archiveByokActive) &&
                                 totalCount === 0)
                             }
-                            title="AI Deep Research: Genesis–2026 lifetime history, archive RPC, DeepSeek contract detective & up to 50 wallets"
+                            title="EVM and Solana archive checks · Up to 50 wallets"
                             className={`h-8 px-3.5 rounded-lg font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                               proStatus?.active || archiveByokActive
                                 ? "bg-indigo-400 hover:bg-indigo-300 text-slate-950"
@@ -641,10 +594,10 @@ export function DustZeroApp() {
                             <Sparkles className="w-3.5 h-3.5" />
                             <span>
                               {proStatus?.active
-                                ? `AI Deep (${proStatus.pass?.creditsRemaining ?? 0})`
+                                ? `Deep (${proStatus.pass?.creditsRemaining ?? 0})`
                                 : archiveByokActive
-                                  ? "AI Deep Scan"
-                                  : `AI Deep · $${proStatus?.plan.priceUsd ?? 3}`}
+                                  ? "Deep Scan"
+                                  : `Deep · $${proStatus?.plan.priceUsd ?? 3}`}
                             </span>
                           </button>
                         </>
@@ -681,10 +634,19 @@ export function DustZeroApp() {
                 </div>
               )}
 
+              {!scanning && pending && <div className="p-3 rounded-lg border border-amber-300/25 text-amber-200 text-xs flex flex-wrap gap-3">
+                <span>Incomplete · {pending.remaining.length} addresses left · progress saved in this tab for up to 24h</span>
+                <button className="underline" onClick={()=>{
+                  setInputText(pending.inputs.join("\n"));
+                  runScan(pending.remaining.join("\n"),pending.deep,pending);
+                }}>Resume scan</button>
+                <button className="text-slate-300" onClick={()=>{persistJob(null);setPending(null)}}>Dismiss</button>
+              </div>}
+
               {proJustActivated && (
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/12 border border-emerald-500/30 px-3.5 py-2 text-xs font-mono text-emerald-300">
                   <span>
-                    Deep Research Pass auto-activated (all 7 ecosystems · 50 deep wallets · 30 days)
+                    Deep Research Pass activated · 50 archive credits · 30 days
                   </span>
                   <button
                     type="button"
@@ -697,6 +659,11 @@ export function DustZeroApp() {
               )}
             </section>
 
+            <ScanHistory job={lastJob} summary={summary} busy={scanning||!!pending}
+              canWatch={!needsTurnstile && !scanError && !liveParsed.seedWarning &&
+                (!lastJob || lastJob.inputs.join("\n")===liveParsed.addresses.map(a=>a.raw).join("\n"))}
+              onScan={addresses=>{const text=addresses.join("\n");setInputText(text);runScan(text,false)}}/>
+
             {/* Crystal-Clear 2-Mode Clarity Cards + Live Protocol Marquee (when idle) */}
             {!summary && !scanning && (
               <div className="space-y-5">
@@ -707,7 +674,7 @@ export function DustZeroApp() {
                       <span className="font-mono text-[10px] text-cyan-300 uppercase">Active</span>
                     </div>
                     <p className="text-[11px] text-indigo-100/75 leading-relaxed">
-                      Safe for main wallets. Find airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes, rent &amp; AI audit.
+                      Safe for main wallets. Find airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes, rent &amp; a recovery plan.
                     </p>
                   </div>
 
@@ -759,6 +726,10 @@ export function DustZeroApp() {
                   </div>
                 )}
 
+                <Coverage s={summary} retry={lastJob?()=>{
+                  const job=retryJob(lastJob,summary);
+                  if(job.remaining.length) runScan(job.remaining.join("\n"),job.deep,job);
+                }:undefined}/>
                 <TreasureCard
                   summary={summary}
                   onClaimHidden={() => {
@@ -843,7 +814,7 @@ export function DustZeroApp() {
         {activeTab === "empty" && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex items-center p-1 rounded-lg bg-white/[0.03] border border-white/[0.07]">
+              <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-white/[0.03] border border-white/[0.07]">
                 <button
                   type="button"
                   onClick={() => setEmptySubMode("single")}
@@ -866,15 +837,19 @@ export function DustZeroApp() {
                 >
                   Batch 2–50 (Local)
                 </button>
+                <button type="button" onClick={()=>setEmptySubMode("cash")}
+                  className={`h-7 px-3.5 rounded-md text-xs font-medium transition cursor-pointer ${emptySubMode==="cash"?"bg-white text-slate-950 shadow-sm":"text-indigo-100/82 hover:text-white"}`}>
+                  Cash Out
+                </button>
               </div>
               <span className="text-[11px] font-mono text-indigo-200/70">
                 {emptySubMode === "single"
                   ? "Non-custodial · Sign in Phantom, Rabby, MetaMask or Argent X"
-                  : "Runs 100% locally on 127.0.0.1 · Keys never leave your machine"}
+                  : emptySubMode==="cash" ? "Direct EVM deposit · Check the minimum before signing" : "Runs 100% locally on 127.0.0.1 · Keys never leave your machine"}
               </span>
             </div>
 
-            {emptySubMode === "single" ? (
+            {emptySubMode === "cash" ? <CashOut/> : emptySubMode === "single" ? (
               <SweepWorkspace
                 mode="empty"
                 initialSummary={summary}

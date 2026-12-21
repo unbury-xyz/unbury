@@ -1,10 +1,10 @@
 import { NextRequest } from "next/server";
-import { runAiOnChainDetective } from "@/lib/ai-detective";
+
 import {
   assembleUnifiedSummary,
   mapWithConcurrency,
   prepareScanRequest,
-  rollbackReservedCreditsIfNeeded,
+  finishScan,
 } from "@/lib/scan-core";
 import { scanAptosAddress } from "@/lib/scanners/aptos";
 import { scanBitcoinAddress } from "@/lib/scanners/bitcoin";
@@ -51,7 +51,6 @@ export async function POST(req: NextRequest) {
     deepHistoryNote,
     rlRemaining,
     turnstileSetCookie,
-    reservedPro,
   } = prep;
 
   const evmAddrs = addresses.filter((a) => a.ecosystem === "evm").map((a) => a.normalized);
@@ -96,12 +95,12 @@ export async function POST(req: NextRequest) {
 
   const stream = new ReadableStream({
     async start(controller) {
-      let completed = false;
+      let disconnected = false;
       const send = (payload: unknown) => {
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
         } catch {
-          // stream closed by client
+          disconnected = true;
         }
       };
 
@@ -324,10 +323,10 @@ export async function POST(req: NextRequest) {
             h.apt.totalUsd > 0 ||
             h.apt.tokens.length > 0 ||
             (h.apt.protocolResources?.length || 0) > 0;
-          if (hasSn) starknet.push(h.sn);
-          if (hasSui) sui.push(h.sui);
-          if (hasApt) aptos.push(h.apt);
-          if (!hasSn && !hasSui && !hasApt) starknet.push(h.sn);
+          if (hasSn || h.sn.errors.length) starknet.push(h.sn);
+          if (hasSui || h.sui.errors.length) sui.push(h.sui);
+          if (hasApt || h.apt.errors.length) aptos.push(h.apt);
+          if (!hasSn && !hasSui && !hasApt && !h.sn.errors.length && !h.sui.errors.length && !h.apt.errors.length) starknet.push(h.sn);
         }
 
         const summary = await assembleUnifiedSummary({
@@ -344,22 +343,16 @@ export async function POST(req: NextRequest) {
           cosmos,
         });
 
-        summary.recoveryReport = await runAiOnChainDetective(summary, {
-          userAiKey: req.headers.get("x-user-ai-key"),
-        });
-
-        completed = true;
+        await finishScan(req,prep,summary,()=>disconnected);
         send({ type: "complete", summary, elapsedMs: Date.now() - t0 });
       } catch (e) {
-        if (!completed) {
-          await rollbackReservedCreditsIfNeeded(reservedPro);
-        }
+
         send({
           type: "error",
           error: e instanceof Error ? e.message : "Unexpected scan failure",
         });
       } finally {
-        controller.close();
+        if (!disconnected) { try { controller.close(); } catch { /* cancelled */ } }
       }
     },
   });

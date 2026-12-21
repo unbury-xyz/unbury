@@ -85,15 +85,15 @@ export function HeaderNav({
             }`}
             title={
               proStatus?.active
-                ? `AI Deep Research active (${proStatus.pass?.creditsRemaining} credits left)`
-                : `Unlock AI Deep Research (Genesis–2026 history + DeepSeek contract audit · $${proStatus?.plan.priceUsd ?? 3})`
+                ? `Deep Research active (${proStatus.pass?.creditsRemaining} credits left)`
+                : `Unlock Deep Research (EVM and Solana archives · $${proStatus?.plan.priceUsd ?? 3})`
             }
           >
             <Sparkles className="w-3 h-3 text-sky-400" />
             <span>
               {proStatus?.active
-                ? `AI Deep · ${proStatus.pass?.creditsRemaining ?? 0}`
-                : `AI Deep · $${proStatus?.plan.priceUsd ?? 3}`}
+                ? `Deep · ${proStatus.pass?.creditsRemaining ?? 0}`
+                : `Deep · $${proStatus?.plan.priceUsd ?? 3}`}
             </span>
           </button>
 

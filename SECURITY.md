@@ -7,7 +7,7 @@
    - Client-side and server-side heuristics (`parsePublicAddressList`) explicitly reject submissions resembling 12/24-word seed phrases, raw 64-hex EVM private keys, 64-byte Base58 Solana secret keys, JSON keypair byte arrays, Bitcoin WIF keys, and extended private keys (`xprv`/`nsec1`).
 
 2. **Non-Custodial Signing &amp; Wallet Simulation:**
-   - Every transaction in Web Mode is constructed transparently on the client and handed to the user's own wallet (Phantom, Solflare, Backpack, Rabby, MetaMask, Argent X, Braavos) for full pre-sign balance simulation.
+   - The connected wallet handles signing. Some providers supply transaction data. Inspect the wallet simulation, network, recipient and approval amount before signing. Exchange deposits use a direct native or ERC-20 transfer. Exchange availability, minimums and memo requirements must be verified on the exchange itself.
    - Protocol fees (`src/config/fees.ts`) are hard-capped in code (`500 bps` max for Solana rent, `100 bps` max for swap/bridge integrator), default to `150 bps` (`1.5%`) and `50 bps` (`0.5%`), and automatically drop to `0%` when treasury addresses are unset.
 
 3. **Asset, NFT &amp; Contract Safeguards:**
@@ -20,7 +20,8 @@
 4. **Server-Side Isolation &amp; Anti-Abuse:**
    - `ALCHEMY_API_KEY`, `OPENSEA_API_KEY`, `SOLANA_RPC_URL`, `PRO_PASS_SECRET`, `TURNSTILE_SECRET_KEY`, and `UPSTASH_REDIS_REST_TOKEN` are read strictly inside Next.js server routes and never exposed in client bundles.
    - User-supplied BYOK RPC URLs pass a strict HTTPS public-host SSRF filter (blocking localhost, private IP ranges, metadata IPs, and non-443 ports).
-   - On-chain Pass payments enforce 30-minute block freshness, exact payment amount bounds, atomic replay locks (`SET ... NX`), and race-free atomic credit consumption (`DECRBY` with automatic rollback) + distributed rate limits and daily AI/CCTP spend caps in Upstash Redis.
+   - Pass payments use a 30-minute freshness window and an atomic transaction claim, pass creation and credit initialization. During retries the same tab can recover its activation using a random attempt identifier. Upstash Lua settles successful archive wallets with a 24-hour per-job receipt. Production requires persistent storage. The local file store is for single-process development.
+   - Browser history is opt-in. Public addresses and result metadata can still be sensitive. Clear saved scans and dismiss interrupted jobs when using a shared device. The optional AI reviewer receives a limited set of record labels and signals. URLs, amounts and actions are derived locally.
 
 ## 60-Second Self-Audit Checklist
 

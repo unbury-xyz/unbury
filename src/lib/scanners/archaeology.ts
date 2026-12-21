@@ -93,15 +93,16 @@ interface RpcTxResult {
 }
 
 /**
- * Protocol-agnostic Solana Full-Lifetime Activity Archaeology.
- * Paginates lifetime signatures, samples across EVERY active month so older eras are
- * never missed, extracts ALL unique program IDs (known AND unknown!), and flags deposit/stake outflows.
+ * Solana archive lookup. Sample successful transactions across the retrieved range.
  */
 export async function runSolanaActivityArchaeology(
   address: string,
   archiveRpcUrl?: string | null
 ): Promise<{
   enabled: boolean;
+  issues?: string[];
+  partial?: boolean;
+  requests?: number;
   totalLifetimeTxs: number;
   sampledTxs: number;
   earliestDate: string | null;
@@ -124,13 +125,17 @@ export async function runSolanaActivityArchaeology(
   const conn = new Connection(rpcUrl, { commitment: "confirmed", disableRetryOnRateLimit: true });
   const ownerPk = new PublicKey(address);
 
-  // Paginate up to 15,000 lifetime signatures (covers 99% of wallets in ~1-3s on archive RPC)
+  // Bound signature retrieval and report sampling independently of provider errors.
   const allSigs: Array<{ sig: string; bt: number; err: boolean }> = [];
   let before: string | undefined = undefined;
   const maxPages = 15;
+  const issues: string[] = [];
+  let requests = 0;
+  let truncated = false;
 
   for (let p = 0; p < maxPages; p++) {
     try {
+      requests++;
       const batch = await conn.getSignaturesForAddress(ownerPk, { limit: 1000, before });
       if (!batch.length) break;
       for (const s of batch) {
@@ -138,7 +143,9 @@ export async function runSolanaActivityArchaeology(
       }
       before = batch[batch.length - 1].signature;
       if (batch.length < 1000) break;
+      if (p === maxPages - 1) truncated = true;
     } catch {
+      issues.push("Solana signature history incomplete");
       break;
     }
   }
@@ -146,7 +153,8 @@ export async function runSolanaActivityArchaeology(
   const okSigs = allSigs.filter((s) => !s.err);
   if (okSigs.length === 0) {
     return {
-      enabled: true,
+      enabled: issues.length === 0,
+      issues, requests, partial: truncated || !!issues.length,
       totalLifetimeTxs: allSigs.length,
       sampledTxs: 0,
       earliestDate: null,
@@ -161,27 +169,10 @@ export async function runSolanaActivityArchaeology(
   const earliestDate = oldestBt ? new Date(oldestBt * 1000).toISOString().slice(0, 10) : null;
   const latestDate = newestBt ? new Date(newestBt * 1000).toISOString().slice(0, 10) : null;
 
-  // Stratify across every active month (up to 75 txs total -> fast <4s & ultra-low CU cost!)
-  const byMonth = new Map<string, string[]>();
-  for (const s of okSigs) {
-    const m = s.bt ? new Date(s.bt * 1000).toISOString().slice(0, 7) : "unknown";
-    const list = byMonth.get(m) || [];
-    list.push(s.sig);
-    byMonth.set(m, list);
-  }
-  const months = Array.from(byMonth.keys()).sort();
-  const perMonth = Math.max(2, Math.ceil(75 / Math.max(1, months.length)));
-  const picked: string[] = [];
-  for (const m of months) {
-    const list = byMonth.get(m)!;
-    if (list.length <= perMonth) {
-      picked.push(...list);
-    } else {
-      const step = list.length / perMonth;
-      for (let i = 0; i < perMonth; i++) picked.push(list[Math.floor(i * step)]);
-    }
-  }
-  const toFetch = picked.slice(0, 75);
+  // Sample the full interval, including both ends. Always show the effective depth.
+  const sampleSize = Math.min(150, okSigs.length);
+  const toFetch = Array.from({length: sampleSize}, (_,i) =>
+    okSigs[Math.round(i*(okSigs.length-1)/Math.max(1,sampleSize-1))].sig);
 
   const progMap = new Map<
     string,
@@ -199,6 +190,7 @@ export async function runSolanaActivityArchaeology(
     }));
 
     try {
+      requests += chunk.length;
       const res = await fetch(rpcUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -207,7 +199,7 @@ export async function runSolanaActivityArchaeology(
         cache: "no-store",
       });
       if (!res.ok) continue;
-      const arr = (await res.json()) as Array<{ result?: RpcTxResult | null }>;
+      const arr = (await res.json()) as Array<{ id?: number; result?: RpcTxResult | null }>;
       if (!Array.isArray(arr)) continue;
 
       for (let j = 0; j < arr.length; j++) {
@@ -259,7 +251,7 @@ export async function runSolanaActivityArchaeology(
             txCount: 0,
             stakeLikeCount: 0,
             years: new Set<string>(),
-            sampleSig: chunk[j],
+            sampleSig: chunk[arr[j]?.id ?? j],
           };
           cur.txCount++;
           if (isStakeLike) cur.stakeLikeCount++;
@@ -293,8 +285,11 @@ export async function runSolanaActivityArchaeology(
     .sort((a, b) => b.stakeLikeCount - a.stakeLikeCount || b.txCount - a.txCount)
     .slice(0, 60);
 
+  if (sampledTxs < sampleSize) issues.push("Some Solana transactions could not be loaded");
   return {
-    enabled: true,
+    enabled: sampledTxs > 0,
+    partial: truncated || sampledTxs < okSigs.length || !!issues.length,
+    issues, requests,
     totalLifetimeTxs: allSigs.length,
     sampledTxs,
     earliestDate,
@@ -447,6 +442,8 @@ const EVM_ARCHAEOLOGY_CHAINS = [
 ];
 
 interface AlchemyTransfer {
+  uniqueId?: string;
+  rawContract?: {address?: string};
   from?: string;
   to?: string;
   asset?: string;
@@ -459,6 +456,9 @@ export async function runEvmActivityArchaeology(
   archiveAlchemyKey?: string | null
 ): Promise<{
   enabled: boolean;
+  issues?: string[];
+  partial?: boolean;
+  requests?: number;
   chainsAudited: string[];
   totalTransfersScanned: number;
   earliestDate: string | null;
@@ -481,9 +481,14 @@ export async function runEvmActivityArchaeology(
   let totalTransfersScanned = 0;
   let earliestDate: string | null = null;
   const allHits: EvmActivityContractHit[] = [];
+  const issues: string[] = [];
+  let requests = 0;
+  let partial = false;
+  const until = Date.now() + 24000;
 
   async function rpcCall<T>(url: string, method: string, params: unknown[]): Promise<T | null> {
     try {
+      requests++;
       const r = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -508,123 +513,71 @@ export async function runEvmActivityArchaeology(
   await Promise.all(
     EVM_ARCHAEOLOGY_CHAINS.map(async (chain) => {
       const cat = chain.key === "eth" ? ["external", "internal", "erc20"] : ["external", "erc20"];
-      const [outRes, inRes] = chain.alchemyNet
-        ? await Promise.all([
-            alchemyCall<{ transfers?: AlchemyTransfer[]; pageKey?: string }>(
-              chain.alchemyNet,
-              "alchemy_getAssetTransfers",
-              [
-                {
-                  fromBlock: "0x0",
-                  toBlock: "latest",
-                  fromAddress: address,
-                  category: cat,
-                  withMetadata: true,
-                  order: "asc",
-                  maxCount: "0x3e8",
-                },
-              ]
-            ),
-            alchemyCall<{ transfers?: AlchemyTransfer[]; pageKey?: string }>(
-              chain.alchemyNet,
-              "alchemy_getAssetTransfers",
-              [
-                {
-                  fromBlock: "0x0",
-                  toBlock: "latest",
-                  toAddress: address,
-                  category: cat,
-                  withMetadata: true,
-                  order: "asc",
-                  maxCount: "0x3e8",
-                },
-              ]
-            ),
-          ])
-        : [null, null];
-
-      let outs: AlchemyTransfer[] = outRes?.transfers || [];
-      let ins: AlchemyTransfer[] = inRes?.transfers || [];
-      let usedBlockscoutFallback = false;
-
-      // Free Blockscout v2 fallback if chain is disabled on Alchemy or Mode-like L2
-      if (!outRes && !inRes && chain.blockscout) {
-        const bs = await fetch(
-          `${chain.blockscout}/api/v2/addresses/${encodeURIComponent(address)}/token-transfers?type=ERC-20`,
-          { signal: AbortSignal.timeout(4500), cache: "no-store" }
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null);
-        const items = Array.isArray(bs?.items) ? bs.items : [];
-        if (items.length === 0) return;
-        usedBlockscoutFallback = true;
-        for (const tr of items as Array<{
-          from?: { hash?: string };
-          to?: { hash?: string };
-          timestamp?: string;
-          token?: { symbol?: string; decimals?: string | number };
-          total?: { value?: string; decimals?: string | number };
-        }>) {
-          const dec = Number(tr.total?.decimals ?? tr.token?.decimals ?? 18);
-          const amt = Number(tr.total?.value || "0") / 10 ** (Number.isFinite(dec) ? dec : 18);
-          if (!Number.isFinite(amt) || amt <= 0) continue;
-          const mapped: AlchemyTransfer = {
-            from: tr.from?.hash,
-            to: tr.to?.hash,
-            asset: tr.token?.symbol || "TOK",
-            value: amt,
-            metadata: { blockTimestamp: tr.timestamp },
-          };
-          if (tr.from?.hash?.toLowerCase() === addrLower) outs.push(mapped);
-          else if (tr.to?.hash?.toLowerCase() === addrLower) ins.push(mapped);
+      const direction = async (out: boolean) => {
+        if (!chain.alchemyNet) return null;
+        const rows: AlchemyTransfer[] = [];
+        const seen = new Set<string>();
+        const cursors = new Set<string>();
+        let pageKey: string | undefined;
+        for (let page = 0; page < 12 && Date.now() < until; page++) {
+          const response: {transfers?:AlchemyTransfer[];pageKey?:string} | null =
+            await alchemyCall(chain.alchemyNet,"alchemy_getAssetTransfers",[{
+              fromBlock:"0x0",toBlock:"latest",[out ? "fromAddress" : "toAddress"]:address,
+              category:cat,withMetadata:true,order:"asc",maxCount:"0x3e8",pageKey,
+            }]);
+          if (!Array.isArray(response?.transfers)) {
+            if (page === 0) return null;
+            issues.push(`${chain.name}: archive page unavailable`);
+            break;
+          }
+          for (const transfer of response.transfers) {
+            if (transfer.uniqueId && seen.has(transfer.uniqueId)) continue;
+            if (transfer.uniqueId) seen.add(transfer.uniqueId);
+            rows.push(transfer);
+          }
+          pageKey = response.pageKey;
+          if (!pageKey) return rows;
+          if (cursors.has(pageKey)) {
+            issues.push(`${chain.name}: repeated index cursor`);
+            break;
+          }
+          cursors.add(pageKey);
         }
-      } else if (!outRes && !inRes) {
-        return;
+        partial = true;
+        return rows;
+      };
+      const [outRes,inRes] = await Promise.all([direction(true),direction(false)]);
+      const outs = outRes ?? [], ins = inRes ?? [];
+      const usedBlockscoutFallback = !outRes && !inRes;
+      if (usedBlockscoutFallback) {
+        // Blockscout supplies ERC-20 transfers only. Keep this explicit in coverage.
+        partial = true;
+        let next = new URLSearchParams({type:"ERC-20"});
+        for (let page=0;page<10;page++) {
+          if (!chain.blockscout || Date.now()>=until) { issues.push(`${chain.name}: history incomplete`); return; }
+          const bs = await fetch(`${chain.blockscout}/api/v2/addresses/${encodeURIComponent(address)}/token-transfers?${next}`,
+            {signal:AbortSignal.timeout(4500),cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null);
+          if (!Array.isArray(bs?.items)) {
+            issues.push(`${chain.name}: history unavailable`);
+            if (!page) return;
+            break;
+          }
+          for (const tr of bs.items) {
+            const value = Number(tr.total?.value)/10**Number(tr.total?.decimals ?? tr.token?.decimals ?? 18);
+            if (!Number.isFinite(value) || value<=0) continue;
+            const mapped={from:tr.from?.hash,to:tr.to?.hash,asset:tr.token?.symbol||"TOK",value,
+              rawContract:{address:tr.token?.address_hash}, metadata:{blockTimestamp:tr.timestamp}};
+            if (mapped.from?.toLowerCase()===addrLower) outs.push(mapped);
+            if (mapped.to?.toLowerCase()===addrLower) ins.push(mapped);
+          }
+          if (!bs.next_page_params) break;
+          next = new URLSearchParams({...bs.next_page_params,type:"ERC-20"});
+        }
+      } else if (!outRes || !inRes) {
+        issues.push(`${chain.name}: one transfer direction unavailable`);
+        partial = true;
       }
-
       chainsAudited.push(chain.name);
-
-      // For OG whale wallets (>1000 transfers since 2015–2019), also grab the latest 1000 (desc) so BOTH ancient & recent eras are covered!
-      if (!usedBlockscoutFallback && outRes?.pageKey) {
-        const recentOut = await alchemyCall<{ transfers?: AlchemyTransfer[] }>(
-          chain.alchemyNet,
-          "alchemy_getAssetTransfers",
-          [
-            {
-              fromBlock: "0x0",
-              toBlock: "latest",
-              fromAddress: address,
-              category: cat,
-              withMetadata: true,
-              order: "desc",
-              maxCount: "0x3e8",
-            },
-          ]
-        );
-        if (recentOut?.transfers?.length) {
-          outs = [...outs, ...recentOut.transfers];
-        }
-      }
-      if (!usedBlockscoutFallback && inRes?.pageKey) {
-        const recentIn = await alchemyCall<{ transfers?: AlchemyTransfer[] }>(
-          chain.alchemyNet,
-          "alchemy_getAssetTransfers",
-          [
-            {
-              fromBlock: "0x0",
-              toBlock: "latest",
-              toAddress: address,
-              category: cat,
-              withMetadata: true,
-              order: "desc",
-              maxCount: "0x3e8",
-            },
-          ]
-        );
-        if (recentIn?.transfers?.length) {
-          ins = [...ins, ...recentIn.transfers];
-        }
-      }
       totalTransfersScanned += outs.length + ins.length;
 
       const cpMap = new Map<
@@ -649,7 +602,7 @@ export async function runEvmActivityArchaeology(
         const cleanAsset = (tr.asset || "").replace(/[^\x20-\x7E]/g, "").trim();
         if (!cleanAsset || cleanAsset.length > 24) continue;
         const asset = cleanAsset;
-        const k = `${to}|${asset}`;
+        const k = `${to}|${tr.rawContract?.address?.toLowerCase() || asset}`;
         const cur = cpMap.get(k) || {
           to,
           asset,
@@ -672,11 +625,12 @@ export async function runEvmActivityArchaeology(
         if (!from || val <= 0 || !Number.isFinite(val)) continue;
         const cleanAsset = (tr.asset || "").replace(/[^\x20-\x7E]/g, "").trim();
         if (!cleanAsset) continue;
-        const k = `${from}|${cleanAsset}`;
+        const k = `${from}|${tr.rawContract?.address?.toLowerCase() || cleanAsset}`;
         const cur = cpMap.get(k);
         if (cur) cur.received += val;
       }
 
+      if (cpMap.size > 10) partial = true;
       const candidates = Array.from(cpMap.values())
         .filter((r) => r.sent > r.received * 1.05 && r.sent - r.received > 0.002)
         .sort((a, b) => b.sent - b.received - (a.sent - a.received))
@@ -757,7 +711,8 @@ export async function runEvmActivityArchaeology(
   );
 
   return {
-    enabled: true,
+    enabled: chainsAudited.length > 0,
+    issues, partial: partial || !!issues.length, requests,
     chainsAudited,
     totalTransfersScanned,
     earliestDate,

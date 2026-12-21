@@ -102,6 +102,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       swapTransaction: swapped.swapTransaction,
       outLamports: String(quote.outAmount),
+      minimumLamports: String(quote.otherAmountThreshold),
+      platformFeeBps,
       outSol: Number(quote.outAmount) / 1e9,
       priceImpactPct: Number(quote.priceImpactPct || 0),
     });

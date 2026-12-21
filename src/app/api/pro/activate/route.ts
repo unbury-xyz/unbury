@@ -3,11 +3,14 @@ import {
   PAYMENT_RAILS,
   PRO_COOKIE_NAME,
   PRO_PLAN,
-  claimTxHashAtomically,
+  canAcceptPayments,
+  activationDigest,
+  recoverActivation,
+  type ProPassRecord,
   createPassRecord,
   getProPass,
   isSandboxProAllowed,
-  saveProPass,
+  issuePass,
   signPassToken,
   verifyPassToken,
   verifyProPaymentOnChain,
@@ -31,7 +34,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Too many requests — wait a moment." }, { status: 429 });
   }
 
-  let body: { action?: string; rail?: string; txHash?: string; backupKey?: string };
+  let body: { attempt?: string; action?: string; rail?: string; txHash?: string; backupKey?: string };
   try {
     body = await req.json();
   } catch {
@@ -65,11 +68,12 @@ export async function POST(req: NextRequest) {
     if (!isSandboxProAllowed()) {
       return NextResponse.json(
         { error: "Sandbox Pro Pass is disabled in production." },
-        { status: 403 }
+        { status: 403 },
       );
     }
     const rec = createPassRecord("local_sandbox", `sandbox_${Date.now()}`);
-    await saveProPass(rec, true);
+    if (!(await issuePass(rec)))
+      return NextResponse.json({ error: "Sandbox pass already issued." }, { status: 409 });
     const token = signPassToken(rec.passId);
     const res = NextResponse.json({ ok: true, pass: rec, backupKey: token });
     res.cookies.set(PRO_COOKIE_NAME, token, {
@@ -85,27 +89,47 @@ export async function POST(req: NextRequest) {
   // Real on-chain payment verification (Base USDC / Arbitrum USDC / Solana SOL)
   const rail = body.rail as PaymentRailId;
   const txHash = String(body.txHash || "").trim();
-  if (!rail || !(rail in PAYMENT_RAILS) || !txHash) {
+  if (!rail || !Object.hasOwn(PAYMENT_RAILS, rail) || !txHash || txHash.length > 100) {
     return NextResponse.json({ error: "Select a payment network and submit txHash." }, { status: 400 });
   }
 
+  if (!(await canAcceptPayments()))
+    return NextResponse.json(
+      {
+        pending: true,
+        error:
+          "Payment verification temporarily unavailable. Save the transaction hash. Do not pay again.",
+      },
+      { status: 503 },
+    );
+  const previous = await recoverActivation(rail, txHash, body.attempt);
+  if (previous) return activated(previous);
   const check = await verifyProPaymentOnChain({ rail, txHash });
   if (!check.ok) {
     return NextResponse.json(
       { error: check.error || "Payment verification failed", pending: Boolean(check.pending) },
-      { status: check.pending ? 202 : 400 }
+      { status: check.pending ? 202 : 400 },
     );
   }
 
   const rec = createPassRecord(rail, txHash);
-  const claimed = await claimTxHashAtomically(txHash, rec.passId);
+  rec.activationDigest = activationDigest(body.attempt);
+  const claimed = await issuePass(rec).catch(() => null);
+  if (claimed === null)
+    return NextResponse.json(
+      { pending: true, error: "Pass store unavailable. Save the transaction hash. Do not pay again." },
+      { status: 503 },
+    );
   if (!claimed) {
     return NextResponse.json(
       { error: "This transaction has already been used to activate a Pass." },
-      { status: 409 }
+      { status: 409 },
     );
   }
-  await saveProPass(rec, true);
+  return activated(rec);
+}
+
+function activated(rec: ProPassRecord) {
   const token = signPassToken(rec.passId);
   const res = NextResponse.json({ ok: true, pass: rec, backupKey: token });
   res.cookies.set(PRO_COOKIE_NAME, token, {

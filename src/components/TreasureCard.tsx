@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Check, Copy, Download, ImageDown, Lock, Unlock } from "lucide-react";
 import type { UnifiedScanSummary } from "@/lib/types";
+import {scanIssues} from "@/lib/recovery";
 import { CornerTicks } from "./BrandMark";
 
 interface TreasureCardProps {
@@ -115,11 +116,11 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
   // Headline Total USD
   ctx.fillStyle = "#38bdf8";
   ctx.font = "500 18px ui-monospace, SFMono-Regular, monospace";
-  ctx.fillText("FORGOTTEN CRYPTO FOUND", pad + 36, pad + 150);
+  ctx.fillText(scanIssues(summary).length ? "PARTIAL SCAN · KNOWN VALUE ONLY" : "ESTIMATED PORTFOLIO VALUE", pad + 36, pad + 150);
 
   ctx.fillStyle = "#ffffff";
   ctx.font = "700 92px -apple-system, BlinkMacSystemFont, sans-serif";
-  ctx.fillText(fmtUsd(summary.totalFoundUsd), pad + 34, pad + 252);
+  ctx.fillText(scanIssues(summary).length && !summary.totalFoundUsd ? "Unknown" : fmtUsd(summary.totalFoundUsd), pad + 34, pad + 252);
 
   // Metric strip
   const evmPlusHlUsd = summary.evmUsd + summary.hyperliquidUsd;
@@ -207,13 +208,8 @@ export function TreasureCard({
     summary.aptosUsd +
     summary.cosmosUsd;
   const solStakingUsd = summary.solanaJupLockedUsd + summary.solanaProtocolsUsd;
-  const hiddenReclaimableUsd =
-    (summary.airdropsUsd || 0) +
-    (summary.evmHiddenUsd || 0) +
-    (summary.hyperliquidUsd || 0) +
-    (summary.solanaRentUsd || 0) +
-    solStakingUsd +
-    (summary.nftOffersUsd || 0);
+  const partial=scanIssues(summary).length>0;
+  const hiddenReclaimableUsd = summary.hiddenUsd;
   const regularWalletUsd = Math.max(0, summary.totalFoundUsd - hiddenReclaimableUsd);
   const showHiddenHero = hiddenReclaimableUsd >= 0.05;
   const heroUsd = showHiddenHero ? hiddenReclaimableUsd : summary.totalFoundUsd;
@@ -236,33 +232,19 @@ export function TreasureCard({
   const evmDefiCount = summary.evm.reduce((s, e) => s + (e.protocols?.length || 0), 0);
 
   const lockedUsd = Number(summary.lockedUsd || 0);
-  // Use exact backend Hidden vs Regular locked split so regular EVM DeFi locks NEVER zero out claimable airdrops/rent!
-  const hiddenLockedUsd = Math.min(
-    hiddenReclaimableUsd,
-    typeof summary.lockedHiddenUsd === "number" ? summary.lockedHiddenUsd : 0
-  );
-  const regularLockedUsd = Math.min(
-    regularWalletUsd,
-    typeof summary.lockedRegularUsd === "number"
-      ? summary.lockedRegularUsd
-      : Math.max(0, lockedUsd - hiddenLockedUsd)
-  );
-  const hiddenClaimableNowUsd = Math.max(0, hiddenReclaimableUsd - hiddenLockedUsd);
-  const regularLiquidUsd = Math.max(0, regularWalletUsd - regularLockedUsd);
-  const withdrawableNowUsd = showHiddenHero
-    ? hiddenClaimableNowUsd
-    : typeof summary.withdrawableNowUsd === "number"
-      ? summary.withdrawableNowUsd
-      : Math.max(0, summary.totalFoundUsd - lockedUsd);
+  const hiddenClaimableNowUsd = summary.claimableUsd;
+  const regularLiquidUsd = summary.regularLiquidUsd;
+  const withdrawableNowUsd = showHiddenHero ? hiddenClaimableNowUsd : summary.withdrawableNowUsd;
 
   const handleCopy = async () => {
     const lines = [
-      `Unbury (${summary.totalAddresses} ${summary.totalAddresses === 1 ? "wallet" : "wallets"}): ${fmtUsd(hiddenReclaimableUsd)} unburied · ${fmtUsd(summary.totalFoundUsd)} total`,
+      `Unbury · ${summary.totalAddresses} wallet(s) · ${partial?"partial coverage":"scan estimate"}`,
+      `Known value ${partial && !summary.totalFoundUsd?"unknown":fmtUsd(summary.totalFoundUsd)} · Potential claims before fees ${fmtUsd(summary.claimableUsd)} · Review ${fmtUsd(summary.reviewUsd)} · Locked ${fmtUsd(summary.lockedUsd)}`,
       (summary.airdropsUsd || 0) + (summary.evmHiddenUsd || 0) > 0.01
         ? `Airdrops, bridges & Safes: ${fmtUsd((summary.airdropsUsd || 0) + (summary.evmHiddenUsd || 0))}`
         : null,
       summary.solanaRentSol > 0.0001
-        ? `Solana rent: +${summary.solanaRentSol.toFixed(4)} SOL (${summary.solanaEmptyAtas + summary.solanaBurnableDust} ATAs)`
+        ? `Solana rent: +${summary.solanaRentSol.toFixed(4)} SOL (${summary.solanaEmptyAtas} ATAs)`
         : null,
       solStakingUsd > 0.01 ? `Solana stakes & locks: ${fmtUsd(solStakingUsd)}` : null,
       summary.hyperliquidUsd > 0.01 ? `Hyperliquid: ${fmtUsd(summary.hyperliquidUsd)}` : null,
@@ -314,7 +296,7 @@ export function TreasureCard({
           : fmtUsd(solHiddenUsd),
       sub:
         summary.solanaRentSol > 0
-          ? `+${summary.solanaRentSol.toFixed(4)} SOL rent · ${summary.solanaEmptyAtas + summary.solanaBurnableDust} ATAs`
+          ? `+${summary.solanaRentSol.toFixed(4)} SOL rent · ${summary.solanaEmptyAtas} ATAs`
           : solStakingUsd > 0
             ? "Native stakes, JUP, BONK"
             : "Empty ATAs & stake accounts",
@@ -355,17 +337,18 @@ export function TreasureCard({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-5">
           <div>
             <p className="text-[11px] uppercase tracking-[0.12em] text-sky-300/80 font-mono mb-2">
-              {showHiddenHero ? "Recoverable found · excludes regular wallet" : "Wallet balance"} ·{" "}
+              {partial && <span className="text-amber-300">Partial scan · </span>}
+              {showHiddenHero ? "Discoveries · before verification & fees" : "Wallet balance"} ·{" "}
               {summary.totalAddresses} {summary.totalAddresses === 1 ? "wallet" : "wallets"}
-              {summary.rpcMode === "pro_pass"
-                ? " · AI Deep Pass"
+              {summary.recoveryReport?.mode === "deepseek_ai"
+                ? " · Deep + AI"
                 : summary.deepHistoryEnabled
-                  ? " · AI Deep Research"
+                  ? " · Deep Research"
                   : ""}
             </p>
             <div className="relative inline-block">
               <h2 className="font-display text-4xl sm:text-[46px] font-semibold tracking-[-0.03em] text-white tabular-nums leading-none">
-                {fmtUsd(animatedTotal)}
+                {partial && !summary.totalFoundUsd?"Unknown":fmtUsd(animatedTotal)}
               </h2>
               {showSparks && heroUsd >= 0.5 && (
                 <div aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2">
@@ -390,8 +373,9 @@ export function TreasureCard({
             <div className="flex flex-wrap items-center gap-2 mt-3.5">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-xs font-mono text-emerald-300 tabular-nums">
                 <Unlock className="w-3 h-3" />
-                <span>Claimable now: {fmtUsd(withdrawableNowUsd)}</span>
+                <span>{showHiddenHero ? "Ready before fees" : "Liquid estimate"} · {fmtUsd(withdrawableNowUsd)}</span>
               </span>
+              {summary.reviewUsd >= 0.01 && <span className="text-sky-200 text-xs font-mono">Needs review · {fmtUsd(summary.reviewUsd)}</span>}
               {lockedUsd >= 0.05 && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-mono text-amber-300 tabular-nums">
                   <Lock className="w-3 h-3" />
@@ -403,7 +387,7 @@ export function TreasureCard({
                   type="button"
                   onClick={onEmptyWallet}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-mono text-indigo-100/82 hover:text-white transition cursor-pointer tabular-nums"
-                  title="Your regular liquid wallet tokens & DeFi — NOT counted in the Unburied figure above"
+                  title="Wallet and DeFi balances including amounts under review or locked"
                 >
                   <span>Regular wallet: {fmtUsd(regularWalletUsd)} (separate)</span>
                   <ArrowRight className="w-3 h-3" />
@@ -470,6 +454,8 @@ export function TreasureCard({
                   className="h-full bg-amber-400/85 transition-all duration-500"
                 />
               )}
+              {summary.reviewUsd>0 && <div style={{width:`${summary.reviewUsd/safeTotal*100}%`}}
+                title={`Needs review · ${fmtUsd(summary.reviewUsd)}`} className="h-full bg-sky-400/80"/>}
               {pctRegular > 0 && (
                 <div
                   style={{ width: `${pctRegular}%` }}
@@ -491,6 +477,7 @@ export function TreasureCard({
                   Locked / Staked ({fmtUsd(lockedUsd)})
                 </span>
               )}
+              {summary.reviewUsd>0.01 && <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-400/80"/>Needs review ({fmtUsd(summary.reviewUsd)})</span>}
               {regularLiquidUsd > 0.05 && (
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-indigo-400/75" />

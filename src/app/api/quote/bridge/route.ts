@@ -41,16 +41,16 @@ export async function POST(req: NextRequest) {
 
   const provider = String(body.provider || "relay");
 
-  if (provider === "relay") {
+  if (["relay", "relay-only", "lifi", "gas.zip"].includes(provider)) {
     const user = String(body.user || "").trim();
     const recipient = String(body.recipient || user).trim();
     const originChainId = Number(body.originChainId);
     const destinationChainId = Number(body.destinationChainId || 42161);
     const originCurrency = String(
-      body.originCurrency || "0x0000000000000000000000000000000000000000"
+      body.originCurrency || "0x0000000000000000000000000000000000000000",
     ).trim();
     const destinationCurrency = String(
-      body.destinationCurrency || "0x0000000000000000000000000000000000000000"
+      body.destinationCurrency || "0x0000000000000000000000000000000000000000",
     ).trim();
     const amountBig = safeBigInt(body.amount);
 
@@ -63,11 +63,12 @@ export async function POST(req: NextRequest) {
       originChainId <= 0 ||
       !Number.isInteger(destinationChainId) ||
       destinationChainId <= 0 ||
-      amountBig <= 0n
+      amountBig <= 0n ||
+      amountBig >= 2n ** 256n
     ) {
       return NextResponse.json(
         { error: "Invalid EVM user, recipient, chain ID, or amount" },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
@@ -101,112 +102,149 @@ export async function POST(req: NextRequest) {
 
     // 1. Primary: Relay /quote/v2 (fast, ultra-low fees, zero API key required)
     let relayError = "";
-    try {
-      const res = await fetch(`${RELAY_API_URL}/quote/v2`, {
-        method: "POST",
-        headers: relayHeaders,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(7000),
-        cache: "no-store",
-      });
-      const json = await res.json();
-      if (res.ok && Array.isArray(json?.steps) && json.steps.length > 0) {
-        return NextResponse.json({ ...json, routeProvider: "relay" });
+    if (provider === "relay" || provider === "relay-only")
+      try {
+        const res = await fetch(`${RELAY_API_URL}/quote/v2`, {
+          method: "POST",
+          headers: relayHeaders,
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(7000),
+          cache: "no-store",
+        });
+        const json = await res.json();
+        const d = json?.details;
+        if (
+          res.ok &&
+          Array.isArray(json?.steps) &&
+          json.steps.length > 0 &&
+          d?.sender?.toLowerCase() === user.toLowerCase() &&
+          d?.recipient?.toLowerCase() === recipient.toLowerCase() &&
+          d?.currencyIn?.amount === amount &&
+          Number(d?.currencyIn?.currency?.chainId) === originChainId &&
+          Number(d?.currencyOut?.currency?.chainId) === destinationChainId &&
+          d?.currencyIn?.currency?.address?.toLowerCase() === originCurrency.toLowerCase() &&
+          d?.currencyOut?.currency?.address?.toLowerCase() === destinationCurrency.toLowerCase()
+        ) {
+          return NextResponse.json({ ...json, routeProvider: "relay" });
+        }
+        relayError = json?.message || `Relay HTTP ${res.status}`;
+      } catch (e) {
+        relayError = e instanceof Error ? e.message : "Relay unavailable";
       }
-      relayError = json?.message || `Relay HTTP ${res.status}`;
-    } catch (e) {
-      relayError = e instanceof Error ? e.message : "Relay unavailable";
-    }
 
     // 2. Automatic Fallback: LI.FI /v1/quote (zero API key, covers extra chains & pairs!)
-    try {
-      const qs = new URLSearchParams({
-        fromChain: String(originChainId),
-        toChain: String(destinationChainId),
-        fromToken: originCurrency,
-        toToken: destinationCurrency,
-        fromAmount: amount,
-        fromAddress: user,
-        toAddress: recipient,
-        integrator: FEE_CONFIG.integrators.lifi || "unbury",
-      });
-      if (
-        process.env.NEXT_PUBLIC_LIFI_INTEGRATOR?.trim() &&
-        isTreasuryConfigured("evm") &&
-        FEE_CONFIG.integratorFeeBps > 0
-      ) {
-        qs.set("fee", (FEE_CONFIG.integratorFeeBps / 10_000).toFixed(4));
-      }
-      const lifiRes = await fetch(`https://li.quest/v1/quote?${qs}`, {
-        signal: AbortSignal.timeout(8000),
-        cache: "no-store",
-      });
-      const lifi = await lifiRes.json();
-      if (lifiRes.ok && lifi?.transactionRequest?.to) {
-        const steps: Array<{
-          id: string;
-          kind: string;
-          items: Array<{ data: { to: string; data: string; value: string } }>;
-        }> = [];
+    if (provider === "relay" || provider === "lifi")
+      try {
+        const qs = new URLSearchParams({
+          fromChain: String(originChainId),
+          toChain: String(destinationChainId),
+          fromToken: originCurrency,
+          toToken: destinationCurrency,
+          fromAmount: amount,
+          fromAddress: user,
+          toAddress: recipient,
+          integrator: FEE_CONFIG.integrators.lifi || "unbury",
+        });
+        if (
+          process.env.NEXT_PUBLIC_LIFI_INTEGRATOR?.trim() &&
+          isTreasuryConfigured("evm") &&
+          FEE_CONFIG.integratorFeeBps > 0
+        ) {
+          qs.set("fee", (FEE_CONFIG.integratorFeeBps / 10_000).toFixed(4));
+        }
+        const lifiRes = await fetch(`https://li.quest/v1/quote?${qs}`, {
+          signal: AbortSignal.timeout(8000),
+          cache: "no-store",
+        });
+        const lifi = await lifiRes.json();
+        if (
+          lifiRes.ok &&
+          lifi?.transactionRequest?.to &&
+          Number(lifi?.action?.fromChainId) === originChainId &&
+          Number(lifi?.action?.toChainId) === destinationChainId &&
+          lifi?.action?.toAddress?.toLowerCase() === recipient.toLowerCase() &&
+          lifi?.action?.fromToken?.address?.toLowerCase() === originCurrency.toLowerCase() &&
+          lifi?.action?.toToken?.address?.toLowerCase() === destinationCurrency.toLowerCase() &&
+          lifi?.action?.fromAmount === amount
+        ) {
+          const steps: Array<{
+            id: string;
+            kind: string;
+            items: Array<{ data: { to: string; data: string; value: string } }>;
+          }> = [];
 
-        // Include ERC-20 approval step if LI.FI specifies an approvalAddress
-        const approvalAddress = lifi?.estimate?.approvalAddress as string | undefined;
-        const isNativeOrigin =
-          originCurrency.toLowerCase() === "0x0000000000000000000000000000000000000000";
-        if (!isNativeOrigin && approvalAddress && EVM_ADDR_RE.test(approvalAddress)) {
-          const spenderPad = approvalAddress.toLowerCase().replace(/^0x/, "").padStart(64, "0");
-          const amtPad = amountBig.toString(16).padStart(64, "0");
+          // Include ERC-20 approval step if LI.FI specifies an approvalAddress
+          const approvalAddress = lifi?.estimate?.approvalAddress as string | undefined;
+          const isNativeOrigin =
+            originCurrency.toLowerCase() === "0x0000000000000000000000000000000000000000";
+          if (!isNativeOrigin && approvalAddress && EVM_ADDR_RE.test(approvalAddress)) {
+            const spenderPad = approvalAddress.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+            const amtPad = amountBig.toString(16).padStart(64, "0");
+            steps.push({
+              id: "approve",
+              kind: "transaction",
+              items: [
+                {
+                  data: {
+                    to: originCurrency,
+                    data: `0x095ea7b3${spenderPad}${amtPad}`,
+                    value: "0",
+                  },
+                },
+              ],
+            });
+          }
+
+          const txReq = lifi.transactionRequest;
+          const txValue = txReq.value ? BigInt(txReq.value).toString() : "0";
           steps.push({
-            id: "approve",
+            id: "deposit",
             kind: "transaction",
             items: [
               {
                 data: {
-                  to: originCurrency,
-                  data: `0x095ea7b3${spenderPad}${amtPad}`,
-                  value: "0",
+                  to: txReq.to,
+                  ...{ chainId: txReq.chainId, from: txReq.from },
+                  data: txReq.data || "0x",
+                  value: txValue,
                 },
               },
             ],
           });
-        }
 
-        const txReq = lifi.transactionRequest;
-        const txValue = txReq.value ? BigInt(txReq.value).toString() : "0";
-        steps.push({
-          id: "deposit",
-          kind: "transaction",
-          items: [
-            {
-              data: {
-                to: txReq.to,
-                data: txReq.data || "0x",
-                value: txValue,
+          return NextResponse.json({
+            routeProvider: `lifi:${lifi.tool || "bridge"}`,
+            fees: {
+              gas: {
+                amountUsd: lifi.estimate?.gasCosts?.reduce(
+                  (n: number, c: { amountUSD?: string }) => n + Number(c.amountUSD),
+                  0,
+                ),
+              },
+              app: {
+                amountUsd: qs.has("fee")
+                  ? Number(lifi.estimate?.fromAmountUSD) * Number(qs.get("fee"))
+                  : 0,
               },
             },
-          ],
-        });
-
-        return NextResponse.json({
-          routeProvider: `lifi:${lifi.tool || "bridge"}`,
-          steps,
-          details: {
-            currencyOut: {
-              amountUsd: Number(lifi?.estimate?.toAmountUSD || 0),
+            steps,
+            details: {
+              currencyOut: {
+                amountUsd: Number(lifi?.estimate?.toAmountUSD || 0),
+              },
             },
-          },
-        });
+          });
+        }
+      } catch {
+        // fall through to unified error
       }
-    } catch {
-      // fall through to unified error
-    }
 
     // 3. Automatic Micro-Dust Fallback: Gas.zip v2 (bridges sub-$2 native dust across Taiko/Gnosis/opBNB/Celo/etc.)
     const isNativeBoth =
       originCurrency.toLowerCase() === "0x0000000000000000000000000000000000000000" &&
       destinationCurrency.toLowerCase() === "0x0000000000000000000000000000000000000000" &&
       originChainId !== destinationChainId;
-    if (isNativeBoth) {
+    if (isNativeBoth && (provider === "relay" || provider === "gas.zip")) {
       try {
         const gzUrl = `https://backend.gas.zip/v2/quotes/${originChainId}/${amount}/${destinationChainId}?from=${encodeURIComponent(user)}&to=${encodeURIComponent(recipient)}`;
         const gzRes = await fetch(gzUrl, {
@@ -254,7 +292,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(
       { error: relayError || "No bridge route available for this token/amount" },
-      { status: 400 }
+      { status: 400 },
     );
   }
 
@@ -303,7 +341,7 @@ export async function POST(req: NextRequest) {
       if (!sourceAddress || !EVM_ADDR_RE.test(destinationAddress)) {
         return NextResponse.json(
           { error: "Valid Starknet source and Arbitrum 0x destination addresses are required" },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
@@ -329,7 +367,7 @@ export async function POST(req: NextRequest) {
     } catch (e) {
       return NextResponse.json(
         { error: e instanceof Error ? e.message : "Layerswap request failed" },
-        { status: 502 }
+        { status: 502 },
       );
     }
   }

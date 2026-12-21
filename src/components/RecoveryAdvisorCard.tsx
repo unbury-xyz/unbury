@@ -169,6 +169,7 @@ export function RecoveryAdvisorCard({
               )}
             </div>
             <p className="text-sm font-medium text-slate-100">{report.headline}</p>
+            {report.aiNote && <p className="text-xs text-sky-200">{report.aiNote}</p>}
           </div>
 
           {report.mode !== "deepseek_ai" && !isProActive && (
@@ -178,7 +179,7 @@ export function RecoveryAdvisorCard({
               className="h-8 px-3.5 rounded-lg bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-sky-300 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>AI Deep Audit (2015–2026) · $3</span>
+              <span>Deep Research · $3</span>
             </button>
           )}
         </div>
@@ -261,7 +262,7 @@ export function RecoveryAdvisorCard({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-sky-200">
                 <Bot className="w-3.5 h-3.5 text-sky-400" />
-                <span>Genesis–2026 Contract Triage ({report.contractVerdicts.length})</span>
+                <span>Historical contracts ({report.contractVerdicts.length})</span>
               </div>
               <span className="font-mono text-[10px] text-indigo-200/70">
                 {report.mode === "deepseek_ai"

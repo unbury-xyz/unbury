@@ -97,12 +97,8 @@ const RABBY_HEADERS = {
   accept: "application/json",
 };
 
-const CHAIN_BY_ID = new Map<number, EvmChainConfig>(
-  EVM_CHAINS.map((c) => [c.id, c])
-);
-const CHAIN_BY_KEY = new Map<string, EvmChainConfig>(
-  EVM_CHAINS.map((c) => [c.key.toLowerCase(), c])
-);
+const CHAIN_BY_ID = new Map<number, EvmChainConfig>(EVM_CHAINS.map((c) => [c.id, c]));
+const CHAIN_BY_KEY = new Map<string, EvmChainConfig>(EVM_CHAINS.map((c) => [c.key.toLowerCase(), c]));
 
 function findKnownChain(rabbyKey: string, communityId?: number): EvmChainConfig | undefined {
   if (typeof communityId === "number" && CHAIN_BY_ID.has(communityId)) {
@@ -151,12 +147,15 @@ async function fetchRabbyJson<T>(url: string, timeoutMs = 5500): Promise<T | nul
         cache: "no-store",
       });
       if (res.ok) return (await res.json()) as T;
-      if (res.status === 429 && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 350));
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+        const after = Number(res.headers.get("retry-after"));
+        if (after > 3) return null;
+        await new Promise((r) => setTimeout(r, Math.max(1050, after * 1000 || 0) + Math.random() * 180));
         continue;
       }
       return null;
     } catch {
+      if (attempt === 0 && url.includes("/user/total_balance")) continue;
       return null;
     }
   }
@@ -179,7 +178,7 @@ const rabbyScanCache = new Map<
 >();
 const RABBY_CACHE_TTL_MS = 60_000;
 
-async function scanViaRabbyApi(address: string): Promise<{
+export async function scanViaRabbyApi(address: string): Promise<{
   ok: boolean;
   chainsScanned: number;
   holdings: EvmTokenHolding[];
@@ -194,25 +193,25 @@ async function scanViaRabbyApi(address: string): Promise<{
   const [totalData, protocolData] = await Promise.all([
     fetchRabbyJson<RabbyTotalBalanceResponse>(
       `https://api.rabby.io/v1/user/total_balance?id=${encodeURIComponent(addr)}`,
-      6000
+      6000,
     ),
     fetchRabbyJson<RabbyProtocolItem[]>(
       `https://api.rabby.io/v1/user/complex_protocol_list?id=${encodeURIComponent(addr)}`,
-      6500
+      6500,
     ),
   ]);
 
-  if (!totalData || !Array.isArray(totalData.chain_list)) {
-    return { ok: false, chainsScanned: 0, holdings: [], protocols: [], errors: [] };
-  }
-
+  // The balance and protocol endpoints fail independently. Preserve usable
+  // positions even when wallet tokens must be fetched via direct RPC.
+  const indexed = Array.isArray(totalData?.chain_list);
+  const chains = indexed ? totalData!.chain_list! : [];
   const chainMap = new Map<string, RabbyChainItem>();
-  for (const c of totalData.chain_list) {
+  for (const c of chains) {
     if (c?.id) chainMap.set(c.id, c);
   }
 
   // Fetch detailed token_list for top 14 active chains, AND capture ALL remaining chains #15..#100 from total_balance!
-  const allNonZeroChains = totalData.chain_list
+  const allNonZeroChains = chains
     .filter((c) => typeof c.usd_value === "number" && c.usd_value >= 0.05)
     .sort((a, b) => (b.usd_value || 0) - (a.usd_value || 0));
 
@@ -222,7 +221,7 @@ async function scanViaRabbyApi(address: string): Promise<{
   const holdings: EvmTokenHolding[] = [];
   const errors: string[] = [];
   const fallbackChains: Array<{ chain: RabbyChainItem; known?: EvmChainConfig }> = [];
-  const CONCURRENCY = 4;
+  const CONCURRENCY = 3;
 
   for (let i = 0; i < detailedChains.length; i += CONCURRENCY) {
     const slice = detailedChains.slice(i, i + CONCURRENCY);
@@ -230,10 +229,10 @@ async function scanViaRabbyApi(address: string): Promise<{
       slice.map(async (c) => {
         const list = await fetchRabbyJson<RabbyTokenItem[]>(
           `https://api.rabby.io/v1/user/token_list?id=${encodeURIComponent(addr)}&chain_id=${encodeURIComponent(c.id)}&is_all=false`,
-          4800
+          4800,
         );
         return { chain: c, tokens: list };
-      })
+      }),
     );
 
     for (const { chain: c, tokens } of settled) {
@@ -245,6 +244,7 @@ async function scanViaRabbyApi(address: string): Promise<{
         : `https://debank.com/profile/${address}`;
 
       if (!Array.isArray(tokens)) {
+        errors.push(`${chainName} token index unavailable. Only fallback balances or estimates shown.`);
         fallbackChains.push({ chain: c, known });
         continue;
       }
@@ -265,20 +265,18 @@ async function scanViaRabbyApi(address: string): Promise<{
         if (!rawSym) continue;
 
         const isNative =
-          tok.id === c.id ||
-          tok.id === c.native_token_id ||
-          !String(tok.id || "").startsWith("0x");
+          tok.id === c.id || tok.id === c.native_token_id || !String(tok.id || "").startsWith("0x");
 
         const decimals = typeof tok.decimals === "number" ? tok.decimals : 18;
         let rawBalance = "0";
-        if (tok.raw_amount !== undefined && tok.raw_amount !== null) {
+        // Prefer the lossless hex string over the rounded JSON number.
+        if (tok.raw_amount_hex_str && /^0x[0-9a-f]+$/i.test(tok.raw_amount_hex_str)) {
+          rawBalance = BigInt(tok.raw_amount_hex_str).toString();
+        } else if (
+          (typeof tok.raw_amount === "string" && /^\d+$/.test(tok.raw_amount)) ||
+          Number.isSafeInteger(tok.raw_amount)
+        ) {
           rawBalance = String(tok.raw_amount);
-        } else if (tok.raw_amount_hex_str) {
-          try {
-            rawBalance = BigInt(tok.raw_amount_hex_str).toString();
-          } catch {
-            rawBalance = Math.floor(amount * 10 ** Math.min(decimals, 8)).toString();
-          }
         }
 
         holdings.push({
@@ -305,12 +303,13 @@ async function scanViaRabbyApi(address: string): Promise<{
   const protocols: EvmProtocolPosition[] = [];
   const protocolUsdByChain = new Map<string, number>();
   const nowSec = Math.floor(Date.now() / 1000);
+  if (!Array.isArray(protocolData)) errors.push("DeFi index unavailable");
   if (Array.isArray(protocolData)) {
     for (const p of protocolData) {
       const items = p.portfolio_item_list || [];
       let netUsd = 0;
       let lockedItemUsd = 0;
-      let maxUnlockAt = 0;
+      const unlockTimes = new Set<number>();
       const cats = new Set<string>();
       let bestWithdrawAction: EvmProtocolPosition["withdrawAction"] | undefined;
       let bestWithdrawUsd = 0;
@@ -328,18 +327,23 @@ async function scanViaRabbyApi(address: string): Promise<{
         const unlockAt = Number(item?.detail?.unlock_at || item?.detail?.end_at || 0);
         const itemLocked =
           (unlockAt > nowSec && unlockAt < 2_600_000_000) ||
-          /locked|vesting/i.test(String(item?.name || ""));
+          (!unlockAt && /\b(locked|vesting)\b/i.test(String(item?.name || "")));
         if (itemLocked && Number.isFinite(v) && v > 0) {
           lockedItemUsd += v;
-          if (unlockAt > maxUnlockAt) maxUnlockAt = unlockAt;
-        } else if (cId > 0 && v >= 0.25 && v > bestWithdrawUsd && Array.isArray(item?.withdraw_actions)) {
+          if (unlockAt > nowSec) unlockTimes.add(unlockAt);
+        } else if (
+          cId > 0 &&
+          v >= 0.25 &&
+          v > bestWithdrawUsd &&
+          Array.isArray(item?.withdraw_actions)
+        ) {
           const wa = item.withdraw_actions.find(
             (a) =>
               a?.type === "withdraw" &&
               a.contract_id &&
               EVM_CONTRACT_RE.test(a.contract_id) &&
               a.func &&
-              SAFE_DEFI_WITHDRAW_FN_RE.test(a.func.trim())
+              SAFE_DEFI_WITHDRAW_FN_RE.test(a.func.trim()),
           );
           if (wa && wa.contract_id && wa.func) {
             bestWithdrawUsd = v;
@@ -360,9 +364,12 @@ async function scanViaRabbyApi(address: string): Promise<{
       }
       if (!Number.isFinite(netUsd) || netUsd < 0.05 || netUsd > 1e11) continue;
 
-      const isLocked = lockedItemUsd > 0 && lockedItemUsd >= netUsd * 0.5;
-      const unlockIso =
-        maxUnlockAt > nowSec ? new Date(maxUnlockAt * 1000).toISOString().slice(0, 10) : null;
+      const lockedUsd = Math.min(netUsd, lockedItemUsd);
+      const isLocked = lockedUsd >= netUsd;
+      const unlockDates = [...unlockTimes]
+        .sort((a, b) => a - b)
+        .map((t) => new Date(t * 1000).toISOString());
+      const unlockIso = unlockDates[0] || null;
 
       protocolUsdByChain.set(cKey, (protocolUsdByChain.get(cKey) || 0) + netUsd);
       protocols.push({
@@ -373,8 +380,11 @@ async function scanViaRabbyApi(address: string): Promise<{
         siteUrl: p.site_url && /^https?:\/\//i.test(p.site_url) ? p.site_url : null,
         category: Array.from(cats).slice(0, 2).join(" / ") || "DeFi",
         usdValue: netUsd,
+        lockedUsd,
+        actionUsd: Math.min(bestWithdrawUsd, Math.max(0, netUsd - lockedUsd)),
         isLocked,
         unlockIso,
+        unlockDates,
         withdrawAction: isLocked ? undefined : bestWithdrawAction,
       });
     }
@@ -395,6 +405,7 @@ async function scanViaRabbyApi(address: string): Promise<{
         let rpcFoundUsd = 0;
         if (known) {
           const rpcRes = await scanSingleEvmChainFallback(known, address, prices);
+          if (rpcRes.error) errors.push(rpcRes.error);
           for (const h of rpcRes.holdings) {
             holdings.push(h);
             rpcFoundUsd += h.usdValue;
@@ -420,7 +431,7 @@ async function scanViaRabbyApi(address: string): Promise<{
             explorerAddr,
           });
         }
-      })
+      }),
     );
   }
 
@@ -440,7 +451,7 @@ async function scanViaRabbyApi(address: string): Promise<{
         chainId,
         chainKey,
         chainName,
-        symbol: known?.nativeSymbol || "Assets",
+        symbol: "Assets",
         tokenAddress: null,
         decimals: 18,
         rawBalance: "0",
@@ -457,14 +468,14 @@ async function scanViaRabbyApi(address: string): Promise<{
   protocols.sort((a, b) => b.usdValue - a.usdValue);
 
   const result = {
-    ok: true,
-    chainsScanned: Math.max(100, totalData.chain_list.length),
+    ok: indexed,
+    chainsScanned: chainMap.size,
     holdings,
     protocols,
     errors,
   };
   // Only cache when protocols also succeeded (avoid caching a throttled empty protocol response)
-  if (Array.isArray(protocolData)) {
+  if (indexed && Array.isArray(protocolData) && !errors.length) {
     rabbyScanCache.set(addr, { ts: Date.now(), res: result });
   }
   return result;
@@ -482,32 +493,40 @@ function encodeBalanceOf(address: string): string {
 async function rpcBatch(
   url: string,
   requests: JsonRpcReq[],
-  timeoutMs = 5000
-): Promise<JsonRpcRes[] | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+): Promise<{ rows: JsonRpcRes[] } | { error: string }> {
+  const signal = AbortSignal.timeout(5000);
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(requests),
-      signal: controller.signal,
+      signal,
       cache: "no-store",
     });
-    clearTimeout(timer);
-    if (!res.ok) return null;
+    if (!res.ok) return { error: `RPC HTTP ${res.status}` };
     const json = await res.json();
-    return Array.isArray(json) ? (json as JsonRpcRes[]) : null;
-  } catch {
-    clearTimeout(timer);
-    return null;
+    if (!Array.isArray(json))
+      return {
+        error: Number.isInteger(json?.error?.code)
+          ? `RPC error ${json.error.code}`
+          : "Invalid RPC response",
+      };
+    return { rows: json };
+  } catch (e) {
+    return {
+      error: signal.aborted
+        ? "RPC timeout"
+        : e instanceof SyntaxError
+          ? "Invalid RPC response"
+          : "RPC connection unavailable",
+    };
   }
 }
 
-async function scanSingleEvmChainFallback(
+export async function scanSingleEvmChainFallback(
   chain: EvmChainConfig,
   address: string,
-  prices: Record<string, number>
+  prices: Record<string, number>,
 ): Promise<{ holdings: EvmTokenHolding[]; error?: string }> {
   const tokens = POPULAR_ERC20_BY_CHAIN[chain.id] || [];
   const batch: JsonRpcReq[] = [
@@ -525,14 +544,13 @@ async function scanSingleEvmChainFallback(
     })),
   ];
 
-  const results = await rpcBatch(resolvePublicEvmRpc(chain), batch, 5000);
-  if (!results) {
-    return { holdings: [], error: `${chain.name}: RPC timeout` };
-  }
+  const response = await rpcBatch(resolvePublicEvmRpc(chain), batch);
+  if ("error" in response) return { holdings: [], error: `${chain.name}: ${response.error}` };
+  const results = response.rows;
 
   const byId = new Map<number, string>();
   for (const r of results) {
-    if (typeof r?.id === "number" && typeof r?.result === "string") {
+    if (typeof r?.id === "number" && typeof r?.result === "string" && /^0x[a-f0-9]+$/i.test(r.result)) {
       byId.set(r.id, r.result);
     }
   }
@@ -601,7 +619,8 @@ async function scanSingleEvmChainFallback(
     }
   });
 
-  return { holdings };
+  const incomplete = batch.some((item) => !byId.has(item.id));
+  return { holdings, error: incomplete ? `${chain.name}: partial RPC response` : undefined };
 }
 
 export async function scanEvmAddress(
@@ -610,7 +629,7 @@ export async function scanEvmAddress(
     deepHistory?: boolean;
     archiveAlchemyKey?: string | null;
     openseaApiKey?: string | null;
-  } = {}
+  } = {},
 ): Promise<EvmAddressScan> {
   const archiveKey = (opts.archiveAlchemyKey || "").trim();
   const serverKey = (process.env.ALCHEMY_API_KEY || "").trim();
@@ -654,41 +673,41 @@ export async function scanEvmAddress(
   let dataSource: "rabby" | "rpc" = "rpc";
   const errors: string[] = [];
 
+  protocols = rabbyRes.protocols;
+  errors.push(...rabbyRes.errors);
   if (rabbyRes.ok) {
     holdings = rabbyRes.holdings;
-    protocols = rabbyRes.protocols;
     chainsScanned = rabbyRes.chainsScanned;
     dataSource = "rabby";
-    errors.push(...rabbyRes.errors);
   } else {
+    errors.push(
+      "EVM token index unavailable. Only native and selected ERC-20 balances checked via RPC.",
+    );
+    chainsScanned = 0;
     // Graceful zero-cost fallback to 28 direct public RPCs if Rabby rate-limits
     const prices = await getCorePrices();
     const CONCURRENCY = 14;
     for (let i = 0; i < EVM_CHAINS.length; i += CONCURRENCY) {
       const slice = EVM_CHAINS.slice(i, i + CONCURRENCY);
       const settled = await Promise.all(
-        slice.map((chain) => scanSingleEvmChainFallback(chain, address, prices))
+        slice.map((chain) => scanSingleEvmChainFallback(chain, address, prices)),
       );
       for (const res of settled) {
         holdings.push(...res.holdings);
         if (res.error) errors.push(res.error);
+        else chainsScanned++;
       }
     }
   }
 
   // Avoid double-counting Polygon zkEVM sunset balance if Rabby/RPC already listed chain 1101 ("pze")
-  const hasPzeHolding = holdings.some(
-    (h) => h.chainId === 1101 || h.chainKey.toLowerCase() === "pze"
-  );
+  const hasPzeHolding = holdings.some((h) => h.chainId === 1101 || h.chainKey.toLowerCase() === "pze");
   const dedupedBridgeFindings = hasPzeHolding
     ? bridgeFindings.filter((f) => !f.id.startsWith("polygon-zkevm:"))
     : bridgeFindings;
 
   // 0-cost Legacy Token Migration Detector (flags unmigrated MATIC on Eth, RNDR, MKR, FTM, EOS, ANT)
-  const LEGACY_MIGRATIONS: Record<
-    string,
-    { label: string; toSym: string; url: string }
-  > = {
+  const LEGACY_MIGRATIONS: Record<string, { label: string; toSym: string; url: string }> = {
     "0x7d1afa7b718fb893db30a3abc0cfc608aacfebb0": {
       label: "Legacy MATIC (Ethereum)",
       toSym: "POL",
@@ -779,18 +798,21 @@ export async function scanEvmAddress(
     ...holdings.map((h) => h.chainKey),
     ...protocols.map((p) => p.chainKey),
   ]);
-  const protocolsUsd = protocols
-    .filter((p) => !dedupedRabbyIds.has(p.id))
-    .reduce((sum, p) => sum + p.usdValue, 0);
-  const holdingsUsd = holdings.reduce((sum, h) => sum + h.usdValue, 0);
-  const hiddenUsd = (hiddenPositions as EvmHiddenFinding[]).reduce(
-    (sum, h) => sum + h.usdValue,
-    0
+  protocols = protocols.filter((p) => !dedupedRabbyIds.has(p.id));
+  const gasPrices = await getCorePrices();
+  const nativePrices = new Map(holdings.filter((h) => h.isNative).map((h) => [h.chainId, h.priceUsd]));
+  const gasPricesUsd: Record<number, number> = Object.fromEntries(
+    EVM_CHAINS.map((c) => [c.id, gasPrices[c.coingeckoId] || 0]),
   );
+  gasPricesUsd[7777777] = gasPrices.ethereum;
+  gasPricesUsd[43114] = gasPrices["avalanche-2"];
+  for (const [id, price] of nativePrices) if (price > 0) gasPricesUsd[id] = price;
+  holdings = holdings.map((h) => ({ ...h, nativePriceUsd: gasPricesUsd[h.chainId] }));
+  const protocolsUsd = protocols.reduce((sum, p) => sum + p.usdValue, 0);
+  const holdingsUsd = holdings.reduce((sum, h) => sum + h.usdValue, 0);
+  const hiddenUsd = (hiddenPositions as EvmHiddenFinding[]).reduce((sum, h) => sum + h.usdValue, 0);
   // Only count VERIFIED LIVE non-expired bids into guaranteed USD total (never unverified floors!)
-  const nftOffersUsd = nftOffers
-    .filter((o) => o.isLiveOffer)
-    .reduce((sum, o) => sum + o.totalUsd, 0);
+  const nftOffersUsd = nftOffers.filter((o) => o.isLiveOffer).reduce((sum, o) => sum + o.totalUsd, 0);
   const airdropsClaimableUsd = airdrops
     .filter((a) => a.status === "claimable")
     .reduce((sum, a) => sum + a.usdValue, 0);
@@ -809,6 +831,7 @@ export async function scanEvmAddress(
   return {
     address,
     chainsScanned,
+    gasPricesUsd,
     chainsWithBalance: activeChainKeys.size,
     totalUsd,
     holdings,

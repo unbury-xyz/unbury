@@ -131,6 +131,10 @@ export async function scanCosmosAddress(
     }>(cfg.lcdUrls, `/cosmos/staking/v1beta1/delegators/${address}/unbonding_delegations`),
   ]);
 
+  if (!balRes?.balances) errors.push("Bank balances unavailable");
+  if (!delRes?.delegation_responses) errors.push("Delegations unavailable");
+  if (!rewRes?.total) errors.push("Rewards unavailable");
+  if (!unbRes?.unbonding_responses) errors.push("Unbonding schedule unavailable");
   const liquidRaw =
     balRes?.balances?.find((b) => b.denom === cfg.denom)?.amount || "0";
   const liquidAmount = Number(liquidRaw) / div;

@@ -475,12 +475,12 @@ export function ScanResultsView({
                       )}
                     </div>
                     <span className="font-mono text-xs text-indigo-100/82 tabular-nums">
-                      {arch.uniqueProgramCount} programs · {arch.totalLifetimeTxs.toLocaleString()} txs
+                      {arch.uniqueProgramCount} programs · {arch.sampledTxs} analysed · {arch.totalLifetimeTxs.toLocaleString()} signatures{arch.partial ? " · sample" : ""}
                     </span>
                   </div>
 
                   {arch.programs.length === 0 ? (
-                    <div className="p-6 text-xs text-indigo-200/70 font-mono">No third-party programs found.</div>
+                    <div className="p-6 text-xs text-indigo-200/70 font-mono">No programs found in the transactions checked.</div>
                   ) : (
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
                       <table className="w-full text-left text-xs">
@@ -558,12 +558,12 @@ export function ScanResultsView({
                       )}
                     </div>
                     <span className="font-mono text-xs text-indigo-100/82 tabular-nums">
-                      {arch.totalTransfersScanned.toLocaleString()} transfers · {arch.chainsAudited.join(", ")}
+                      {arch.partial ? "Limited coverage · " : ""}{arch.totalTransfersScanned.toLocaleString()} transfers · {arch.chainsAudited.join(", ")}
                     </span>
                   </div>
 
                   {arch.contractHits.length === 0 ? (
-                    <div className="p-6 text-xs text-indigo-200/70 font-mono">No net-outflow smart contracts detected.</div>
+                    <div className="p-6 text-xs text-indigo-200/70 font-mono">No matching contracts in the activity checked.</div>
                   ) : (
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
                       <table className="w-full text-left text-xs">
@@ -634,7 +634,7 @@ export function ScanResultsView({
                 </div>
                 <div className="flex items-center gap-3 text-xs font-mono">
                   <span className="text-indigo-200/70">
-                    {res.chainsWithBalance} active / {res.dataSource === "rabby" ? `${res.chainsScanned}+` : res.chainsScanned} chains
+                    {res.chainsWithBalance} active / {res.dataSource === "rabby" ? `${res.chainsScanned} indexed` : res.chainsScanned} chains
                   </span>
                   <span className="text-white font-medium tabular-nums">{fmtUsd(res.totalUsd)}</span>
                   {onEmptyWallet && res.totalUsd > 0.2 && (
@@ -791,9 +791,10 @@ export function ScanResultsView({
                         <div className="flex flex-wrap items-center gap-2 min-w-0">
                           <span className="text-slate-50 font-medium">{p.name}</span>
                           <span className="text-indigo-200/70 font-mono text-[11px]">{p.chainName}</span>
+                          {!p.isLocked && !!p.lockedUsd && <span className="text-amber-300">{fmtUsd(p.lockedUsd)} locked</span>}
                           {p.isLocked ? (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 font-mono text-[10px] text-amber-300">
-                              {p.unlockIso ? `Locked until ${p.unlockIso}` : "Locked"}
+                              {p.unlockIso ? `Next unlock ${p.unlockIso.slice(0,10)}` : "Locked"}
                             </span>
                           ) : (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 font-mono text-[10px] text-emerald-400">
@@ -1321,8 +1322,9 @@ export function ScanResultsView({
                   </a>
                 </div>
                 <div className="text-xs font-mono text-indigo-200/70">
-                  {b.totalUtxos} UTXOs · {b.protectedUtxoCount} protected Ordinals/dust (
-                  {b.protectedOrdinalsSats.toLocaleString()} sats) · {b.txCount.toLocaleString()} txs
+                  {b.utxoSource === "unavailable" ? "Output count and dust classification unavailable" :
+                    `${b.totalUtxos} UTXOs · ${b.protectedUtxoCount} small outputs held for review (${b.protectedOrdinalsSats.toLocaleString()} sats)`}
+                  {b.txCount>0 && ` · ${b.txCount.toLocaleString()} txs`}
                 </div>
                 {(b.inscriptionsCount > 0 || (b.runes && b.runes.length > 0) || b.fractalBtc > 0) && (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] font-mono">
@@ -1362,9 +1364,9 @@ export function ScanResultsView({
               </div>
               <div className="text-right font-mono">
                 <div className="text-sm text-white font-medium tabular-nums">
-                  {b.spendableBtc.toFixed(6)} BTC
+                  {b.utxoSource === "unavailable" ? (b.confirmedSats != null ? `${(b.confirmedSats / 1e8).toFixed(8)} BTC confirmed` : "Balance unknown") : `${b.spendableBtc.toFixed(8)} BTC`}
                 </div>
-                <div className="text-xs text-emerald-400 tabular-nums">{fmtUsd(b.spendableUsd)}</div>
+                <div className="text-xs text-emerald-400 tabular-nums">{b.utxoSource === "unavailable" ? "Spendable amount unverified" : fmtUsd(b.spendableUsd)}</div>
               </div>
             </div>
           ))}

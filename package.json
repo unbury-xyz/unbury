@@ -26,7 +26,8 @@
     "farm": "node engine/cli.js",
     "farm:scan": "node engine/cli.js scan",
     "farm:dry-run": "node engine/cli.js dry-run",
-    "farm:sweep": "node engine/cli.js execute"
+    "farm:sweep": "node engine/cli.js execute",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@aptos-labs/ts-sdk": "^1.39.0",

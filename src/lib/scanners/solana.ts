@@ -412,7 +412,7 @@ async function fetchPdaAccountsFree(
       // try next endpoint
     }
   }
-  return pdaBatch.map(() => null);
+  throw new Error("PDA account data unavailable");
 }
 
 async function fetchSolanaHoldingsViaRpc(
@@ -439,9 +439,7 @@ async function fetchSolanaHoldingsViaRpc(
         const [lamports, splRes, t22Res] = await Promise.all([
           conn.getBalance(ownerPk),
           conn.getParsedTokenAccountsByOwner(ownerPk, { programId: tokenProg }),
-          conn
-            .getParsedTokenAccountsByOwner(ownerPk, { programId: token2022Prog })
-            .catch(() => ({ value: [] })),
+          conn.getParsedTokenAccountsByOwner(ownerPk, { programId: token2022Prog }),
         ]);
         const accounts: RawSolTokenAcc[] = [];
         const collect = (
@@ -567,7 +565,7 @@ async function fetchNativeSolStakeAccounts(
                 parsed?: {
                   type?: string;
                   info?: {
-                    meta?: { authorized?: { withdrawer?: string } };
+                    meta?: { authorized?: { withdrawer?: string; staker?: string }; lockup?:{epoch?:number;unixTimestamp?:number} };
                     stake?: {
                       delegation?: {
                         stake?: string;
@@ -586,7 +584,7 @@ async function fetchNativeSolStakeAccounts(
       };
 
       const [byWithdrawer, byStaker] = await Promise.all([queryOffset(44), queryOffset(12)]);
-      if (byWithdrawer === null && byStaker === null) continue;
+      if (byWithdrawer === null) continue;
 
       const byPubkey = new Map<string, NonNullable<typeof byWithdrawer>[number]>();
       for (const acc of [...(byWithdrawer || []), ...(byStaker || [])]) {
@@ -594,6 +592,11 @@ async function fetchNativeSolStakeAccounts(
       }
 
       const positions: SolanaProtocolPosition[] = [];
+      const epoch = byPubkey.size ? await fetch(rpc, {
+        method: "POST", headers: {"content-type":"application/json"},
+        body: JSON.stringify({jsonrpc:"2.0",id:1,method:"getEpochInfo",params:[]}),
+        signal: AbortSignal.timeout(4000), cache: "no-store",
+      }).then(r => r.json()).then(r => Number(r.result?.epoch)).catch(()=> NaN) : NaN;
       for (const acc of byPubkey.values()) {
         const pubkey = acc.pubkey;
         const lamports = Number(acc.account?.lamports || 0);
@@ -601,14 +604,17 @@ async function fetchNativeSolStakeAccounts(
         const sol = lamports / LAMPORTS_PER_SOL;
         const usd = sol * solPriceUsd;
         const parsed = acc.account?.data?.parsed;
-        const parsedType = parsed?.type || "initialized";
+        const parsedType = parsed?.type;
         const deactEpoch = parsed?.info?.stake?.delegation?.deactivationEpoch;
-        const isInactive =
-          parsedType === "initialized" ||
-          (Boolean(deactEpoch) && deactEpoch !== "18446744073709551615");
-        const canDirectWithdraw =
-          !parsed?.info?.meta?.authorized?.withdrawer ||
-          parsed.info.meta.authorized.withdrawer === address;
+        const cooling = Boolean(deactEpoch && deactEpoch !== "18446744073709551615");
+        const lock=parsed?.info?.meta?.lockup;
+        const timeLocked=Number(lock?.unixTimestamp || 0)>Date.now()/1000;
+        const epochLocked=!!lock?.epoch && !(epoch>=lock.epoch);
+        const isInactive = !timeLocked && !epochLocked && (parsedType === "initialized" || (cooling && Number(deactEpoch) < epoch));
+        const owner = parsed?.info?.meta?.authorized;
+        const canDirectWithdraw = isInactive ? owner?.withdrawer === address :
+          !cooling && parsedType === "delegated" && owner?.staker === address;
+        if (owner?.withdrawer !== address) continue;
 
         positions.push({
           protocol: isInactive
@@ -625,6 +631,7 @@ async function fetchNativeSolStakeAccounts(
           totalUsd: usd,
           url: `https://solscan.io/account/${pubkey}`,
           isLocked: !isInactive,
+          unlockIso: timeLocked && !epochLocked ? new Date(lock!.unixTimestamp!*1000).toISOString():undefined,
           stakeAction: canDirectWithdraw
             ? {
                 kind: isInactive ? "withdraw" : "deactivate",
@@ -640,7 +647,11 @@ async function fetchNativeSolStakeAccounts(
       // try next RPC
     }
   }
-  return [];
+  throw new Error("Native stake data unavailable");
+}
+
+export function emptyRentSol(accounts:SolanaTokenAccountItem[]) {
+  return accounts.reduce((sum,a)=>sum+(a.category==="empty_ata" && a.rawAmount==="0"?a.rentSol:0),0);
 }
 
 export async function scanSolanaAddress(
@@ -759,10 +770,10 @@ export async function scanSolanaAddress(
     activityArchaeology,
   ] = await Promise.all([
     fetchSolanaHoldingsViaJupiter(address),
-    fetchPdaAccountsFree(pdaBatch, archiveRpc),
+    fetchPdaAccountsFree(pdaBatch, archiveRpc).catch(()=>{errors.push("Solana escrow account data unavailable");return pdaBatch.map(()=>null)}),
     scanSolanaNftLiveOffers(address, solPriceUsd),
     scanSolanaAirdrops(address, solPriceUsd),
-    fetchNativeSolStakeAccounts(address, solPriceUsd, archiveRpc),
+    fetchNativeSolStakeAccounts(address, solPriceUsd, archiveRpc).catch(()=>{errors.push("Native stake data unavailable");return []}),
     // Free Magic Eden official escrow balance endpoint
     fetch(`https://api-mainnet.magiceden.dev/v2/wallets/${address}/escrow_balance`, {
       signal: AbortSignal.timeout(3000),
@@ -789,19 +800,19 @@ export async function scanSolanaAddress(
               filters: [{ dataSize: 3228 }, { memcmp: { offset: 45, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("OPENBOOK V1 account search unavailable");return []}),
           c
             .getProgramAccounts(PYTH_STAKE, {
               filters: [{ memcmp: { offset: 8, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("PYTH STAKE account search unavailable");return []}),
           c
             .getProgramAccounts(MARGINFI_PROG, {
               filters: [{ memcmp: { offset: 40, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("MARGINFI account search unavailable");return []}),
         ]);
 
         const obOrder =
@@ -833,6 +844,7 @@ export async function scanSolanaAddress(
           marginfiAccs: mfiAccs.map((a) => ({ pubkey: a.pubkey, lamports: a.account.lamports })),
         };
       } catch {
+        errors.push("OpenBook or staking data unavailable");
         return { obOrder: null, pythStakes: [], pythStakedTokens: 0, marginfiAccs: [] };
       }
     })(),
@@ -868,79 +880,79 @@ export async function scanSolanaAddress(
             .getProgramAccounts(VE_ME_PROG, {
               filters: [{ memcmp: { offset: 40, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("VE ME account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(PYTH_STAKE, {
               filters: [{ memcmp: { offset: 8, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("PYTH STAKE account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(SERUM_V3_PROG, {
               filters: [{ dataSize: 3228 }, { memcmp: { offset: 45, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("SERUM V3 account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(KAMINO_FARMS_PROG, {
               filters: [{ memcmp: { offset: 48, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("KAMINO FARMS account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(SOLEND_PROG, {
               filters: [{ memcmp: { offset: 42, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("SOLEND account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(JUP_PERPS_PROG, {
               filters: [{ memcmp: { offset: 8, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("JUP PERPS account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(RAYDIUM_STAKE_PROG, {
               filters: [{ memcmp: { offset: 40, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("RAYDIUM STAKE account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(DRIFT_PROG, {
               filters: [{ dataSize: 136 }, { memcmp: { offset: 8, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("DRIFT account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(METEORA_FARMS_PROG, {
               filters: [{ memcmp: { offset: 40, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("METEORA FARMS account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(METEORA_ALPHA_PROG, {
               filters: [{ memcmp: { offset: 40, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("METEORA ALPHA account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(PHOENIX_DEX_PROG, {
               filters: [{ dataSize: 128 }, { memcmp: { offset: 40, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("PHOENIX DEX account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(PHOENIX_PERPS_PROG, {
               filters: [{ memcmp: { offset: 8, bytes: address } }],
             })
-            .catch(() => []),
+            .catch(() => {errors.push("PHOENIX PERPS account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(METAPLEX_CORE_PROG, {
               filters: [{ memcmp: { offset: 1, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
-            .catch(() => []),
+            .catch(() => {errors.push("METAPLEX CORE account search unavailable");return []}),
         ]);
 
         for (const a of meAccs) {
           const vaults = await archiveConn
             .getParsedTokenAccountsByOwner(a.pubkey, { programId: tokenProg })
-            .catch(() => ({ value: [] }));
+            .catch(() => {errors.push("ME token vault unavailable");return {value:[]}});
           let meAmt = 0;
           let ataRentSol = 0;
           for (const v of vaults.value) {
@@ -1187,6 +1199,7 @@ export async function scanSolanaAddress(
   let bonkVsrAtaRent = 0;
   if (pdaInfos[4]) {
     const vsrHoldings = await fetchSolanaHoldingsViaJupiter(bonkVsrVoter.toBase58());
+    if(!vsrHoldings) errors.push("BONK staking vault unavailable");
     for (const v of vsrHoldings?.accounts || []) {
       bonkVsrVaultBonk += v.uiAmount || 0;
       bonkVsrAtaRent += (v.rentLamports || 0) / LAMPORTS_PER_SOL;
@@ -1237,7 +1250,9 @@ export async function scanSolanaAddress(
       protocol: "BONK Rewards Staking",
       category: "staking",
       pdaAddress: bonkReceipts[idx].toBase58(),
-      details: `${bonkAmt.toLocaleString("en-US", { maximumFractionDigits: 0 })} BONK + accrued rewards (unlock ${unlockDate}, penalty-free withdraw live)`,
+      isLocked: (ts + dur) * 1000 > Date.now(),
+      unlockIso: new Date((ts + dur) * 1000).toISOString(),
+      details: `${bonkAmt.toLocaleString("en-US", { maximumFractionDigits: 0 })} BONK + accrued rewards (unlock ${unlockDate})`,
       tokenUsd,
       rentSol,
       rentUsd,
@@ -1253,6 +1268,7 @@ export async function scanSolanaAddress(
     const rentUsd = rentSol * solPriceUsd;
     protocolPositions.push({
       protocol: "BONK DAO Realms VSR",
+      isLocked: true,
       category: "governance",
       pdaAddress: bonkVsrVoter.toBase58(),
       details: `${bonkVsrVaultBonk.toLocaleString("en-US", { maximumFractionDigits: 0 })} BONK locked + ${rentSol.toFixed(5)} SOL reclaimable voter rent`,
@@ -1485,7 +1501,7 @@ export async function scanSolanaAddress(
       protectedReason = "NFT / Collectible (decimals=0, qty=1) — locked by default";
     } else if (tokenUsdValue >= 0.25) {
       category = "liquid_token";
-    } else if (priceUsd > 0) {
+    } else if (priceInfo?.live && priceUsd > 0 && Number.isFinite(tokenUsdValue) && tokenUsdValue>0) {
       category = "dust_burnable";
     } else {
       // Price API returned no live quote (could be an unindexed DeFi LP receipt, memecoin, or spam):
@@ -1531,10 +1547,7 @@ export async function scanSolanaAddress(
   const liquidTokens = accounts.filter((a) => a.category === "liquid_token");
   const protectedNfts = accounts.filter((a) => a.category === "nft_protected");
 
-  const reclaimableRentSol = [...emptyAtas, ...burnableDust].reduce(
-    (sum, a) => sum + a.rentSol,
-    0
-  );
+  const reclaimableRentSol = emptyRentSol(accounts);
   const reclaimableRentUsd = reclaimableRentSol * solPriceUsd;
   const liquidTokensUsd = liquidTokens.reduce((sum, a) => sum + a.tokenUsdValue, 0);
   const protocolPositionsUsd = protocolPositions.reduce((sum, p) => sum + p.totalUsd, 0);

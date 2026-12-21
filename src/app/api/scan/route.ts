@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runAiOnChainDetective } from "@/lib/ai-detective";
+
 import {
   assembleUnifiedSummary,
   mapWithConcurrency,
   prepareScanRequest,
-  rollbackReservedCreditsIfNeeded,
+  finishScan,
 } from "@/lib/scan-core";
 import { scanAptosAddress } from "@/lib/scanners/aptos";
 import { scanBitcoinAddress } from "@/lib/scanners/bitcoin";
@@ -42,7 +42,6 @@ export async function POST(req: NextRequest) {
     deepHistoryNote,
     rlRemaining,
     turnstileSetCookie,
-    reservedPro,
   } = prep;
 
   const evmAddrs = addresses.filter((a) => a.ecosystem === "evm").map((a) => a.normalized);
@@ -114,10 +113,10 @@ export async function POST(req: NextRequest) {
         h.apt.totalUsd > 0 ||
         h.apt.tokens.length > 0 ||
         (h.apt.protocolResources?.length || 0) > 0;
-      if (hasSn) starknet.push(h.sn);
-      if (hasSui) sui.push(h.sui);
-      if (hasApt) aptos.push(h.apt);
-      if (!hasSn && !hasSui && !hasApt) starknet.push(h.sn);
+      if (hasSn || h.sn.errors.length) starknet.push(h.sn);
+      if (hasSui || h.sui.errors.length) sui.push(h.sui);
+      if (hasApt || h.apt.errors.length) aptos.push(h.apt);
+      if (!hasSn && !hasSui && !hasApt && !h.sn.errors.length && !h.sui.errors.length && !h.apt.errors.length) starknet.push(h.sn);
     }
 
     const summary = await assembleUnifiedSummary({
@@ -134,10 +133,7 @@ export async function POST(req: NextRequest) {
       cosmos,
     });
 
-    summary.recoveryReport = await runAiOnChainDetective(summary, {
-      userAiKey: req.headers.get("x-user-ai-key"),
-    });
-
+    await finishScan(req,prep,summary);
     const resHeaders: Record<string, string> = {
       "X-RateLimit-Remaining": String(rlRemaining),
     };
@@ -147,7 +143,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(summary, { headers: resHeaders });
   } catch (e) {
-    await rollbackReservedCreditsIfNeeded(reservedPro);
+
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Unexpected scan failure" },
       { status: 500 }

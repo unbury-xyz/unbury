@@ -23,6 +23,10 @@ export async function scanAptosAddress(address: string): Promise<AptosAddressSca
     if (res.ok) {
       const json = await res.json();
       if (Array.isArray(json)) resources = json as AptosResource[];
+      else errors.push("Aptos resource response incomplete");
+      if (res.headers.get("x-aptos-cursor")) errors.push("Aptos resource list truncated");
+    } else if (res.status !== 404) {
+      errors.push(`Aptos resource service returned ${res.status}`);
     }
   } catch (e) {
     errors.push(e instanceof Error ? e.message : "Aptos API timeout");
@@ -61,21 +65,20 @@ export async function scanAptosAddress(address: string): Promise<AptosAddressSca
       if (usd >= 0.005) {
         tokens.push({ symbol: "APT", coinType, balance: aptBalance, usdValue: usd });
       }
-    } else if (/usdc/i.test(coinType)) {
-      const bal = Number(raw) / 1e6;
-      if (bal >= 0.01) tokens.push({ symbol: "USDC", coinType, balance: bal, usdValue: bal });
-    } else if (/usdt/i.test(coinType)) {
-      const bal = Number(raw) / 1e6;
-      if (bal >= 0.01) tokens.push({ symbol: "USDT", coinType, balance: bal, usdValue: bal });
-    } else if (/weth|eth/i.test(coinType)) {
-      const bal = Number(raw) / 1e6;
-      const usd = bal * ethPrice;
-      // Handle both 6-dec LayerZero WETH and 8-dec Wormhole WETH cleanly
-      const safeBal = usd > 50_000 ? Number(raw) / 1e8 : bal;
-      const safeUsd = safeBal * ethPrice;
-      if (safeUsd >= 0.05) {
-        tokens.push({ symbol: "WETH", coinType, balance: safeBal, usdValue: safeUsd });
+    } else if (/::(?:usdc|usdt|weth|eth)$/i.test(coinType)) {
+      // Decimals belong to the asset, never infer them from the wallet's USD value.
+      const issuer = coinType.split("::")[0];
+      const info = await fetch(`${APTOS_API}/accounts/${issuer}/resource/${encodeURIComponent(`0x1::coin::CoinInfo<${coinType}>`)}`,
+        {signal: AbortSignal.timeout(3500), cache: "no-store"}).then(r => r.ok ? r.json() : null).catch(()=>null);
+      const decimals = info?.data?.decimals;
+      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 30) {
+        errors.push("Token metadata unavailable. Amount excluded.");
+        continue;
       }
+      const symbol = coinType.split("::").pop()!.toUpperCase();
+      const balance = Number(raw) / 10 ** decimals;
+      const usdValue = balance * (symbol.endsWith("ETH") ? ethPrice : 1);
+      if (usdValue >= 0.01) tokens.push({symbol, coinType, balance, usdValue});
     }
   }
 

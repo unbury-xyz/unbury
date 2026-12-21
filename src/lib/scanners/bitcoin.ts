@@ -23,10 +23,8 @@ const UNISAT_HEADERS = {
 };
 
 /**
- * Bitcoin UTXO, Ordinals, Runes & Fractal BTC Scanner (100% Free, zero API keys!)
- * Uses Mempool.space + UniSat public endpoints.
- * CRITICAL SAFETY: Protects any UTXO <= 1000 sats (or Taproot <= 10,000 sats)
- * so .unisat domains, Ordinals, and Runes are NEVER accidentally burned as sweep dust!
+ * Confirmed outputs are checked against address totals when available.
+ * Small-output thresholds are a precaution, not proof of inscription ownership.
  */
 export async function scanBitcoinAddress(address: string): Promise<BitcoinAddressScan> {
   const prices = await getCorePrices();
@@ -44,6 +42,8 @@ export async function scanBitcoinAddress(address: string): Promise<BitcoinAddres
 
   let utxos: MempoolUtxo[] = [];
   let txCount = 0;
+  let knownBalance: number | undefined;
+  let utxoSource: BitcoinAddressScan["utxoSource"] = "unavailable";
   let inscriptionsCount = 0;
   const runes: Array<{ name: string; amount: string }> = [];
   let fractalBtc = 0;
@@ -82,17 +82,28 @@ export async function scanBitcoinAddress(address: string): Promise<BitcoinAddres
         .catch(() => null),
     ]);
 
-    if (uRes && uRes.ok) {
-      const json = await uRes.json();
-      if (Array.isArray(json)) utxos = json as MempoolUtxo[];
-    } else {
-      errors.push(`Mempool UTXO unavailable`);
+    const info: MempoolAddrInfo | null = aRes?.ok ? await aRes.json().catch(() => null) : null;
+    const stats = info?.chain_stats;
+    txCount = stats?.tx_count || 0;
+    if (typeof stats?.funded_txo_sum === "number" && typeof stats.spent_txo_sum === "number") {
+      knownBalance = stats.funded_txo_sum - stats.spent_txo_sum;
     }
-
-    if (aRes && aRes.ok) {
-      const info = (await aRes.json()) as MempoolAddrInfo;
-      txCount = info?.chain_stats?.tx_count || 0;
+    // A capped or malformed UTXO response does not establish a zero balance.
+    for (const source of ["mempool", "blockstream"] as const) {
+      const response = source === "mempool" ? uRes : await fetch(
+        `https://blockstream.info/api/address/${encodeURIComponent(address)}/utxo`,
+        { cache: "no-store", signal: AbortSignal.timeout(6000) }
+      ).catch(() => null);
+      const rows: MempoolUtxo[] | null = response?.ok ? await response.json().catch(() => null) : null;
+      if (!Array.isArray(rows) || !rows.every(u => Number.isSafeInteger(u?.value) && u.value >= 0)) continue;
+      const confirmed = rows.filter(u => u.status?.confirmed !== false);
+      const sum = confirmed.reduce((n,u) => n + u.value, 0);
+      if (knownBalance !== undefined && sum !== knownBalance) continue;
+      utxos = confirmed;
+      utxoSource = source;
+      break;
     }
+    if (utxoSource === "unavailable") errors.push("BTC outputs unavailable or incomplete. Spendable amount unknown.");
 
     if (insRes?.code === 0) {
       inscriptionsCount = Number(insRes.data?.total || insRes.data?.list?.length || 0);
@@ -142,7 +153,9 @@ export async function scanBitcoinAddress(address: string): Promise<BitcoinAddres
   return {
     address,
     addressType,
-    totalSats,
+    totalSats: utxoSource === "unavailable" ? knownBalance ?? 0 : totalSats,
+    confirmedSats: knownBalance,
+    utxoSource,
     spendableSats,
     protectedOrdinalsSats,
     totalUtxos: utxos.length,
