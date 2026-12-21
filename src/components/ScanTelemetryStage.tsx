@@ -72,65 +72,81 @@ export function ScanTelemetryStage({
 
   const completedCount = jobs.filter((j) => j.status === "done").length;
   const runningUsd = jobs.reduce((sum, j) => sum + (j.foundUsd || 0), 0);
-  const progressRatio = jobs.length > 0 ? completedCount / jobs.length : 0;
-  const maxDepth = deepResearch ? 120 : 80;
-  const liveDepthM = Math.min(
-    maxDepth,
-    Math.round(Math.max(progressRatio * maxDepth, (1 - Math.exp(-elapsedMs / 1800)) * (maxDepth - 8)))
-  );
+  const progressPct =
+    jobs.length > 0
+      ? Math.min(
+          98,
+          Math.round(
+            Math.max(
+              (completedCount / jobs.length) * 100,
+              (1 - Math.exp(-elapsedMs / 2400)) * 88
+            )
+          )
+        )
+      : 0;
 
   return (
     <div className="relative dz-shell rounded-2xl overflow-hidden p-5 sm:p-6 space-y-5 dz-fade-up">
       <CornerTicks />
       <div className="dz-beam-line" />
 
-      {/* Subsurface Excavation Depth Probe Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/[0.07]">
+      {/* Live Orbital Multi-Chain Radar Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-sky-400/[0.1]">
         <div className="flex items-center gap-4">
-          {/* Vertical Strata Depth Probe Emblem */}
-          <div className="relative w-11 h-11 rounded-xl border border-white/15 bg-[#09090c] flex flex-col items-center justify-center gap-1.5 shrink-0 overflow-hidden">
-            <span aria-hidden="true" className="w-6 h-[1.5px] rounded-full bg-zinc-400/80" />
-            <span aria-hidden="true" className="w-7 h-[1.5px] rounded-full bg-zinc-500/70" />
-            <span aria-hidden="true" className="w-5 h-[1.5px] rounded-full bg-zinc-700" />
-            {/* Descending emerald scanline */}
+          {/* Spinning Web3 Orbital Radar Emblem */}
+          <div className="relative w-11 h-11 rounded-xl border border-sky-400/30 bg-[#070d1d] flex items-center justify-center shrink-0 overflow-hidden shadow-[0_0_20px_rgba(56,189,248,0.18)]">
             <span
               aria-hidden="true"
-              className="absolute inset-x-1 top-0 h-2.5 dz-depth-probe rounded-full"
+              className="w-8 h-8 rounded-full border border-sky-400/35"
+            />
+            <span
+              aria-hidden="true"
+              className="absolute w-4 h-4 rounded-full border border-emerald-400/45"
+            />
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 dz-radar-spin"
               style={{
                 background:
-                  "linear-gradient(180deg, transparent 0%, rgba(52,211,153,0.75) 55%, rgba(255,255,255,0.9) 100%)",
+                  "conic-gradient(from 0deg, transparent 0deg, rgba(56,189,248,0.5) 70deg, rgba(52,211,153,0.85) 90deg, transparent 96deg)",
               }}
+            />
+            <span
+              aria-hidden="true"
+              className="relative z-10 w-2 h-2 rounded-full bg-sky-300 shadow-[0_0_8px_rgba(56,189,248,0.95)]"
             />
           </div>
 
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-emerald-400">
-                EXCAVATING · -{liveDepthM}m
+              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-sky-400">
+                {deepResearch ? `AI DEEP AUDIT · ${progressPct}%` : `LIVE ON-CHAIN RADAR · ${progressPct}%`}
               </span>
-              <span className="text-zinc-700">·</span>
-              <span className="font-mono text-[11px] text-zinc-400">
+              <span className="text-slate-600">·</span>
+              <span className="font-mono text-[11px] text-slate-400">
                 {totalAddresses} {totalAddresses === 1 ? "wallet" : "wallets"}
-                {deepResearch ? " · Deep research" : ""}
+                {deepResearch ? " · Genesis–2026" : ""}
               </span>
             </div>
             <h3 className="font-display text-base sm:text-lg font-medium text-white tracking-tight mt-0.5">
-              Unburying bridges, Safes, stakes &amp; escrows…
+              {deepResearch
+                ? "Auditing lifetime contracts, bridges, stakes & AI triage…"
+                : "Scanning 100+ chains, bridges, Safes, stakes & NFT bids…"}
             </h3>
           </div>
         </div>
 
-        {/* Live Depth Chronometer + Rolling USD Unearthed */}
+        {/* Live Telemetry Counters */}
         <div className="flex items-center gap-5 font-mono tabular-nums text-right">
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">Unburied</div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">Found</div>
             <div className="text-sm sm:text-base font-semibold text-emerald-400">
               {fmtUsd(runningUsd)}
             </div>
           </div>
           <div className="pl-5 border-l border-white/[0.08]">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">Elapsed</div>
-            <div className="text-sm sm:text-base text-zinc-200">
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">Elapsed</div>
+            <div className="text-sm sm:text-base text-slate-200">
               {(elapsedMs / 1000).toFixed(2)}s
             </div>
           </div>
@@ -147,8 +163,8 @@ export function ScanTelemetryStage({
               key={job.key}
               className={`relative overflow-hidden rounded-xl border px-3.5 py-3 transition-colors duration-300 ${
                 done
-                  ? "bg-white/[0.03] border-emerald-500/30"
-                  : "bg-[#0a0a0d] border-white/[0.07]"
+                  ? "bg-emerald-500/[0.05] border-emerald-400/35"
+                  : "bg-[#080d1c] border-sky-400/[0.12]"
               }`}
             >
               {/* Moving optical shimmer bar while probing */}

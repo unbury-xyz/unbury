@@ -11,7 +11,7 @@ import {
   type ByokRpcConfig,
 } from "@/lib/byok";
 import type { UnifiedScanSummary } from "@/lib/types";
-import { CornerTicks, StrataBackdrop } from "./BrandMark";
+import { CornerTicks, RadarBackdrop } from "./BrandMark";
 import {
   AptosIcon,
   BtcIcon,
@@ -25,6 +25,7 @@ import { FeeTransparencyModal } from "./FeeTransparencyModal";
 import { HeaderNav, type AppTab } from "./HeaderNav";
 import { LocalFarmSection } from "./LocalFarmSection";
 import { ProPassModal, type ProStatusData } from "./ProPassModal";
+import { RecoveryAdvisorCard } from "./RecoveryAdvisorCard";
 import { RpcSettingsModal } from "./RpcSettingsModal";
 import { ScanResultsView } from "./ScanResultsView";
 import { ScanTelemetryStage, type TelemetryJob } from "./ScanTelemetryStage";
@@ -300,9 +301,9 @@ export function DustZeroApp() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#070709] text-zinc-100 dz-stage relative overflow-x-clip">
-      {/* Subterranean Topographic Depth Strata strictly masked behind hero */}
-      {activeTab === "recover" && recoverView === "scan" && !summary && <StrataBackdrop />}
+    <div className="min-h-screen flex flex-col bg-[#060913] text-slate-100 dz-stage relative overflow-x-clip">
+      {/* Sleek Web3 On-Chain Orbital Radar Backdrop behind hero */}
+      {activeTab === "recover" && recoverView === "scan" && !summary && <RadarBackdrop />}
 
       <HeaderNav
         activeTab={activeTab}
@@ -328,19 +329,18 @@ export function DustZeroApp() {
             <section
               className={`max-w-2xl mx-auto text-center space-y-3.5 ${summary ? "" : "pt-2"}`}
             >
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/[0.09] bg-white/[0.025] text-[11px] font-mono text-zinc-400">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-sky-400/25 bg-sky-400/[0.07] text-[11px] font-mono text-sky-200/90">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
                 <span>Read-only · 0 keys · Safe for main wallets</span>
               </div>
 
-              <h1 className="font-display text-4xl sm:text-[52px] font-semibold tracking-[-0.04em] text-white leading-[1.05]">
-                Unbury{" "}
-                <span className="text-zinc-400 font-medium">forgotten</span>{" "}
-                <span className="dz-title-etched">crypto.</span>
+              <h1 className="font-display text-4xl sm:text-[52px] font-semibold tracking-[-0.04em] text-white leading-[1.06]">
+                Find{" "}
+                <span className="dz-title-etched">forgotten crypto.</span>
               </h1>
 
-              <p className="text-[14px] text-zinc-400 max-w-md mx-auto">
-                Dig up unclaimed airdrops, stuck bridges, Safes, stakes, escrows &amp; rent across 7 chains.
+              <p className="text-[14px] text-slate-400 max-w-lg mx-auto">
+                Scan 100+ EVM chains &amp; 6 ecosystems for unclaimed airdrops, stuck bridges, Safes, stakes, live NFT bids &amp; Solana rent.
               </p>
 
               {/* Authentic Brand-Colored 7-Ecosystem Dock */}
@@ -412,7 +412,7 @@ export function DustZeroApp() {
                     />
                   )}
 
-                  <div className="px-4 py-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3 bg-[#0a0a0d]/80">
+                  <div className="px-4 py-3 border-t border-sky-400/[0.08] flex flex-wrap items-center justify-between gap-3 bg-[#070b18]/85">
                     <div className="flex flex-wrap items-center gap-3 text-xs">
                       <button
                         type="button"
@@ -460,9 +460,9 @@ export function DustZeroApp() {
                               totalCount === 0 ||
                               (needsTurnstile && !turnstileToken)
                             }
-                            className="h-8 px-4 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800/90 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                            className="h-8 px-4 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 hover:from-sky-300 hover:to-emerald-300 disabled:from-slate-800 disabled:to-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shadow-[0_0_20px_rgba(56,189,248,0.2)] disabled:shadow-none"
                           >
-                            <span>{totalCount > 0 ? `Unbury (${totalCount})` : "Unbury"}</span>
+                            <span>{totalCount > 0 ? `Scan (${totalCount})` : "Scan Wallet"}</span>
                           </button>
 
                           <button
@@ -474,20 +474,20 @@ export function DustZeroApp() {
                               ((Boolean(proStatus?.active) || archiveByokActive) &&
                                 totalCount === 0)
                             }
-                            title="Deep Research: full transaction history, archive RPC & up to 50 wallets across all 7 ecosystems"
+                            title="AI Deep Research: Genesis–2026 lifetime history, archive RPC, DeepSeek contract detective & up to 50 wallets"
                             className={`h-8 px-3.5 rounded-lg font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                               proStatus?.active || archiveByokActive
-                                ? "bg-emerald-400 hover:bg-emerald-300 text-zinc-950"
-                                : "bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300"
+                                ? "bg-indigo-400 hover:bg-indigo-300 text-slate-950"
+                                : "bg-sky-400/12 hover:bg-sky-400/22 border border-sky-400/40 text-sky-300"
                             }`}
                           >
                             <Sparkles className="w-3.5 h-3.5" />
                             <span>
                               {proStatus?.active
-                                ? `Deep (${proStatus.pass?.creditsRemaining ?? 0})`
+                                ? `AI Deep (${proStatus.pass?.creditsRemaining ?? 0})`
                                 : archiveByokActive
-                                  ? "Deep Research"
-                                  : `Deep · $${proStatus?.plan.priceUsd ?? 3}`}
+                                  ? "AI Deep Scan"
+                                  : `AI Deep · $${proStatus?.plan.priceUsd ?? 3}`}
                             </span>
                           </button>
                         </>
@@ -543,29 +543,29 @@ export function DustZeroApp() {
             {/* Crystal-Clear 2-Mode Clarity Cards (when idle) */}
             {!summary && !scanning && (
               <section className="max-w-2xl mx-auto pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="dz-surface rounded-xl px-4 py-3.5 border border-emerald-500/25 bg-emerald-500/[0.03] space-y-1">
+                <div className="dz-surface rounded-xl px-4 py-3.5 border border-sky-400/25 bg-sky-400/[0.04] space-y-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-white">Unbury</span>
-                    <span className="font-mono text-[10px] text-emerald-400 uppercase">Active</span>
+                    <span className="font-semibold text-white">Recover</span>
+                    <span className="font-mono text-[10px] text-sky-400 uppercase">Active</span>
                   </div>
-                  <p className="text-[11px] text-zinc-400 leading-relaxed">
-                    Safe for main wallets. Dig up airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes &amp; rent.
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Safe for main wallets. Find airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes, rent &amp; AI audit.
                   </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setActiveTab("empty")}
-                  className="text-left dz-surface rounded-xl px-4 py-3.5 hover:border-white/[0.18] transition-colors space-y-1 cursor-pointer group"
+                  className="text-left dz-surface rounded-xl px-4 py-3.5 hover:border-sky-400/30 transition-colors space-y-1 cursor-pointer group"
                 >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-zinc-200 group-hover:text-white">
+                    <span className="font-semibold text-slate-200 group-hover:text-white">
                       Empty Wallet
                     </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition-transform group-hover:translate-x-0.5" />
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-300 transition-transform group-hover:translate-x-0.5" />
                   </div>
-                  <p className="text-[11px] text-zinc-500 leading-relaxed">
-                    For old or burner wallets. Drain &amp; consolidate all tokens into 1 address (Browser or 2–50 Local Batch).
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    For old or burner wallets. Consolidate all tokens into 1 address (Browser or 2–50 Local Batch).
                   </p>
                 </button>
               </section>
@@ -629,6 +629,13 @@ export function DustZeroApp() {
                     setActiveTab("empty");
                   }}
                 />
+                {summary.recoveryReport && (
+                  <RecoveryAdvisorCard
+                    report={summary.recoveryReport}
+                    isProActive={Boolean(proStatus?.active)}
+                    onOpenProModal={() => setProModalOpen(true)}
+                  />
+                )}
                 <ScanResultsView
                   summary={summary}
                   onOpenRpcModal={() => setRpcModalOpen(true)}

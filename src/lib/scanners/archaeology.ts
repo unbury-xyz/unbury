@@ -311,6 +311,7 @@ export async function runSolanaActivityArchaeology(
 const EVM_ARCHAEOLOGY_CHAINS = [
   {
     key: "eth",
+    chainId: 1,
     name: "Ethereum",
     alchemyNet: "eth-mainnet",
     blockscout: "https://eth.blockscout.com",
@@ -318,6 +319,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
   },
   {
     key: "arb",
+    chainId: 42161,
     name: "Arbitrum",
     alchemyNet: "arb-mainnet",
     blockscout: "https://arbitrum.blockscout.com",
@@ -325,6 +327,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
   },
   {
     key: "base",
+    chainId: 8453,
     name: "Base",
     alchemyNet: "base-mainnet",
     blockscout: "https://base.blockscout.com",
@@ -332,6 +335,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
   },
   {
     key: "op",
+    chainId: 10,
     name: "Optimism",
     alchemyNet: "opt-mainnet",
     blockscout: "https://optimism.blockscout.com",
@@ -339,6 +343,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
   },
   {
     key: "matic",
+    chainId: 137,
     name: "Polygon",
     alchemyNet: "polygon-mainnet",
     blockscout: "https://polygon.blockscout.com",
@@ -346,6 +351,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
   },
   {
     key: "bsc",
+    chainId: 56,
     name: "BNB Chain",
     alchemyNet: "bnb-mainnet",
     blockscout: "https://bsc.blockscout.com",
@@ -353,6 +359,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
   },
   {
     key: "avax",
+    chainId: 43114,
     name: "Avalanche",
     alchemyNet: "avax-mainnet",
     blockscout: "https://avax.blockscout.com",
@@ -562,7 +569,7 @@ export async function runEvmActivityArchaeology(
           ]);
           if (!code || code === "0x" || code.length <= 4) return;
 
-          const [balHex, earnedHex, meta] = await Promise.all([
+          const [balHex, earnedHex, meta, sourcifyMeta] = await Promise.all([
             alchemyCall<string>(chain.alchemyNet, "eth_call", [
               { to: cand.to, data: `0x70a08231${padAddr}` },
               "latest",
@@ -573,6 +580,11 @@ export async function runEvmActivityArchaeology(
             ]),
             fetch(`${chain.blockscout}/api/v2/addresses/${cand.to}`, {
               signal: AbortSignal.timeout(3000),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+            fetch(`https://sourcify.dev/server/v2/contract/${chain.chainId}/${cand.to}`, {
+              signal: AbortSignal.timeout(2500),
             })
               .then((r) => (r.ok ? r.json() : null))
               .catch(() => null),
@@ -587,12 +599,18 @@ export async function runEvmActivityArchaeology(
               ? BigInt(earnedHex.slice(0, 66))
               : 0n;
 
+          const resolvedName =
+            meta?.name ||
+            meta?.implementations?.[0]?.name ||
+            sourcifyMeta?.compilation?.name ||
+            sourcifyMeta?.name ||
+            "Unverified Contract";
+
           allHits.push({
             chainKey: chain.key,
             chainName: chain.name,
             contractAddress: cand.to,
-            contractName:
-              meta?.name || meta?.implementations?.[0]?.name || "Unverified Contract",
+            contractName: resolvedName,
             asset: cand.asset,
             sentAmount: cand.sent,
             receivedAmount: cand.received,

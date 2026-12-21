@@ -53,39 +53,37 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
     img.src = "/unbury-logo.png";
   });
 
-  // Deep obsidian canvas + architectural overhead spotlight
-  ctx.fillStyle = "#070709";
+  // Sleek Web3 midnight navy-obsidian canvas + electric cyan-emerald glow
+  ctx.fillStyle = "#060913";
   ctx.fillRect(0, 0, W, H);
 
-  const glow = ctx.createRadialGradient(W * 0.5, -40, 20, W * 0.5, 100, 580);
-  glow.addColorStop(0, "rgba(255,255,255,0.09)");
-  glow.addColorStop(0.45, "rgba(52,211,153,0.045)");
-  glow.addColorStop(1, "rgba(7,7,9,0)");
+  const glow = ctx.createRadialGradient(W * 0.5, -40, 20, W * 0.5, 100, 620);
+  glow.addColorStop(0, "rgba(56,189,248,0.16)");
+  glow.addColorStop(0.45, "rgba(52,211,153,0.06)");
+  glow.addColorStop(1, "rgba(6,9,19,0)");
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle topographic strata contour curves
-  ctx.strokeStyle = "rgba(255,255,255,0.045)";
+  // Subtle concentric Web3 orbital radar rings
+  ctx.strokeStyle = "rgba(56,189,248,0.09)";
   ctx.lineWidth = 1.25;
-  for (let i = 0; i < 6; i++) {
-    const baseY = 110 + i * 86;
+  for (const r of [140, 240, 350]) {
     ctx.beginPath();
-    ctx.moveTo(0, baseY);
-    ctx.bezierCurveTo(W * 0.3, baseY - 26, W * 0.65, baseY + 28, W, baseY - 12);
+    ctx.arc(W - 180, 180, r, 0, Math.PI * 2);
     ctx.stroke();
   }
 
   // Outer card frame
   const pad = 48;
-  ctx.fillStyle = "#0e0e12";
-  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.fillStyle = "#0b1121";
+  ctx.strokeStyle = "rgba(56,189,248,0.22)";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.roundRect(pad, pad, W - pad * 2, H - pad * 2, 20);
   ctx.fill();
   ctx.stroke();
 
-  // Brand mark (Nano Banana Pixel Shovel PNG)
+  // Brand mark (Web3 Prism Radar PNG)
   if (logoImg) {
     ctx.save();
     ctx.beginPath();
@@ -93,31 +91,31 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
     ctx.clip();
     ctx.drawImage(logoImg, pad + 34, pad + 34, 38, 38);
     ctx.restore();
-    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    ctx.strokeStyle = "rgba(56,189,248,0.4)";
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.roundRect(pad + 34, pad + 34, 38, 38, 9);
     ctx.stroke();
   }
 
-  ctx.fillStyle = "#fafafa";
+  ctx.fillStyle = "#f8fafc";
   ctx.font = "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.fillText("Unbury", pad + 82, pad + 62);
 
-  ctx.fillStyle = "#71717a";
+  ctx.fillStyle = "#64748b";
   ctx.font = "500 16px ui-monospace, SFMono-Regular, monospace";
   ctx.textAlign = "right";
   ctx.fillText(
-    `UNBURIED RECEIPT · ${summary.totalAddresses} ${summary.totalAddresses === 1 ? "WALLET" : "WALLETS"} · READ-ONLY`,
+    `ON-CHAIN RECOVERY RECEIPT · ${summary.totalAddresses} ${summary.totalAddresses === 1 ? "WALLET" : "WALLETS"} · READ-ONLY`,
     W - pad - 36,
     pad + 60
   );
   ctx.textAlign = "left";
 
   // Headline Total USD
-  ctx.fillStyle = "#8e8e98";
+  ctx.fillStyle = "#38bdf8";
   ctx.font = "500 18px ui-monospace, SFMono-Regular, monospace";
-  ctx.fillText("FORGOTTEN CRYPTO UNBURIED", pad + 36, pad + 150);
+  ctx.fillText("FORGOTTEN CRYPTO FOUND", pad + 36, pad + 150);
 
   ctx.fillStyle = "#ffffff";
   ctx.font = "700 92px -apple-system, BlinkMacSystemFont, sans-serif";
@@ -322,18 +320,18 @@ export function TreasureCard({
   const pctRegular = Math.max(0, 100 - pctHiddenReady - pctLocked);
 
   return (
-    <section className="relative dz-surface rounded-2xl overflow-hidden bg-[#0e0e12]">
+    <section className="relative dz-surface rounded-2xl overflow-hidden">
       <CornerTicks />
       <div className="p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-5">
           <div>
-            <p className="text-[11px] uppercase tracking-[0.12em] text-zinc-500 font-mono mb-2">
-              {showHiddenHero ? "Unburied · excludes regular wallet" : "Wallet balance"} ·{" "}
+            <p className="text-[11px] uppercase tracking-[0.12em] text-sky-300/80 font-mono mb-2">
+              {showHiddenHero ? "Recoverable found · excludes regular wallet" : "Wallet balance"} ·{" "}
               {summary.totalAddresses} {summary.totalAddresses === 1 ? "wallet" : "wallets"}
               {summary.rpcMode === "pro_pass"
-                ? " · Deep Pass"
+                ? " · AI Deep Pass"
                 : summary.deepHistoryEnabled
-                  ? " · Deep research"
+                  ? " · AI Deep Research"
                   : ""}
             </p>
             <h2 className="font-display text-4xl sm:text-[46px] font-semibold tracking-[-0.03em] text-white tabular-nums leading-none">
@@ -398,7 +396,7 @@ export function TreasureCard({
 
             <button
               onClick={onClaimHidden}
-              className="h-9 px-4 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shadow-[0_1px_12px_rgba(255,255,255,0.14)]"
+              className="h-9 px-4 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 hover:from-sky-300 hover:to-emerald-300 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shadow-[0_0_20px_rgba(56,189,248,0.2)]"
             >
               <span>Claim &amp; Reclaim</span>
               <ArrowRight className="w-3.5 h-3.5" />

@@ -31,12 +31,12 @@ export function HeaderNav({
   onOpenProModal,
 }: HeaderNavProps) {
   const tabs: Array<{ id: AppTab; label: string }> = [
-    { id: "recover", label: "Unbury" },
+    { id: "recover", label: "Recover" },
     { id: "empty", label: "Empty Wallet" },
   ];
 
   return (
-    <header className="sticky top-0 z-40 h-14 border-b border-white/[0.06] bg-[#070709]/85 backdrop-blur-md">
+    <header className="sticky top-0 z-40 h-14 border-b border-sky-400/[0.08] bg-[#060913]/85 backdrop-blur-md">
       <div className="max-w-5xl mx-auto px-5 h-full grid grid-cols-[1fr_auto_1fr] items-center gap-3">
         {/* Bespoke Brand Identity (left column) */}
         <div className="flex items-center justify-start">
@@ -80,20 +80,20 @@ export function HeaderNav({
             onClick={onOpenProModal}
             className={`h-7 px-2.5 rounded-md border inline-flex items-center gap-1.5 font-mono text-[11px] transition cursor-pointer whitespace-nowrap ${
               proStatus?.active
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.1] text-zinc-200 hover:text-white"
+                ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                : "border-sky-400/30 bg-sky-400/10 hover:bg-sky-400/20 text-sky-200 hover:text-white"
             }`}
             title={
               proStatus?.active
-                ? `Deep Research active (${proStatus.pass?.creditsRemaining} credits left)`
-                : `Unlock Deep Research across all 7 ecosystems & up to 50 wallets ($${proStatus?.plan.priceUsd ?? 3})`
+                ? `AI Deep Research active (${proStatus.pass?.creditsRemaining} credits left)`
+                : `Unlock AI Deep Research (Genesis–2026 history + DeepSeek contract audit · $${proStatus?.plan.priceUsd ?? 3})`
             }
           >
-            <Sparkles className="w-3 h-3 text-emerald-400" />
+            <Sparkles className="w-3 h-3 text-sky-400" />
             <span>
               {proStatus?.active
-                ? `Deep · ${proStatus.pass?.creditsRemaining ?? 0}`
-                : `Deep · $${proStatus?.plan.priceUsd ?? 3}`}
+                ? `AI Deep · ${proStatus.pass?.creditsRemaining ?? 0}`
+                : `AI Deep · $${proStatus?.plan.priceUsd ?? 3}`}
             </span>
           </button>
 

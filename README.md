@@ -5,7 +5,7 @@
 <h1 align="center">Unbury</h1>
 
 <p align="center">
-  <strong>Open-Source Multi-Chain Forgotten Crypto Excavator &amp; Non-Custodial Wallet Sweeper</strong>
+  <strong>Open-Source Multi-Chain On-Chain Recovery Terminal &amp; AI Wallet Auditor</strong>
 </p>
 
 <p align="center">

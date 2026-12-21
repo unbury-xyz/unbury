@@ -398,11 +398,52 @@ export interface CosmosAddressScan {
   errors: string[];
 }
 
+export type RecoveryActionPriority =
+  | "claim_now"
+  | "investigate"
+  | "locked"
+  | "warning"
+  | "dust_skip";
+
+export interface RecoveryActionItem {
+  id: string;
+  priority: RecoveryActionPriority;
+  ecosystem: string;
+  title: string;
+  usdValue: number;
+  guidance: string;
+  url?: string;
+  ctaLabel?: string;
+}
+
+export interface AiContractVerdict {
+  chain: string;
+  address: string;
+  protocolName: string;
+  risk: "legit_protocol" | "likely_scam" | "dust_or_router" | "needs_check";
+  summary: string;
+  action: string;
+  explorerUrl?: string;
+}
+
+export interface AiDetectiveReport {
+  mode: "deepseek_ai" | "deterministic";
+  model?: string;
+  headline: string;
+  verdict: "high_value" | "recoverable" | "locked_only" | "clean";
+  priorityActions: RecoveryActionItem[];
+  contractVerdicts: AiContractVerdict[];
+  scamWarnings: string[];
+  aiNote?: string;
+  generatedAt: string;
+}
+
 export interface UnifiedScanSummary {
   scannedAt: string;
   deepHistoryEnabled: boolean;
   rpcMode: "free" | "byok" | "server_quota" | "pro_pass";
   deepHistoryNote?: string;
+  recoveryReport?: AiDetectiveReport;
   totalAddresses: number;
   totalFoundUsd: number;
   withdrawableNowUsd: number;

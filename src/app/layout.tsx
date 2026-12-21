@@ -29,9 +29,9 @@ export const metadata: Metadata = {
   description:
     "Open-source, read-only crypto excavation tool across 100+ EVM chains, Solana, Bitcoin, Starknet, Sui, Aptos, and Cosmos. Unbury unclaimed airdrops, stuck bridges, Safes, native stakes, NFT escrows, and empty Solana rent.",
   openGraph: {
-    title: "Unbury — Excavate Forgotten Crypto Across 7 Ecosystems",
+    title: "Unbury — Find Forgotten Crypto Across 7 Ecosystems",
     description:
-      "Find unclaimed airdrops, stuck bridges, forgotten Safes, native stakes, Blur/ME/Tensor escrows, and Solana rent in seconds. Read-only, 0 private keys.",
+      "Open-source on-chain radar & AI audit across 100+ EVM chains, Solana, Bitcoin, Starknet, Sui, Aptos, and Cosmos. Recover unclaimed airdrops, stuck bridges, Safes, native stakes, NFT bids, and Solana rent.",
     url: SITE_URL,
     siteName: "Unbury",
     type: "website",
@@ -40,15 +40,15 @@ export const metadata: Metadata = {
         url: "/og-image.png",
         width: 1200,
         height: 630,
-        alt: "Unbury — Excavate forgotten crypto across 7 ecosystems",
+        alt: "Unbury — Find forgotten crypto across 7 ecosystems",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Unbury — Excavate Forgotten Crypto Across 7 Ecosystems",
+    title: "Unbury — Find Forgotten Crypto Across 7 Ecosystems",
     description:
-      "Open-source scanner & non-custodial recovery tool for forgotten airdrops, stuck bridges, Safes, stakes & Solana rent across 7 ecosystems.",
+      "Open-source on-chain radar & AI recovery tool for forgotten airdrops, stuck bridges, Safes, stakes & Solana rent across 7 ecosystems.",
     images: ["/og-image.png"],
   },
 };
@@ -63,7 +63,7 @@ export default function RootLayout({
       lang="en"
       className={`${inter.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} dark`}
     >
-      <body className="font-sans bg-[#070709] text-zinc-100 antialiased selection:bg-white/15 selection:text-white">
+      <body className="font-sans bg-[#060913] text-slate-100 antialiased selection:bg-sky-400/25 selection:text-white">
         {children}
       </body>
     </html>

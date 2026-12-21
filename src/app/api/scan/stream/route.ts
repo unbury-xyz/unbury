@@ -19,6 +19,7 @@ import { scanEvmAddress } from "@/lib/scanners/evm";
 import { scanSolanaAddress } from "@/lib/scanners/solana";
 import { scanStarknetAddress } from "@/lib/scanners/starknet";
 import { scanSuiAddress } from "@/lib/scanners/sui";
+import { runAiOnChainDetective } from "@/lib/ai-detective";
 import { enforceTurnstileForScan } from "@/lib/turnstile";
 import type {
   AptosAddressScan,
@@ -581,6 +582,10 @@ export async function POST(req: NextRequest) {
           aptos,
           cosmos,
         };
+
+        summary.recoveryReport = await runAiOnChainDetective(summary, {
+          userAiKey: req.headers.get("x-user-ai-key"),
+        });
 
         send({ type: "complete", summary, elapsedMs: Date.now() - t0 });
       } catch (e) {

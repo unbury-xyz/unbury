@@ -16,9 +16,13 @@ export async function GET(req: NextRequest) {
   const serverArchiveConfigured = Boolean(
     (process.env.ALCHEMY_API_KEY || process.env.SOLANA_RPC_URL || "").trim()
   );
+  const aiDetectiveConfigured = Boolean(
+    (process.env.DEEPSEEK_API_KEY || process.env.AI_API_KEY || "").trim()
+  );
   return NextResponse.json({
     app: "Unbury",
-    version: "5.4.0",
+    version: "6.0.0",
+    aiDetectiveConfigured,
     evmChainsSupported: "100+ (Rabby) / " + EVM_CHAINS.length + " direct RPC",
     ecosystems: [
       "evm",

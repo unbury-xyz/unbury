@@ -270,14 +270,14 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
-        <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0e0e12] border border-white/[0.12] shadow-2xl overflow-hidden text-zinc-100 focus:outline-none">
+        <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0c1222] border border-sky-400/20 shadow-2xl overflow-hidden text-slate-100 focus:outline-none">
           <CornerTicks />
 
-          <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
+              <Sparkles className="w-4 h-4 text-sky-400" />
               <DialogTitle className="font-display text-sm font-semibold text-white">
-                {status?.active ? "Deep Research Pass · Active" : `Deep Research Pass · $${plan.priceUsd}`}
+                {status?.active ? "AI Deep Research Pass · Active" : `AI Deep Research Pass · $${plan.priceUsd}`}
               </DialogTitle>
             </div>
             <DialogClose
@@ -290,29 +290,29 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
 
           <div className="p-5 space-y-4">
             <DialogDescription className="space-y-2 text-xs text-zinc-400 leading-relaxed">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 font-mono text-[11px] text-emerald-300">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-400/15 border border-sky-400/35 font-mono text-[11px] text-sky-300">
                 1 Pass = ALL 7 ecosystems · {plan.credits} deep wallets · {plan.durationDays} days
               </span>
-              <span className="block text-zinc-300">
+              <span className="block text-slate-300">
                 Standard trackers only check popular DeFi lists.{" "}
-                <strong className="text-white font-medium">Deep Research</strong> replays your
-                wallet&apos;s entire lifetime history from <strong className="text-white font-medium">2015–2026</strong> to
-                dig up dead, delisted &amp; forgotten protocols nobody else indexes.
+                <strong className="text-white font-medium">AI Deep Research</strong> replays your
+                entire lifetime history since <strong className="text-white font-medium">Genesis (2015–2026)</strong> and
+                runs our <strong className="text-sky-300 font-medium">DeepSeek AI On-Chain Detective</strong> to identify forgotten contracts, filter scams &amp; build an exact recovery plan.
               </span>
             </DialogDescription>
 
             {/* Why Deep Research Is Revolutionary */}
             <div className="rounded-lg bg-white/[0.025] border border-white/[0.07] p-3.5 space-y-2.5 text-xs">
               <div className="flex items-start gap-2.5">
-                <History className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                <History className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="text-zinc-100 font-medium">
-                    Full-Lifetime Activity Archaeology (2015–2026)
+                  <div className="text-slate-100 font-medium">
+                    Genesis–2026 History + DeepSeek AI Detective
                   </div>
-                  <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                    Scans every contract &amp; Solana program you ever sent funds to and queries live{" "}
-                    <code className="text-zinc-400">balanceOf / earned</code> on-chain — catching
-                    abandoned farms, old stakes &amp; forgotten bridges.
+                  <div className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                    Scans every contract &amp; Solana program since block 0, resolves verified names
+                    via Sourcify/Blockscout, queries live <code className="text-slate-300">balanceOf / earned</code>,
+                    and triages unknown contracts with AI.
                   </div>
                 </div>
               </div>

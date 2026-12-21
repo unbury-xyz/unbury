@@ -7,15 +7,16 @@
 }
 
 :root {
-  --bg: #070709;
-  --surface: #0e0e12;
-  --surface-2: #141419;
-  --border: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --fg: #fafafa;
-  --fg-muted: #8e8e98;
-  --fg-subtle: #585862;
+  --bg: #060913;
+  --surface: #0c1222;
+  --surface-2: #121a30;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(56, 189, 248, 0.3);
+  --fg: #f8fafc;
+  --fg-muted: #94a3b8;
+  --fg-subtle: #64748b;
   --emerald: #34d399;
+  --cyan: #38bdf8;
 }
 
 * {
@@ -31,49 +32,52 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Architectural overhead studio illumination — deep monochrome with subtle platinum sheen */
+/* Modern Web3 crypto-terminal studio lighting — midnight indigo + electric cyan/emerald glow */
 .dz-stage {
   background-color: var(--bg);
   background-image:
-    radial-gradient(62% 380px at 50% -80px, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.018) 46%, transparent 76%),
-    radial-gradient(36% 240px at 50% 0px, rgba(52, 211, 153, 0.032) 0%, transparent 72%);
+    radial-gradient(64% 420px at 50% -90px, rgba(56, 189, 248, 0.14) 0%, rgba(99, 102, 241, 0.06) 44%, transparent 76%),
+    radial-gradient(38% 280px at 78% 12%, rgba(16, 185, 129, 0.075) 0%, transparent 70%),
+    radial-gradient(36% 260px at 22% 14%, rgba(99, 102, 241, 0.07) 0%, transparent 70%);
 }
 
-/* Blueprint CAD grid + subtle dot intersections masked behind hero */
+/* Precision Web3 radar grid masked behind hero */
 .dz-hero-grid {
   background-size: 44px 44px;
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+    linear-gradient(to right, rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
   mask-image: radial-gradient(ellipse 72% 78% at 50% 10%, black 18%, transparent 78%);
   -webkit-mask-image: radial-gradient(ellipse 72% 78% at 50% 10%, black 18%, transparent 78%);
 }
 
-/* Precision instrument surface (ui-sdk inspired crisp hairlines + specular top rim) */
+/* Sleek Web3 terminal glass surface */
 .dz-surface {
-  background: linear-gradient(180deg, rgba(20, 20, 25, 0.94) 0%, rgba(12, 12, 15, 0.99) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: linear-gradient(180deg, rgba(15, 22, 41, 0.92) 0%, rgba(10, 15, 29, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.13);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.065),
-    0 16px 40px -20px rgba(0, 0, 0, 0.85);
+    inset 0 1px 0 rgba(186, 230, 253, 0.08),
+    0 16px 40px -20px rgba(2, 6, 23, 0.9);
 }
 
-/* Primary scan command frame with liquid platinum Border Beam when active/focused */
+/* Primary scan command frame with electric cyan-emerald beam */
 .dz-shell {
   position: relative;
-  background: linear-gradient(180deg, #121216 0%, #0b0b0e 100%);
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: linear-gradient(180deg, rgba(16, 23, 44, 0.96) 0%, rgba(9, 13, 26, 0.99) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 28px 72px -28px rgba(0, 0, 0, 0.95);
+    inset 0 1px 0 rgba(186, 230, 253, 0.12),
+    0 24px 68px -26px rgba(2, 6, 23, 0.95),
+    0 0 36px -14px rgba(56, 189, 248, 0.16);
   transition: border-color 220ms ease, box-shadow 220ms ease;
 }
 
 .dz-shell:focus-within {
-  border-color: rgba(255, 255, 255, 0.24);
+  border-color: rgba(56, 189, 248, 0.45);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 28px 76px -22px rgba(0, 0, 0, 0.98);
+    inset 0 1px 0 rgba(186, 230, 253, 0.18),
+    0 28px 76px -22px rgba(2, 6, 23, 0.98),
+    0 0 44px -10px rgba(56, 189, 248, 0.24);
 }
 
 /* Optical Border Beam shimmer along top edge of active scanner */
@@ -99,16 +103,18 @@ body {
   top: 0;
   left: 0;
   width: 45%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.85) 50%, rgba(52, 211, 153, 0.7) 75%, transparent 100%);
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, 0.9) 45%, rgba(52, 211, 153, 0.9) 75%, transparent 100%);
   animation: dz-beam-slide 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   pointer-events: none;
 }
 
-/* Mixed solid/etched display typography accent (ui-sdk.dev craft) */
+/* Vibrant Web3 gradient display accent */
 .dz-title-etched {
+  background: linear-gradient(100deg, #38bdf8 0%, #34d399 58%, #818cf8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
   color: transparent;
-  -webkit-text-stroke: 1.15px rgba(255, 255, 255, 0.62);
 }
 
 /* @ui-sdk/react SegmentedControl sliding hardware indicator */
