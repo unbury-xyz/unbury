@@ -1,26 +1,10 @@
+import { consumeDailyGlobalAiBudget } from "@/lib/rate-limit";
 import type {
   AiContractVerdict,
   AiDetectiveReport,
   RecoveryActionItem,
   UnifiedScanSummary,
 } from "@/lib/types";
-
-const dailyAiCounter = {
-  day: new Date().toISOString().slice(0, 10),
-  count: 0,
-};
-
-function checkDailyAiBudget(): boolean {
-  const today = new Date().toISOString().slice(0, 10);
-  if (dailyAiCounter.day !== today) {
-    dailyAiCounter.day = today;
-    dailyAiCounter.count = 0;
-  }
-  const limit = Math.max(0, Number(process.env.MAX_DAILY_AI_AUDITS || "300") || 300);
-  if (dailyAiCounter.count >= limit) return false;
-  dailyAiCounter.count += 1;
-  return true;
-}
 
 function fmtUsd(n: number): string {
   if (!Number.isFinite(n)) return "$0.00";
@@ -397,12 +381,11 @@ export async function runAiOnChainDetective(
   if (!apiKey) {
     return {
       ...base,
-      aiNote:
-        "Deterministic Genesis–2026 analysis complete. Add DEEPSEEK_API_KEY on server for LLM contract triage.",
+      aiNote: "Deterministic Genesis–2026 on-chain audit completed.",
     };
   }
 
-  if (!opts?.userAiKey?.trim() && !checkDailyAiBudget()) {
+  if (!opts?.userAiKey?.trim() && !(await consumeDailyGlobalAiBudget())) {
     return {
       ...base,
       aiNote: "Daily AI detective safety ceiling reached — showing deterministic Genesis–2026 plan.",

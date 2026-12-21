@@ -96,10 +96,10 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
-        <DialogContent className="relative rounded-xl bg-[#0e0e12] border border-white/[0.12] max-w-md w-full p-6 space-y-5 text-zinc-100 focus:outline-none">
+        <DialogContent className="relative rounded-xl bg-[#0b1026] border border-white/[0.12] max-w-md w-full p-6 space-y-5 text-slate-50 focus:outline-none">
           <CornerTicks />
           <DialogClose
-            className="absolute top-4 right-4 p-1 text-zinc-500 hover:text-white cursor-pointer"
+            className="absolute top-4 right-4 p-1 text-indigo-200/70 hover:text-white cursor-pointer"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -109,30 +109,30 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
             <DialogTitle className="font-display text-base font-semibold text-white">
               Unbury Fee Schedule
             </DialogTitle>
-            <DialogDescription className="text-xs text-zinc-400 mt-1">
-              Defined openly in <code className="font-mono text-zinc-300">src/config/fees.ts</code>.
+            <DialogDescription className="text-xs text-indigo-100/82 mt-1">
+              Defined openly in <code className="font-mono text-slate-200">src/config/fees.ts</code>.
               Scanning and 1-click claims are free — fees only apply on Solana rent reclaim or optional swaps/bridges.
             </DialogDescription>
           </div>
 
           <div className="space-y-2.5 text-xs font-mono border-t border-b border-white/[0.08] py-4">
             <div className="flex justify-between">
-              <span className="text-zinc-400">Read-only scan &amp; 1-click claims</span>
+              <span className="text-indigo-100/82">Read-only scan &amp; 1-click claims</span>
               <span className="text-emerald-400">Free (0%)</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-zinc-400">Deep Research Pass (50 wallets · 30d)</span>
+              <span className="text-indigo-100/82">Deep Research Pass (50 wallets · 30d)</span>
               <span className="text-white">$3.00</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-zinc-400">Solana ATA rent reclaim</span>
+              <span className="text-indigo-100/82">Solana ATA rent reclaim</span>
               <span className="text-white">{FEE_CONFIG.protocolFeePercent} of rent</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-zinc-400">Swap / Bridge integrator (in quote)</span>
+              <span className="text-indigo-100/82">Swap / Bridge integrator (in quote)</span>
               <span className="text-white">{(FEE_CONFIG.integratorFeeBps / 100).toFixed(2)}%</span>
             </div>
-            <div className="flex justify-between text-[11px] text-zinc-500 pt-1">
+            <div className="flex justify-between text-[11px] text-indigo-200/70 pt-1">
               <span>Treasury active</span>
               <span>
                 SOL:{isTreasuryConfigured("solana") ? "ON" : "OFF"} · EVM:
@@ -145,10 +145,10 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
           {/* 1-Click Admin Utility: Create real on-chain wSOL ATA for Jupiter 0.50% fees (zero spam tokens!) */}
           {canInitJupiterAta && (
             <div className="rounded-lg border border-white/[0.08] bg-white/[0.025] p-3.5 space-y-2">
-              <div className="text-[11px] font-mono text-zinc-300">
+              <div className="text-[11px] font-mono text-slate-200">
                 Activate Jupiter {(FEE_CONFIG.integratorFeeBps / 100).toFixed(2)}% Swap Fee
               </div>
-              <p className="text-[11px] text-zinc-500 leading-relaxed">
+              <p className="text-[11px] text-indigo-200/70 leading-relaxed">
                 Creates the canonical wSOL fee account (~0.00204 SOL rent) for your Solana treasury
                 in 1 Phantom confirmation — no token search needed.
               </p>
@@ -158,7 +158,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>wSOL ATA initialized on-chain!</span>
                   </div>
-                  <div className="break-all text-zinc-300">
+                  <div className="break-all text-slate-200">
                     NEXT_PUBLIC_JUPITER_FEE_ACCOUNT={initDoneAta}
                   </div>
                   {initSig && (
@@ -177,7 +177,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
                   type="button"
                   onClick={handleInitWsolFeeAccount}
                   disabled={initBusy}
-                  className="w-full h-8 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-zinc-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full h-8 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {initBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{initBusy ? "Confirm in Phantom…" : "Init wSOL Fee ATA (1 click · 0.002 SOL)"}</span>
@@ -187,7 +187,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
             </div>
           )}
 
-          <DialogClose className="w-full h-9 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 font-medium text-xs cursor-pointer">
+          <DialogClose className="w-full h-9 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 font-medium text-xs cursor-pointer">
             Close
           </DialogClose>
         </DialogContent>

@@ -49,7 +49,7 @@ function NftThumb({ src, name }: { src?: string; name: string }) {
     .toUpperCase();
   if (!src || failed) {
     return (
-      <div className="w-12 h-12 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center font-mono text-xs font-semibold text-zinc-400 shrink-0">
+      <div className="w-12 h-12 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center font-mono text-xs font-semibold text-indigo-100/82 shrink-0">
         {initials || "NFT"}
       </div>
     );
@@ -62,7 +62,7 @@ function NftThumb({ src, name }: { src?: string; name: string }) {
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="w-12 h-12 rounded-lg object-cover bg-zinc-900 border border-white/[0.09] shrink-0"
+      className="w-12 h-12 rounded-lg object-cover bg-[#0d1533] border border-white/[0.09] shrink-0"
     />
   );
 }
@@ -216,17 +216,17 @@ export function ScanResultsView({
               key={t.id}
               value={t.id}
               className={`relative z-10 px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                ecoTab === t.id ? "text-white" : "text-zinc-500 hover:text-zinc-200"
+                ecoTab === t.id ? "text-white" : "text-indigo-200/70 hover:text-white"
               }`}
             >
               {t.label}
               {typeof t.count === "number" && (
-                <span className="ml-1.5 font-mono text-[11px] text-zinc-500">{t.count}</span>
+                <span className="ml-1.5 font-mono text-[11px] text-indigo-200/70">{t.count}</span>
               )}
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
-        <span className="text-[11px] font-mono text-zinc-600 hidden sm:inline">
+        <span className="text-[11px] font-mono text-indigo-200/58 hidden sm:inline">
           {new Date(summary.scannedAt).toLocaleTimeString()}
         </span>
       </div>
@@ -240,7 +240,7 @@ export function ScanResultsView({
               <span className="text-xs font-semibold text-white">
                 Forgotten Airdrops &amp; Rewards
               </span>
-              <span className="font-mono text-[11px] text-zinc-500">
+              <span className="font-mono text-[11px] text-indigo-200/70">
                 Streamflow · Jupiter ASR · Merkl 70+ · Sablier · 0xSplits · Pump.fun
               </span>
             </div>
@@ -260,7 +260,7 @@ export function ScanResultsView({
                     className={`px-2 py-0.5 rounded transition cursor-pointer ${
                       effectiveAirdropTab === id
                         ? "bg-white/[0.12] text-white"
-                        : "text-zinc-500 hover:text-zinc-300"
+                        : "text-indigo-200/70 hover:text-cyan-200"
                     }`}
                   >
                     {label}
@@ -282,7 +282,7 @@ export function ScanResultsView({
                 className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02] transition"
               >
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] font-mono text-[10px] text-zinc-300 uppercase">
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] font-mono text-[10px] text-slate-200 uppercase">
                     {a.ecosystem}
                   </span>
                   <span className="text-white font-medium">{a.project}</span>
@@ -296,7 +296,7 @@ export function ScanResultsView({
                       Vesting / Locked
                     </span>
                   ) : (
-                    <span className="px-1.5 py-0.5 rounded bg-white/[0.05] font-mono text-[10px] text-zinc-500">
+                    <span className="px-1.5 py-0.5 rounded bg-white/[0.05] font-mono text-[10px] text-indigo-200/70">
                       Claimed on-chain
                     </span>
                   )}
@@ -305,14 +305,14 @@ export function ScanResultsView({
                       {a.feeWarning}
                     </span>
                   )}
-                  <span className="font-mono text-[11px] text-zinc-400">{a.details}</span>
+                  <span className="font-mono text-[11px] text-indigo-100/82">{a.details}</span>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">
                   {a.claimAction && onClaimEcosystem ? (
                     <button
                       type="button"
                       onClick={() => onClaimEcosystem("evm")}
-                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 text-[11px] font-semibold transition cursor-pointer inline-flex items-center gap-1"
+                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition cursor-pointer inline-flex items-center gap-1"
                     >
                       <span>Claim {a.usdValue > 0 ? fmtUsd(a.usdValue) : "now"} →</span>
                     </button>
@@ -321,7 +321,7 @@ export function ScanResultsView({
                       href={a.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 text-[11px] font-semibold transition inline-flex items-center gap-1 tabular-nums"
+                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition inline-flex items-center gap-1 tabular-nums"
                     >
                       <span>Claim {a.usdValue > 0 ? fmtUsd(a.usdValue) : ""}</span>
                       <ArrowUpRight className="w-3 h-3" />
@@ -332,7 +332,7 @@ export function ScanResultsView({
                       target="_blank"
                       rel="noreferrer"
                       className={`font-mono hover:underline inline-flex items-center gap-1 tabular-nums ${
-                        a.status === "claimed" ? "text-zinc-500" : "text-amber-300"
+                        a.status === "claimed" ? "text-indigo-200/70" : "text-amber-300"
                       }`}
                     >
                       <span>
@@ -361,7 +361,7 @@ export function ScanResultsView({
               <span className="text-xs font-semibold text-white">
                 NFTs — Live Instant-Sell Bids ({allNftOffers.length})
               </span>
-              <span className="font-mono text-[11px] text-zinc-500 hidden sm:inline">
+              <span className="font-mono text-[11px] text-indigo-200/70 hidden sm:inline">
                 OpenSea Seaport · Magic Eden MMM Pools
               </span>
             </div>
@@ -371,13 +371,13 @@ export function ScanResultsView({
                   {fmtUsd(liveNftOffersUsd)} instant-sell
                 </span>
               ) : (
-                <span className="text-zinc-500 inline-flex items-center gap-2">
+                <span className="text-indigo-200/70 inline-flex items-center gap-2">
                   <span>Floor ref only</span>
                   {onOpenRpcModal && (
                     <button
                       type="button"
                       onClick={onOpenRpcModal}
-                      className="text-zinc-300 hover:text-white underline underline-offset-2 cursor-pointer"
+                      className="text-slate-200 hover:text-white underline underline-offset-2 cursor-pointer"
                     >
                       Add OpenSea key
                     </button>
@@ -398,7 +398,7 @@ export function ScanResultsView({
               return (
                 <div
                   key={`${o.walletAddress}:${o.id}`}
-                  className="rounded-xl bg-[#0b0b0f] border border-white/[0.07] hover:border-white/[0.16] p-3 flex items-center gap-3 transition"
+                  className="rounded-xl bg-[#0b1126] border border-indigo-400/18 hover:border-cyan-400/35 p-3 flex items-center gap-3 transition"
                 >
                   <NftThumb src={o.imageUrl} name={o.collectionName} />
                   <div className="min-w-0 flex-1 space-y-1">
@@ -406,11 +406,11 @@ export function ScanResultsView({
                       <span className="text-xs font-semibold text-white truncate">
                         {o.collectionName}
                       </span>
-                      <span className="font-mono text-[10px] text-zinc-500 shrink-0">
+                      <span className="font-mono text-[10px] text-indigo-200/70 shrink-0">
                         {o.chainName}
                       </span>
                     </div>
-                    <div className="font-mono text-[11px] text-zinc-400 truncate tabular-nums">
+                    <div className="font-mono text-[11px] text-indigo-100/82 truncate tabular-nums">
                       {o.isLiveOffer
                         ? `${o.sellableCount}/${o.ownedCount} × ${o.unitOfferNative.toFixed(4)} ${o.nativeSymbol}`
                         : `${o.ownedCount} owned · floor ${o.unitOfferNative.toFixed(4)} ${o.nativeSymbol}`}
@@ -418,7 +418,7 @@ export function ScanResultsView({
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <span
                         className={`font-mono text-xs font-semibold tabular-nums ${
-                          o.isLiveOffer ? "text-emerald-400" : "text-zinc-400"
+                          o.isLiveOffer ? "text-emerald-400" : "text-indigo-100/82"
                         }`}
                       >
                         {o.isLiveOffer ? fmtUsd(o.totalUsd) : `~${fmtUsd(o.totalUsd)}`}
@@ -427,7 +427,7 @@ export function ScanResultsView({
                         <button
                           type="button"
                           onClick={() => onClaimEcosystem?.("evm")}
-                          className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 text-[11px] font-semibold cursor-pointer transition"
+                          className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold cursor-pointer transition"
                         >
                           Sell in Unbury →
                         </button>
@@ -439,7 +439,7 @@ export function ScanResultsView({
                           className={`h-6 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition ${
                             o.isLiveOffer
                               ? "bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300"
-                              : "bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300"
+                              : "bg-white/[0.06] hover:bg-white/[0.12] text-slate-200"
                           }`}
                         >
                           <span>{o.isLiveOffer ? "Sell" : "View"}</span>
@@ -463,28 +463,28 @@ export function ScanResultsView({
             .map((s) => {
               const arch = s.activityArchaeology!;
               return (
-                <div key={`arch-sol-${s.address}`} className="rounded-xl bg-[#111113] border border-zinc-800/90 overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                <div key={`arch-sol-${s.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-indigo-400/20 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-medium text-white">Solana Activity</span>
-                      <span className="font-mono text-xs text-zinc-500">{shortAddr(s.address, 6, 6)}</span>
+                      <span className="font-mono text-xs text-indigo-200/70">{shortAddr(s.address, 6, 6)}</span>
                       {arch.earliestDate && (
-                        <span className="font-mono text-[11px] text-zinc-500">
+                        <span className="font-mono text-[11px] text-indigo-200/70">
                           {arch.earliestDate} → {arch.latestDate}
                         </span>
                       )}
                     </div>
-                    <span className="font-mono text-xs text-zinc-400 tabular-nums">
+                    <span className="font-mono text-xs text-indigo-100/82 tabular-nums">
                       {arch.uniqueProgramCount} programs · {arch.totalLifetimeTxs.toLocaleString()} txs
                     </span>
                   </div>
 
                   {arch.programs.length === 0 ? (
-                    <div className="p-6 text-xs text-zinc-500 font-mono">No third-party programs found.</div>
+                    <div className="p-6 text-xs text-indigo-200/70 font-mono">No third-party programs found.</div>
                   ) : (
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="sticky top-0 bg-[#111113] border-b border-zinc-800/80 text-zinc-500">
+                        <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
                           <tr>
                             <th className="py-2.5 px-5 font-medium">Program</th>
                             <th className="py-2.5 px-4 font-medium">Address</th>
@@ -494,11 +494,11 @@ export function ScanResultsView({
                             <th className="py-2.5 px-5 font-medium text-right">Tx</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-zinc-900">
+                        <tbody className="divide-y divide-indigo-400/14">
                           {arch.programs.map((p) => (
-                            <tr key={p.programId} className="hover:bg-zinc-900/50 transition">
+                            <tr key={p.programId} className="hover:bg-indigo-400/[0.1] transition">
                               <td className="py-2.5 px-5">
-                                <span className={p.isUnknown ? "text-zinc-400" : "text-zinc-100 font-medium"}>
+                                <span className={p.isUnknown ? "text-indigo-100/82" : "text-slate-50 font-medium"}>
                                   {p.label}
                                 </span>
                                 {p.isUnknown && (
@@ -507,20 +507,20 @@ export function ScanResultsView({
                                   </span>
                                 )}
                               </td>
-                              <td className="py-2.5 px-4 font-mono text-zinc-500">
+                              <td className="py-2.5 px-4 font-mono text-indigo-200/70">
                                 {shortAddr(p.programId, 6, 5)}
                               </td>
                               <td className="py-2.5 px-4 text-right font-mono tabular-nums">
                                 {p.stakeLikeCount > 0 ? (
                                   <span className="text-emerald-400">{p.stakeLikeCount}</span>
                                 ) : (
-                                  <span className="text-zinc-600">0</span>
+                                  <span className="text-indigo-200/58">0</span>
                                 )}
                               </td>
-                              <td className="py-2.5 px-4 text-right font-mono text-zinc-400 tabular-nums">
+                              <td className="py-2.5 px-4 text-right font-mono text-indigo-100/82 tabular-nums">
                                 {p.txCount}
                               </td>
-                              <td className="py-2.5 px-4 font-mono text-zinc-500">
+                              <td className="py-2.5 px-4 font-mono text-indigo-200/70">
                                 {p.years.join(", ")}
                               </td>
                               <td className="py-2.5 px-5 text-right">
@@ -528,7 +528,7 @@ export function ScanResultsView({
                                   href={`https://solscan.io/tx/${p.sampleSig}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex items-center text-zinc-400 hover:text-white"
+                                  className="inline-flex items-center text-indigo-100/82 hover:text-white"
                                 >
                                   <ArrowUpRight className="w-3.5 h-3.5" />
                                 </a>
@@ -548,26 +548,26 @@ export function ScanResultsView({
             .map((e) => {
               const arch = e.activityArchaeology!;
               return (
-                <div key={`arch-evm-${e.address}`} className="rounded-xl bg-[#111113] border border-zinc-800/90 overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                <div key={`arch-evm-${e.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-indigo-400/20 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-medium text-white">EVM Contract Outflows</span>
-                      <span className="font-mono text-xs text-zinc-500">{shortAddr(e.address, 6, 6)}</span>
+                      <span className="font-mono text-xs text-indigo-200/70">{shortAddr(e.address, 6, 6)}</span>
                       {arch.earliestDate && (
-                        <span className="font-mono text-[11px] text-zinc-500">since {arch.earliestDate}</span>
+                        <span className="font-mono text-[11px] text-indigo-200/70">since {arch.earliestDate}</span>
                       )}
                     </div>
-                    <span className="font-mono text-xs text-zinc-400 tabular-nums">
+                    <span className="font-mono text-xs text-indigo-100/82 tabular-nums">
                       {arch.totalTransfersScanned.toLocaleString()} transfers · {arch.chainsAudited.join(", ")}
                     </span>
                   </div>
 
                   {arch.contractHits.length === 0 ? (
-                    <div className="p-6 text-xs text-zinc-500 font-mono">No net-outflow smart contracts detected.</div>
+                    <div className="p-6 text-xs text-indigo-200/70 font-mono">No net-outflow smart contracts detected.</div>
                   ) : (
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="sticky top-0 bg-[#111113] border-b border-zinc-800/80 text-zinc-500">
+                        <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
                           <tr>
                             <th className="py-2.5 px-5 font-medium">Contract</th>
                             <th className="py-2.5 px-4 font-medium">Chain</th>
@@ -576,29 +576,29 @@ export function ScanResultsView({
                             <th className="py-2.5 px-5 font-medium text-right">Status</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-zinc-900">
+                        <tbody className="divide-y divide-indigo-400/14">
                           {arch.contractHits.map((c) => (
                             <tr
                               key={`${c.chainKey}:${c.contractAddress}:${c.asset}`}
-                              className="hover:bg-zinc-900/50 transition"
+                              className="hover:bg-indigo-400/[0.1] transition"
                             >
                               <td className="py-2.5 px-5">
                                 <a
                                   href={c.explorerUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="text-zinc-200 hover:text-white font-medium inline-flex items-center gap-1"
+                                  className="text-slate-100 hover:text-white font-medium inline-flex items-center gap-1"
                                 >
                                   <span>{c.contractName}</span>
-                                  <ArrowUpRight className="w-3 h-3 text-zinc-500" />
+                                  <ArrowUpRight className="w-3 h-3 text-indigo-200/70" />
                                 </a>
-                                <div className="font-mono text-[10px] text-zinc-600">
+                                <div className="font-mono text-[10px] text-indigo-200/58">
                                   {shortAddr(c.contractAddress, 8, 6)} · {c.firstDate}
                                 </div>
                               </td>
-                              <td className="py-2.5 px-4 text-zinc-400">{c.chainName}</td>
-                              <td className="py-2.5 px-4 font-mono text-zinc-200">{c.asset}</td>
-                              <td className="py-2.5 px-4 text-right font-mono text-zinc-400 tabular-nums">
+                              <td className="py-2.5 px-4 text-indigo-100/82">{c.chainName}</td>
+                              <td className="py-2.5 px-4 font-mono text-slate-100">{c.asset}</td>
+                              <td className="py-2.5 px-4 text-right font-mono text-indigo-100/82 tabular-nums">
                                 {c.netOutflow < 0.01
                                   ? c.netOutflow.toFixed(5)
                                   : c.netOutflow.toLocaleString("en-US", { maximumFractionDigits: 2 })}
@@ -607,7 +607,7 @@ export function ScanResultsView({
                                 {c.hasLiveBalance ? (
                                   <span className="text-emerald-400 font-medium">Live balance</span>
                                 ) : (
-                                  <span className="text-zinc-600">0 / router</span>
+                                  <span className="text-indigo-200/58">0 / router</span>
                                 )}
                               </td>
                             </tr>
@@ -630,10 +630,10 @@ export function ScanResultsView({
               <div className="px-5 py-3.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3">
                   <span className="text-xs font-medium text-white">EVM</span>
-                  <span className="font-mono text-xs text-zinc-400">{res.address}</span>
+                  <span className="font-mono text-xs text-indigo-100/82">{res.address}</span>
                 </div>
                 <div className="flex items-center gap-3 text-xs font-mono">
-                  <span className="text-zinc-500">
+                  <span className="text-indigo-200/70">
                     {res.chainsWithBalance} active / {res.dataSource === "rabby" ? `${res.chainsScanned}+` : res.chainsScanned} chains
                   </span>
                   <span className="text-white font-medium tabular-nums">{fmtUsd(res.totalUsd)}</span>
@@ -641,7 +641,7 @@ export function ScanResultsView({
                     <button
                       type="button"
                       onClick={() => onEmptyWallet("evm")}
-                      className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-zinc-100 text-[11px] font-sans font-medium cursor-pointer transition"
+                      className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-slate-50 text-[11px] font-sans font-medium cursor-pointer transition"
                     >
                       Empty Wallet →
                     </button>
@@ -669,8 +669,8 @@ export function ScanResultsView({
               {res.hyperliquid && res.hyperliquid.totalUsd > 0 && (
                 <div className="px-5 py-3 border-b border-white/[0.06] bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="text-zinc-100 font-medium">Hyperliquid</span>
-                    <span className="font-mono text-zinc-400">
+                    <span className="text-slate-50 font-medium">Hyperliquid</span>
+                    <span className="font-mono text-indigo-100/82">
                       {res.hyperliquid.perpAccountUsd > 0.01
                         ? `Perp ${fmtUsd(res.hyperliquid.perpAccountUsd)} · `
                         : ""}
@@ -710,7 +710,7 @@ export function ScanResultsView({
               {/* Stuck Bridges, Hidden App-Layer Accounts & Rewards */}
               {res.hiddenPositions && res.hiddenPositions.length > 0 && (
                 <div className="border-b border-white/[0.06] bg-emerald-500/[0.03]">
-                  <div className="px-5 py-2 border-b border-white/[0.05] flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                  <div className="px-5 py-2 border-b border-white/[0.05] flex items-center justify-between text-[11px] font-mono text-indigo-100/82">
                     <span>
                       Stuck Bridges, Hidden Proxies &amp; Rewards ({res.hiddenPositions.length})
                     </span>
@@ -729,7 +729,7 @@ export function ScanResultsView({
                               Claimable on-chain
                             </span>
                           ) : h.category === "stuck_bridge" && h.usdValue === 0 && h.details.includes("expired") ? (
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-800 border border-white/10 font-mono text-[10px] text-zinc-400">
+                            <span className="px-1.5 py-0.5 rounded bg-[#152048] border border-white/10 font-mono text-[10px] text-indigo-100/82">
                               Expired VAA · Re-observe
                             </span>
                           ) : h.category === "stuck_bridge" ? (
@@ -745,14 +745,14 @@ export function ScanResultsView({
                               Legacy token
                             </span>
                           ) : null}
-                          <span className="font-mono text-[11px] text-zinc-400">{h.details}</span>
+                          <span className="font-mono text-[11px] text-indigo-100/82">{h.details}</span>
                         </div>
                         <div className="flex items-center gap-2.5 shrink-0">
                           {h.claimAction && onClaimEcosystem && (
                             <button
                               type="button"
                               onClick={() => onClaimEcosystem("evm")}
-                              className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 text-[11px] font-semibold transition cursor-pointer"
+                              className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition cursor-pointer"
                             >
                               Claim →
                             </button>
@@ -778,9 +778,9 @@ export function ScanResultsView({
               {/* DeFi Protocols discovered via Rabby across 100+ EVM chains */}
               {res.protocols && res.protocols.length > 0 && (
                 <div className="border-b border-white/[0.06] bg-white/[0.015]">
-                  <div className="px-5 py-2 border-b border-white/[0.04] flex items-center justify-between text-[11px] font-mono text-zinc-500">
+                  <div className="px-5 py-2 border-b border-white/[0.04] flex items-center justify-between text-[11px] font-mono text-indigo-200/70">
                     <span>DeFi Protocols ({res.protocols.length})</span>
-                    <span className="text-zinc-300 tabular-nums">{fmtUsd(res.protocolsUsd)}</span>
+                    <span className="text-slate-200 tabular-nums">{fmtUsd(res.protocolsUsd)}</span>
                   </div>
                   <div className="divide-y divide-white/[0.04] max-h-56 overflow-y-auto">
                     {res.protocols.slice(0, 30).map((p) => (
@@ -789,8 +789,8 @@ export function ScanResultsView({
                         className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-white/[0.02] transition"
                       >
                         <div className="flex flex-wrap items-center gap-2 min-w-0">
-                          <span className="text-zinc-100 font-medium">{p.name}</span>
-                          <span className="text-zinc-500 font-mono text-[11px]">{p.chainName}</span>
+                          <span className="text-slate-50 font-medium">{p.name}</span>
+                          <span className="text-indigo-200/70 font-mono text-[11px]">{p.chainName}</span>
                           {p.isLocked ? (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 font-mono text-[10px] text-amber-300">
                               {p.unlockIso ? `Locked until ${p.unlockIso}` : "Locked"}
@@ -800,23 +800,34 @@ export function ScanResultsView({
                               Ready
                             </span>
                           )}
-                          <span className="text-zinc-600 text-[11px] truncate">{p.category}</span>
+                          <span className="text-indigo-200/58 text-[11px] truncate">{p.category}</span>
                         </div>
-                        {p.siteUrl ? (
-                          <a
-                            href={p.siteUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-mono text-emerald-400 hover:underline inline-flex items-center gap-1 tabular-nums shrink-0"
-                          >
-                            <span>{fmtUsd(p.usdValue)}</span>
-                            <ArrowUpRight className="w-3 h-3" />
-                          </a>
-                        ) : (
-                          <span className="font-mono text-emerald-400 tabular-nums shrink-0">
-                            {fmtUsd(p.usdValue)}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!p.isLocked && p.withdrawAction && onClaimEcosystem && (
+                            <button
+                              type="button"
+                              onClick={() => onClaimEcosystem("evm")}
+                              className="h-6 px-2.5 rounded-md bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-semibold transition cursor-pointer"
+                            >
+                              Withdraw →
+                            </button>
+                          )}
+                          {p.siteUrl ? (
+                            <a
+                              href={p.siteUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-mono text-emerald-400 hover:underline inline-flex items-center gap-1 tabular-nums shrink-0"
+                            >
+                              <span>{fmtUsd(p.usdValue)}</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <span className="font-mono text-emerald-400 tabular-nums shrink-0">
+                              {fmtUsd(p.usdValue)}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -824,7 +835,7 @@ export function ScanResultsView({
               )}
 
               {res.holdings.length === 0 && (!res.protocols || res.protocols.length === 0) ? (
-                <div className="p-6 text-xs text-zinc-500 font-mono">No balances above $0.01.</div>
+                <div className="p-6 text-xs text-indigo-200/70 font-mono">No balances above $0.01.</div>
               ) : res.holdings.length > 0 ? (
                 (() => {
                   const hasHiddenContent =
@@ -846,7 +857,7 @@ export function ScanResultsView({
                               [res.address]: !isExpanded,
                             }))
                           }
-                          className="inline-flex items-center gap-2 text-zinc-400 hover:text-zinc-100 font-mono text-[11px] transition cursor-pointer"
+                          className="inline-flex items-center gap-2 text-indigo-100/82 hover:text-white font-mono text-[11px] transition cursor-pointer"
                         >
                           <ChevronDown
                             className={`w-3.5 h-3.5 transition-transform ${
@@ -856,7 +867,7 @@ export function ScanResultsView({
                           <span>
                             Wallet tokens ({res.holdings.length}) · {fmtUsd(walletTokensUsd)}
                           </span>
-                          <span className="text-zinc-600">
+                          <span className="text-indigo-200/58">
                             {isExpanded ? "Hide" : "Expand"}
                           </span>
                         </button>
@@ -864,7 +875,7 @@ export function ScanResultsView({
                           <button
                             type="button"
                             onClick={() => onEmptyWallet("evm")}
-                            className="text-[11px] font-mono text-zinc-400 hover:text-white transition cursor-pointer"
+                            className="text-[11px] font-mono text-indigo-100/82 hover:text-white transition cursor-pointer"
                           >
                             Drain all in Empty Wallet →
                           </button>
@@ -873,7 +884,7 @@ export function ScanResultsView({
                       {isExpanded && (
                         <div className="overflow-x-auto max-h-80 overflow-y-auto border-t border-white/[0.05]">
                           <table className="w-full text-left text-xs">
-                            <thead className="sticky top-0 bg-[#121216] border-b border-white/[0.06] text-zinc-500">
+                            <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
                               <tr>
                                 <th className="py-2.5 px-5 font-medium">Chain</th>
                                 <th className="py-2.5 px-4 font-medium">Asset</th>
@@ -882,26 +893,26 @@ export function ScanResultsView({
                                 <th className="py-2.5 px-5 font-medium text-right">Route</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-zinc-900">
+                            <tbody className="divide-y divide-indigo-400/14">
                               {res.holdings.map((h, idx) => (
                                 <tr
                                   key={`${h.chainKey}:${h.tokenAddress || "native"}:${idx}`}
-                                  className="hover:bg-zinc-900/50 transition"
+                                  className="hover:bg-indigo-400/[0.1] transition"
                                 >
-                                  <td className="py-2.5 px-5 text-zinc-200">{h.chainName}</td>
-                                  <td className="py-2.5 px-4 font-mono text-zinc-100">{h.symbol}</td>
-                                  <td className="py-2.5 px-4 text-right font-mono text-zinc-400 tabular-nums">
+                                  <td className="py-2.5 px-5 text-slate-100">{h.chainName}</td>
+                                  <td className="py-2.5 px-4 font-mono text-slate-50">{h.symbol}</td>
+                                  <td className="py-2.5 px-4 text-right font-mono text-indigo-100/82 tabular-nums">
                                     {fmtBal(h.balance)}
                                   </td>
                                   <td className="py-2.5 px-4 text-right font-mono text-emerald-400 tabular-nums">
                                     {fmtUsd(h.usdValue)}
                                   </td>
-                                  <td className="py-2.5 px-5 text-right font-mono text-[11px] text-zinc-500">
+                                  <td className="py-2.5 px-5 text-right font-mono text-[11px] text-indigo-200/70">
                                     <a
                                       href={h.explorerAddr}
                                       target="_blank"
                                       rel="noreferrer"
-                                      className="hover:text-zinc-200 inline-flex items-center gap-1"
+                                      className="hover:text-white inline-flex items-center gap-1"
                                     >
                                       <span>{h.relaySupported ? "Relay" : "Direct"}</span>
                                       <ArrowUpRight className="w-3 h-3" />
@@ -927,22 +938,22 @@ export function ScanResultsView({
         <div className="space-y-4">
           {summary.solana.map((res) => {
             return (
-              <div key={res.address} className="rounded-xl bg-[#111113] border border-zinc-800/90 overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+              <div key={res.address} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-indigo-400/20 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-3">
                     <span className="text-xs font-medium text-white">Solana</span>
                     <a
                       href={`https://solscan.io/account/${res.address}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-mono text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1"
+                      className="font-mono text-xs text-indigo-100/82 hover:text-white inline-flex items-center gap-1"
                     >
                       <span>{shortAddr(res.address, 6, 6)}</span>
                       <ArrowUpRight className="w-3 h-3" />
                     </a>
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
-                    <span className="text-zinc-500">
+                    <span className="text-indigo-200/70">
                       Wallet: {res.solBalance.toFixed(4)} SOL ({fmtUsd(res.solUsdValue)})
                     </span>
                     <span className="text-emerald-400">
@@ -952,7 +963,7 @@ export function ScanResultsView({
                       <button
                         type="button"
                         onClick={() => onClaimEcosystem("solana")}
-                        className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 text-[11px] font-sans font-semibold cursor-pointer transition"
+                        className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-sans font-semibold cursor-pointer transition"
                       >
                         Reclaim Rent →
                       </button>
@@ -961,7 +972,7 @@ export function ScanResultsView({
                       <button
                         type="button"
                         onClick={() => onEmptyWallet("solana")}
-                        className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-zinc-100 text-[11px] font-sans font-medium cursor-pointer transition"
+                        className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-slate-50 text-[11px] font-sans font-medium cursor-pointer transition"
                       >
                         Empty Wallet →
                       </button>
@@ -971,7 +982,7 @@ export function ScanResultsView({
 
                 {/* Staking / Protocol Locks List (with 1-click Withdraw / Unstake directly in Unbury!) */}
                 {(res.jupLock || res.protocolPositions.length > 0) && (
-                  <div className="divide-y divide-zinc-900 border-b border-zinc-800/80 bg-zinc-900/35">
+                  <div className="divide-y divide-indigo-400/14 border-b border-indigo-400/20 bg-indigo-500/[0.06]">
                     {res.jupLock && (
                       <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex flex-wrap items-center gap-2">
@@ -988,7 +999,7 @@ export function ScanResultsView({
                                 : "Staked / Locked"}
                             </span>
                           )}
-                          <span className="font-mono text-zinc-400">
+                          <span className="font-mono text-indigo-100/82">
                             {res.jupLock.stakedJup.toFixed(2)} JUP
                           </span>
                         </div>
@@ -1023,7 +1034,7 @@ export function ScanResultsView({
                                   Delegated
                                 </span>
                               ) : null}
-                              <span className="font-mono text-[11px] text-zinc-400 truncate">
+                              <span className="font-mono text-[11px] text-indigo-100/82 truncate">
                                 {pos.details}
                               </span>
                             </div>
@@ -1053,7 +1064,7 @@ export function ScanResultsView({
                                 onClick={() => handleInlineSolStake(res.address, pos.stakeAction!)}
                                 className={`h-6 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-45 ${
                                   pos.stakeAction.kind === "withdraw"
-                                    ? "bg-emerald-400 hover:bg-emerald-300 text-zinc-950"
+                                    ? "bg-emerald-400 hover:bg-emerald-300 text-slate-950"
                                     : "bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200"
                                 }`}
                               >
@@ -1071,7 +1082,7 @@ export function ScanResultsView({
                                 href={pos.url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="h-6 px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.14] font-mono text-[11px] text-zinc-200 inline-flex items-center gap-1 transition"
+                                className="h-6 px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.14] font-mono text-[11px] text-slate-100 inline-flex items-center gap-1 transition"
                               >
                                 <span>Open</span>
                                 <ArrowUpRight className="w-3 h-3" />
@@ -1096,7 +1107,7 @@ export function ScanResultsView({
                       : res.accounts.filter((a) => a.category === effectiveFilter);
                   return (
                     <div>
-                      <div className="px-5 py-2.5 border-b border-zinc-900 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="px-5 py-2.5 border-b border-indigo-400/14 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <button
                           type="button"
                           onClick={() =>
@@ -1105,7 +1116,7 @@ export function ScanResultsView({
                               [res.address]: !isSolExpanded,
                             }))
                           }
-                          className="inline-flex items-center gap-2 font-mono text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                          className="inline-flex items-center gap-2 font-mono text-indigo-100/82 hover:text-white cursor-pointer"
                         >
                           <ChevronDown
                             className={`w-3.5 h-3.5 transition-transform ${
@@ -1121,6 +1132,14 @@ export function ScanResultsView({
                             {[
                               { id: "empty_ata" as const, label: `Empty (${res.emptyAtaCount})` },
                               { id: "dust_burnable" as const, label: `Dust (${res.burnableDustCount})` },
+                              ...((res.unpricedTokenCount || 0) > 0
+                                ? [
+                                    {
+                                      id: "unpriced_token" as const,
+                                      label: `Unpriced (${res.unpricedTokenCount})`,
+                                    },
+                                  ]
+                                : []),
                               { id: "liquid_token" as const, label: `Liquid (${res.liquidTokenCount})` },
                               { id: "nft_protected" as const, label: `NFTs (${res.protectedNftCount})` },
                               { id: "all" as const, label: `All (${res.accounts.length})` },
@@ -1130,8 +1149,8 @@ export function ScanResultsView({
                                 onClick={() => setSolFilter(f.id)}
                                 className={`px-2 py-0.5 rounded font-mono transition cursor-pointer ${
                                   effectiveFilter === f.id
-                                    ? "bg-zinc-800 text-white"
-                                    : "text-zinc-500 hover:text-zinc-300"
+                                    ? "bg-[#152048] text-white"
+                                    : "text-indigo-200/70 hover:text-cyan-200"
                                 }`}
                               >
                                 {f.label}
@@ -1143,13 +1162,13 @@ export function ScanResultsView({
 
                       {isSolExpanded &&
                         (activeList.length === 0 ? (
-                          <div className="p-6 text-xs text-zinc-500 font-mono">
+                          <div className="p-6 text-xs text-indigo-200/70 font-mono">
                             No token accounts in this category.
                           </div>
                         ) : (
                           <div className="overflow-x-auto max-h-72 overflow-y-auto">
                             <table className="w-full text-left text-xs">
-                              <thead className="sticky top-0 bg-[#111113] border-b border-zinc-800/80 text-zinc-500">
+                              <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
                                 <tr>
                                   <th className="py-2.5 px-5 font-medium">Token</th>
                                   <th className="py-2.5 px-4 font-medium">Type</th>
@@ -1158,10 +1177,10 @@ export function ScanResultsView({
                                   <th className="py-2.5 px-5 font-medium text-right">Rent</th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-zinc-900">
+                              <tbody className="divide-y divide-indigo-400/14">
                                 {activeList.slice(0, 120).map((acc) => (
-                                  <tr key={acc.pubkey} className="hover:bg-zinc-900/50 transition">
-                                    <td className="py-2.5 px-5 font-mono text-zinc-200">
+                                  <tr key={acc.pubkey} className="hover:bg-indigo-400/[0.1] transition">
+                                    <td className="py-2.5 px-5 font-mono text-slate-100">
                                       <a
                                         href={`https://solscan.io/token/${acc.mint}`}
                                         target="_blank"
@@ -1178,14 +1197,17 @@ export function ScanResultsView({
                                       {acc.category === "dust_burnable" && (
                                         <span className="text-amber-400">Burnable dust</span>
                                       )}
+                                      {acc.category === "unpriced_token" && (
+                                        <span className="text-sky-300">Unpriced · verify</span>
+                                      )}
                                       {acc.category === "liquid_token" && (
-                                        <span className="text-zinc-300">Liquid</span>
+                                        <span className="text-slate-200">Liquid</span>
                                       )}
                                       {acc.category === "nft_protected" && (
-                                        <span className="text-zinc-500">NFT locked</span>
+                                        <span className="text-indigo-200/70">NFT locked</span>
                                       )}
                                     </td>
-                                    <td className="py-2.5 px-4 text-right font-mono text-zinc-400 tabular-nums">
+                                    <td className="py-2.5 px-4 text-right font-mono text-indigo-100/82 tabular-nums">
                                       {acc.uiAmount === 0
                                         ? "0"
                                         : acc.uiAmount < 0.001
@@ -1194,7 +1216,7 @@ export function ScanResultsView({
                                               maximumFractionDigits: 4,
                                             })}
                                     </td>
-                                    <td className="py-2.5 px-4 text-right font-mono text-zinc-300 tabular-nums">
+                                    <td className="py-2.5 px-4 text-right font-mono text-slate-200 tabular-nums">
                                       {acc.tokenUsdValue > 0 ? fmtUsd(acc.tokenUsdValue) : "—"}
                                     </td>
                                     <td className="py-2.5 px-5 text-right font-mono text-emerald-400 tabular-nums">
@@ -1223,7 +1245,7 @@ export function ScanResultsView({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-3">
                   <span className="text-white font-medium">Starknet</span>
-                  <span className="font-mono text-zinc-400">{shortAddr(res.address, 10, 8)}</span>
+                  <span className="font-mono text-indigo-100/82">{shortAddr(res.address, 10, 8)}</span>
                   {res.needsPaymaster && <span className="font-mono text-emerald-400">Gasless ready</span>}
                 </div>
                 <div className="flex items-center gap-3">
@@ -1232,7 +1254,7 @@ export function ScanResultsView({
                     <button
                       type="button"
                       onClick={() => onEmptyWallet("starknet")}
-                      className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-zinc-100 text-[11px] font-sans font-medium cursor-pointer transition"
+                      className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-slate-50 text-[11px] font-sans font-medium cursor-pointer transition"
                     >
                       Empty Wallet →
                     </button>
@@ -1240,7 +1262,7 @@ export function ScanResultsView({
                 </div>
               </div>
               {res.lpPositions.map((lp) => (
-                <div key={lp.pairAddress} className="text-xs font-mono text-zinc-300 flex justify-between pt-2 border-t border-white/[0.06]">
+                <div key={lp.pairAddress} className="text-xs font-mono text-slate-200 flex justify-between pt-2 border-t border-white/[0.06]">
                   <span>{lp.name}</span>
                   <span className="text-emerald-400">{fmtUsd(lp.usdValue)}</span>
                 </div>
@@ -1248,11 +1270,11 @@ export function ScanResultsView({
               {res.defiPositions && res.defiPositions.map((d) => (
                 <div
                   key={`${d.protocol}:${d.symbol}`}
-                  className="text-xs font-mono text-zinc-300 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]"
+                  className="text-xs font-mono text-slate-200 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]"
                 >
                   <div>
                     <span className="text-white font-sans font-medium">{d.protocol}</span>
-                    <span className="ml-2.5 text-zinc-400">{d.details}</span>
+                    <span className="ml-2.5 text-indigo-100/82">{d.details}</span>
                   </div>
                   <a
                     href={d.url}
@@ -1268,9 +1290,9 @@ export function ScanResultsView({
               {res.tokens.length > 0 && (
                 <div className="flex flex-wrap gap-4 pt-2 border-t border-white/[0.06] text-xs font-mono">
                   {res.tokens.map((t) => (
-                    <span key={t.address} className="text-zinc-300">
+                    <span key={t.address} className="text-slate-200">
                       {t.balance.toFixed(4)} {t.symbol}{" "}
-                      <span className="text-zinc-500">({fmtUsd(t.usdValue)})</span>
+                      <span className="text-indigo-200/70">({fmtUsd(t.usdValue)})</span>
                     </span>
                   ))}
                 </div>
@@ -1284,7 +1306,7 @@ export function ScanResultsView({
       {showBtc && (
         <div className="space-y-4">
           {summary.bitcoin.map((b) => (
-            <div key={b.address} className="rounded-xl bg-[#111113] border border-zinc-800/90 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div key={b.address} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 p-5 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-3 text-xs">
                   <span className="text-white font-medium">Bitcoin ({b.addressType})</span>
@@ -1292,13 +1314,13 @@ export function ScanResultsView({
                     href={`https://mempool.space/address/${b.address}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="font-mono text-zinc-400 hover:text-white inline-flex items-center gap-1"
+                    className="font-mono text-indigo-100/82 hover:text-white inline-flex items-center gap-1"
                   >
                     <span>{b.address}</span>
                     <ArrowUpRight className="w-3 h-3" />
                   </a>
                 </div>
-                <div className="text-xs font-mono text-zinc-500">
+                <div className="text-xs font-mono text-indigo-200/70">
                   {b.totalUtxos} UTXOs · {b.protectedUtxoCount} protected Ordinals/dust (
                   {b.protectedOrdinalsSats.toLocaleString()} sats) · {b.txCount.toLocaleString()} txs
                 </div>
@@ -1316,7 +1338,7 @@ export function ScanResultsView({
                       </a>
                     )}
                     {b.runes && b.runes.length > 0 && (
-                      <span className="text-zinc-300">
+                      <span className="text-slate-200">
                         Runes:{" "}
                         {b.runes
                           .slice(0, 3)
@@ -1353,36 +1375,82 @@ export function ScanResultsView({
       {showAlt && (
         <div className="space-y-3">
           {summary.sui.map((s) => (
-            <div key={`sui-${s.address}`} className="rounded-xl bg-[#111113] border border-zinc-800/90 px-5 py-4 flex items-center justify-between text-xs font-mono">
-              <div>
-                <span className="text-white font-sans font-medium mr-3">Sui</span>
-                <span className="text-zinc-400">{shortAddr(s.address, 10, 8)}</span>
-                <span className="ml-3 text-zinc-500">
-                  {s.suiBalance.toFixed(4)} SUI · staked {s.stakedSui.toFixed(4)}
-                  {(s.kioskProfitsSui || 0) > 0.0001
-                    ? ` · Kiosk profits +${(s.kioskProfitsSui || 0).toFixed(4)} SUI`
-                    : ""}
-                </span>
+            <div key={`sui-${s.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 px-5 py-4 space-y-2 text-xs font-mono">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-white font-sans font-medium mr-3">Sui</span>
+                  <span className="text-indigo-100/82">{shortAddr(s.address, 10, 8)}</span>
+                  <span className="ml-3 text-indigo-200/70">
+                    {s.suiBalance.toFixed(4)} SUI · staked {s.stakedSui.toFixed(4)}
+                    {(s.kioskProfitsSui || 0) > 0.0001
+                      ? ` · Kiosk profits +${(s.kioskProfitsSui || 0).toFixed(4)} SUI`
+                      : ""}
+                  </span>
+                </div>
+                <span className="text-emerald-400">{fmtUsd(s.totalUsd)}</span>
               </div>
-              <span className="text-emerald-400">{fmtUsd(s.totalUsd)}</span>
+              {s.protocolObjects && s.protocolObjects.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.06] text-[10px]">
+                  <span className="text-sky-300">DeFi / Protocol Objects:</span>
+                  {s.protocolObjects.slice(0, 8).map((o) => (
+                    <span
+                      key={o.type}
+                      className="px-2 py-0.5 rounded bg-sky-500/12 border border-sky-400/25 text-slate-200"
+                    >
+                      {o.type} ×{o.count}
+                    </span>
+                  ))}
+                  <a
+                    href={`https://suivision.xyz/account/${s.address}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sky-300 hover:underline inline-flex items-center gap-0.5 ml-1"
+                  >
+                    SuiVision <ArrowUpRight className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
             </div>
           ))}
           {summary.aptos.map((a) => (
-            <div key={`apt-${a.address}`} className="rounded-xl bg-[#111113] border border-zinc-800/90 px-5 py-4 flex items-center justify-between text-xs font-mono">
-              <div>
-                <span className="text-white font-sans font-medium mr-3">Aptos</span>
-                <span className="text-zinc-400">{shortAddr(a.address, 10, 8)}</span>
-                <span className="ml-3 text-zinc-500">{a.aptBalance.toFixed(4)} APT</span>
+            <div key={`apt-${a.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 px-5 py-4 space-y-2 text-xs font-mono">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-white font-sans font-medium mr-3">Aptos</span>
+                  <span className="text-indigo-100/82">{shortAddr(a.address, 10, 8)}</span>
+                  <span className="ml-3 text-indigo-200/70">{a.aptBalance.toFixed(4)} APT</span>
+                </div>
+                <span className="text-emerald-400">{fmtUsd(a.totalUsd)}</span>
               </div>
-              <span className="text-emerald-400">{fmtUsd(a.totalUsd)}</span>
+              {a.protocolResources && a.protocolResources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.06] text-[10px]">
+                  <span className="text-teal-300">Protocol Resources:</span>
+                  {a.protocolResources.slice(0, 8).map((r) => (
+                    <span
+                      key={r}
+                      className="px-2 py-0.5 rounded bg-teal-500/12 border border-teal-400/25 text-slate-200"
+                    >
+                      {r}
+                    </span>
+                  ))}
+                  <a
+                    href={`https://explorer.aptoslabs.com/account/${a.address}?network=mainnet`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-teal-300 hover:underline inline-flex items-center gap-0.5 ml-1"
+                  >
+                    Explorer <ArrowUpRight className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
             </div>
           ))}
           {summary.cosmos.map((c) => (
-            <div key={`cos-${c.address}`} className="rounded-xl bg-[#111113] border border-zinc-800/90 px-5 py-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div key={`cos-${c.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 px-5 py-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
               <div>
                 <span className="text-white font-sans font-medium mr-3">{c.chainName}</span>
-                <span className="text-zinc-400">{c.address}</span>
-                <span className="ml-3 text-zinc-500">
+                <span className="text-indigo-100/82">{c.address}</span>
+                <span className="ml-3 text-indigo-200/70">
                   liquid {c.liquidAmount.toFixed(3)} · staked {c.stakedAmount.toFixed(3)} · rewards +
                   {c.unclaimedRewardsAmount.toFixed(3)} {c.symbol}
                 </span>

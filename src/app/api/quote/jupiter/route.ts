@@ -14,7 +14,7 @@ const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
  */
 export async function POST(req: NextRequest) {
   const ip = extractClientIp(req.headers);
-  const rl = checkRateLimit(`jup:${ip}`);
+  const rl = await checkRateLimit(`jup:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }

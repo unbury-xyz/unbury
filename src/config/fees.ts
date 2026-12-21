@@ -1,5 +1,5 @@
 /**
- * DustZero — Single Source of Truth for Transparent Protocol & Integrator Fees
+ * Unbury — Single Source of Truth for Transparent Protocol & Integrator Fees
  * ============================================================================
  * Every fee is 100% open-source, deterministic, and shown to the user BEFORE
  * any wallet signature prompt. Self-hosters can set NEXT_PUBLIC_PROTOCOL_FEE_BPS=0.
@@ -51,8 +51,8 @@ export const FEE_CONFIG: FeeConfig = {
     starknet: (process.env.NEXT_PUBLIC_TREASURY_STARKNET || "").trim(),
   },
   integrators: {
-    lifi: (process.env.NEXT_PUBLIC_LIFI_INTEGRATOR || "dustzero").trim(),
-    avnuName: (process.env.NEXT_PUBLIC_AVNU_INTEGRATOR_NAME || "dustzero").trim(),
+    lifi: (process.env.NEXT_PUBLIC_LIFI_INTEGRATOR || "unbury").trim(),
+    avnuName: (process.env.NEXT_PUBLIC_AVNU_INTEGRATOR_NAME || "unbury").trim(),
     jupiterFeeAccount: (process.env.NEXT_PUBLIC_JUPITER_FEE_ACCOUNT || "").trim(),
   },
 };

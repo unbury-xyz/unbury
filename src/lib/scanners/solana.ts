@@ -1,5 +1,12 @@
 import { Connection, LAMPORTS_PER_SOL, PublicKey, StakeProgram } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  decodeFunctionResult,
+  encodeAbiParameters,
+  encodeFunctionData,
+  keccak256,
+  toHex,
+} from "viem";
 import { SOLANA_CONSTANTS, resolvePublicSolanaRpcs } from "@/config/chains";
 import { getCorePrices, getSolanaMintPrices } from "@/lib/prices";
 import { scanSolanaAirdrops } from "@/lib/scanners/airdrops-solana";
@@ -135,6 +142,253 @@ const ME_AH = new PublicKey("E8cU1WiRWjanGxmn96ewBgk9vPTcL6AEZ1t6F6fkgUWe");
 const TENSOR_PROG = new PublicKey("TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN");
 const SERUM_V3_PROG = new PublicKey("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin");
 const OPENBOOK_V1_PROG = new PublicKey("srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX");
+const KAMINO_FARMS_PROG = new PublicKey("FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr");
+const SOLEND_PROG = new PublicKey("So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo");
+const JUP_PERPS_PROG = new PublicKey("PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu");
+const RAYDIUM_STAKE_PROG = new PublicKey("EhhTKczWMGQt46ynNeRX1WfeagwwJd7ufHvCDjRxjo5Q");
+const METEORA_FARMS_PROG = new PublicKey("FarmuwXPWXvefWUeqFAa5w6rifLkq5X6E8bimYvrhCB1");
+const METEORA_ALPHA_PROG = new PublicKey("vaU6kP7iNEGkbmPkLmZfGwiGxd4Mob24QQCie5R9kd2");
+const PHOENIX_DEX_PROG = new PublicKey("PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY");
+const PHOENIX_PERPS_PROG = new PublicKey("EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih");
+const METAPLEX_CORE_PROG = new PublicKey("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d");
+
+const ORDERLY_SOL_RPC = "https://rpc.orderly.network";
+const ORDERLY_SOL_LEDGER = "0x6F7a338F2aA472838dEFD3283eB360d4Dff5D203";
+const ORDERLY_USDC_HASH =
+  "0xd6aca1be9729c13d677335161321649cccae6a591554772516700f986f942eaa";
+const ORDERLY_SOL_BROKERS = [
+  "raydium",
+  "woofi_pro",
+  "orderly",
+  "logx",
+  "sharpe_ai",
+  "what_exchange",
+  "aden",
+  "vooi",
+  "emdx",
+  "kodiak",
+  "quick_perps",
+  "rage_trade",
+  "bitoro",
+  "kiloex",
+  "satori",
+  "btse_dex",
+  "bookx",
+  "citrex",
+  "dextoro",
+  "eisen",
+] as const;
+const ORDERLY_SOL_ABI = [
+  {
+    name: "batchGetUserBalance",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "accountIds", type: "bytes32[]" }],
+    outputs: [
+      {
+        name: "userBalances",
+        type: "tuple[]",
+        components: [
+          { name: "accountId", type: "bytes32" },
+          { name: "brokerHash", type: "bytes32" },
+          { name: "userAddress", type: "address" },
+          {
+            name: "tokenBalances",
+            type: "tuple[]",
+            components: [
+              { name: "tokenHash", type: "bytes32" },
+              { name: "balance", type: "int128" },
+              { name: "frozenBalance", type: "int128" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+] as const;
+
+function readU128LE(buf: Buffer | Uint8Array, offset: number): bigint {
+  const b = Buffer.from(buf);
+  const lo = b.readBigUInt64LE(offset);
+  const hi = b.readBigUInt64LE(offset + 8);
+  return lo + (hi << 64n);
+}
+
+/** Exact Orderly Solana L2 Ledger USDC balance across Raydium Perps / WOOFi / etc. ($0!) */
+async function scanSolanaOrderlyExact(address: string): Promise<SolanaProtocolPosition[]> {
+  try {
+    const solBytes32 = toHex(new PublicKey(address).toBytes());
+    const ids = ORDERLY_SOL_BROKERS.map((b) =>
+      keccak256(
+        encodeAbiParameters(
+          [{ type: "bytes32" }, { type: "bytes32" }],
+          [solBytes32, keccak256(toHex(b))]
+        )
+      )
+    );
+    const data = encodeFunctionData({
+      abi: ORDERLY_SOL_ABI,
+      functionName: "batchGetUserBalance",
+      args: [ids],
+    });
+    const res = await fetch(ORDERLY_SOL_RPC, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: ORDERLY_SOL_LEDGER, data }, "latest"],
+      }),
+      signal: AbortSignal.timeout(4500),
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const j = (await res.json()) as { result?: string };
+    if (!j?.result || j.result === "0x") return [];
+    const rows = decodeFunctionResult({
+      abi: ORDERLY_SOL_ABI,
+      functionName: "batchGetUserBalance",
+      data: j.result as `0x${string}`,
+    });
+    const out: SolanaProtocolPosition[] = [];
+    rows.forEach((row, idx) => {
+      const broker = ORDERLY_SOL_BROKERS[idx] || "orderly";
+      for (const tb of row.tokenBalances || []) {
+        if (tb.tokenHash.toLowerCase() !== ORDERLY_USDC_HASH) continue;
+        const usdc = Number(BigInt(tb.balance) + BigInt(tb.frozenBalance)) / 1e6;
+        if (usdc < 0.05) continue;
+        out.push({
+          protocol: `Orderly Solana (${broker})`,
+          category: "perp_dex",
+          pdaAddress: ids[idx],
+          details: `${usdc.toFixed(2)} USDC live on Orderly L2 Ledger`,
+          tokenUsd: usdc,
+          rentSol: 0,
+          rentUsd: 0,
+          totalUsd: usdc,
+          url: broker === "raydium" ? "https://perps.raydium.io" : "https://app.orderly.network",
+        });
+      }
+    });
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Eclipse Mainnet SVM L2 (same Solana pubkey! Checks native ETH + empty ATA rent). */
+async function scanEclipseSvm(
+  address: string,
+  ethPriceUsd: number
+): Promise<SolanaProtocolPosition | null> {
+  try {
+    const ownerPk = new PublicKey(address);
+    const conn = new Connection("https://mainnetbeta-rpc.eclipse.xyz", {
+      commitment: "confirmed",
+      disableRetryOnRateLimit: true,
+      fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4000) }),
+    });
+    const lamports = await conn.getBalance(ownerPk);
+    if (lamports < 10_000) return null;
+    const eth = lamports / 1e9;
+    const usd = eth * ethPriceUsd;
+    if (usd < 0.1) return null;
+    return {
+      protocol: "Eclipse SVM Mainnet",
+      category: "escrow",
+      pdaAddress: address,
+      details: `${eth.toFixed(5)} ETH sitting on Eclipse L2 (same Solana keypair)`,
+      tokenUsd: usd,
+      rentSol: 0,
+      rentUsd: 0,
+      totalUsd: usd,
+      url: `https://eclipsescan.xyz/account/${address}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Free Kamino Lend + Lulo Yield + Pacifica Perps API probes */
+async function scanSolanaHttpDefi(address: string): Promise<SolanaProtocolPosition[]> {
+  const out: SolanaProtocolPosition[] = [];
+  const [kamino, lulo, pacifica] = await Promise.all([
+    fetch(
+      `https://api.kamino.finance/kamino-market/7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF/users/${encodeURIComponent(address)}/obligations`,
+      { signal: AbortSignal.timeout(4000), cache: "no-store" }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    fetch(`https://api.lulo.fi/v1/account.getAccount?owner=${encodeURIComponent(address)}`, {
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    fetch(`https://api.pacifica.fi/api/v1/account?account=${encodeURIComponent(address)}`, {
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+  ]);
+
+  if (Array.isArray(kamino) && kamino.length > 0) {
+    let netUsd = 0;
+    for (const ob of kamino) {
+      const dep = Number(ob?.refreshedStats?.userTotalDeposit || 0);
+      const bor = Number(ob?.refreshedStats?.userTotalBorrow || 0);
+      if (Number.isFinite(dep - bor)) netUsd += Math.max(0, dep - bor);
+    }
+    if (netUsd >= 0.1) {
+      out.push({
+        protocol: "Kamino Lend",
+        category: "perp_dex",
+        pdaAddress: address,
+        details: `${kamino.length} lending obligation${kamino.length === 1 ? "" : "s"} · net $${netUsd.toFixed(2)}`,
+        tokenUsd: netUsd,
+        rentSol: 0,
+        rentUsd: 0,
+        totalUsd: netUsd,
+        url: "https://app.kamino.finance/lending",
+      });
+    }
+  }
+
+  const luloUsd = Number((lulo as { totalUsdValue?: number } | null)?.totalUsdValue || 0);
+  if (Number.isFinite(luloUsd) && luloUsd >= 0.1) {
+    out.push({
+      protocol: "Lulo Yield",
+      category: "staking",
+      pdaAddress: address,
+      details: `$${luloUsd.toFixed(2)} earning yield on Lulo`,
+      tokenUsd: luloUsd,
+      rentSol: 0,
+      rentUsd: 0,
+      totalUsd: luloUsd,
+      url: "https://app.lulo.fi",
+    });
+  }
+
+  const pacObj = pacifica as { success?: boolean; data?: { account_equity?: number; balance?: number } } | null;
+  const pacEq = Number(pacObj?.data?.account_equity ?? pacObj?.data?.balance ?? 0);
+  if (pacObj?.success && Number.isFinite(pacEq) && pacEq >= 0.1) {
+    out.push({
+      protocol: "Pacifica Perps",
+      category: "perp_dex",
+      pdaAddress: address,
+      details: `$${pacEq.toFixed(2)} perp equity on Pacifica`,
+      tokenUsd: pacEq,
+      rentSol: 0,
+      rentUsd: 0,
+      totalUsd: pacEq,
+      url: "https://app.pacifica.fi",
+    });
+  }
+
+  return out;
+}
 
 async function fetchPdaAccountsFree(
   pdaBatch: PublicKey[],
@@ -279,55 +533,68 @@ async function fetchNativeSolStakeAccounts(
   const progId = StakeProgram.programId.toBase58();
   for (const rpc of rpcs) {
     try {
-      const res = await fetch(rpc, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "getProgramAccounts",
-          params: [
-            progId,
-            {
-              encoding: "jsonParsed",
-              filters: [
-                { dataSize: 200 },
-                { memcmp: { offset: 44, bytes: address } },
-              ],
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(5500),
-        cache: "no-store",
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        error?: unknown;
-        result?: Array<{
-          pubkey?: string;
-          account?: {
-            lamports?: number;
-            data?: {
-              parsed?: {
-                type?: string;
-                info?: {
-                  stake?: {
-                    delegation?: {
-                      stake?: string;
-                      deactivationEpoch?: string;
-                      voter?: string;
+      // Query BOTH withdrawer (offset 44) AND staker (offset 12) so split-authority stake accounts are never missed!
+      const queryOffset = async (offset: number) => {
+        const res = await fetch(rpc, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: offset,
+            method: "getProgramAccounts",
+            params: [
+              progId,
+              {
+                encoding: "jsonParsed",
+                filters: [
+                  { dataSize: 200 },
+                  { memcmp: { offset, bytes: address } },
+                ],
+              },
+            ],
+          }),
+          signal: AbortSignal.timeout(5500),
+          cache: "no-store",
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as {
+          error?: unknown;
+          result?: Array<{
+            pubkey?: string;
+            account?: {
+              lamports?: number;
+              data?: {
+                parsed?: {
+                  type?: string;
+                  info?: {
+                    meta?: { authorized?: { withdrawer?: string } };
+                    stake?: {
+                      delegation?: {
+                        stake?: string;
+                        deactivationEpoch?: string;
+                        voter?: string;
+                      };
                     };
                   };
                 };
               };
             };
-          };
-        }>;
+          }>;
+        };
+        if (json?.error || !Array.isArray(json?.result)) return null;
+        return json.result;
       };
-      if (json?.error || !Array.isArray(json?.result)) continue;
+
+      const [byWithdrawer, byStaker] = await Promise.all([queryOffset(44), queryOffset(12)]);
+      if (byWithdrawer === null && byStaker === null) continue;
+
+      const byPubkey = new Map<string, NonNullable<typeof byWithdrawer>[number]>();
+      for (const acc of [...(byWithdrawer || []), ...(byStaker || [])]) {
+        if (acc.pubkey && !byPubkey.has(acc.pubkey)) byPubkey.set(acc.pubkey, acc);
+      }
 
       const positions: SolanaProtocolPosition[] = [];
-      for (const acc of json.result) {
+      for (const acc of byPubkey.values()) {
         const pubkey = acc.pubkey;
         const lamports = Number(acc.account?.lamports || 0);
         if (!pubkey || lamports < 1_000_000) continue; // ignore dust < 0.001 SOL
@@ -339,6 +606,9 @@ async function fetchNativeSolStakeAccounts(
         const isInactive =
           parsedType === "initialized" ||
           (Boolean(deactEpoch) && deactEpoch !== "18446744073709551615");
+        const canDirectWithdraw =
+          !parsed?.info?.meta?.authorized?.withdrawer ||
+          parsed.info.meta.authorized.withdrawer === address;
 
         positions.push({
           protocol: isInactive
@@ -354,12 +624,15 @@ async function fetchNativeSolStakeAccounts(
           rentUsd: 0,
           totalUsd: usd,
           url: `https://solscan.io/account/${pubkey}`,
-          stakeAction: {
-            kind: isInactive ? "withdraw" : "deactivate",
-            stakePubkey: pubkey,
-            lamports,
-            buttonLabel: isInactive ? `Withdraw ${sol.toFixed(4)} SOL` : "Unstake",
-          },
+          isLocked: !isInactive,
+          stakeAction: canDirectWithdraw
+            ? {
+                kind: isInactive ? "withdraw" : "deactivate",
+                stakePubkey: pubkey,
+                lamports,
+                buttonLabel: isInactive ? `Withdraw ${sol.toFixed(4)} SOL` : "Unstake",
+              }
+            : undefined,
         });
       }
       return positions;
@@ -398,6 +671,10 @@ export async function scanSolanaAddress(
     [Buffer.from("user"), ownerPk.toBuffer(), Buffer.from([0, 0])],
     DRIFT_PROG
   );
+  const [driftSub1] = PublicKey.findProgramAddressSync(
+    [Buffer.from("user"), ownerPk.toBuffer(), Buffer.from([1, 0])],
+    DRIFT_PROG
+  );
   const [driftStats] = PublicKey.findProgramAddressSync(
     [Buffer.from("user_stats"), ownerPk.toBuffer()],
     DRIFT_PROG
@@ -408,6 +685,10 @@ export async function scanSolanaAddress(
   );
   const [fragFund] = PublicKey.findProgramAddressSync(
     [Buffer.from("user_fund"), FRAG_SOL_MINT.toBuffer(), ownerPk.toBuffer()],
+    FRAG_PROG
+  );
+  const [fragReward] = PublicKey.findProgramAddressSync(
+    [Buffer.from("user_reward"), FRAG_SOL_MINT.toBuffer(), ownerPk.toBuffer()],
     FRAG_PROG
   );
   const [zetaMargin] = PublicKey.findProgramAddressSync(
@@ -456,6 +737,8 @@ export async function scanSolanaAddress(
     tensorEscrow, // 9
     ...bonkReceipts, // 10, 11, 12
     tensorMargin0, // 13
+    driftSub1, // 14
+    fragReward, // 15
   ];
 
   const archiveRpc = (opts.archiveSolanaRpc || "").trim() || null;
@@ -468,6 +751,9 @@ export async function scanSolanaAddress(
     airdrops,
     nativeStakes,
     freeMeEscrowSol,
+    freeHttpDefi,
+    orderlySolPositions,
+    eclipsePos,
     freeOpenBookOrders,
     deepExtras,
     activityArchaeology,
@@ -488,6 +774,9 @@ export async function scanSolanaAddress(
         addr: d?.buyerEscrow || "",
       }))
       .catch(() => ({ sol: 0, addr: "" })),
+    scanSolanaHttpDefi(address),
+    scanSolanaOrderlyExact(address),
+    scanEclipseSvm(address, prices.ethereum || 1400),
     // Free OpenBook v1 OpenOrders + Pyth Staking + Marginfi Lending Account scan (100% free mainnet RPC!)
     (async () => {
       const rpcUrl = archiveRpc || "https://api.mainnet-beta.solana.com";
@@ -551,13 +840,30 @@ export async function scanSolanaAddress(
       const meStakes: Array<{ pubkey: PublicKey; lamports: number; meAmount: number; ataRentSol: number }> = [];
       let pythStakes: Array<{ pubkey: PublicKey; lamports: number }> = [];
       const legacyOpenOrders: Array<{ dex: string; count: number; rentSol: number; first: string }> = [];
+      const deepProtocolPositions: SolanaProtocolPosition[] = [];
 
       if (runDeep && archiveRpc) {
         const archiveConn = new Connection(archiveRpc, {
           commitment: "confirmed",
           disableRetryOnRateLimit: true,
         });
-        const [meAccs, pythAccs, serumAccs] = await Promise.all([
+        const rayPrice = prices.raydium || 1.5;
+        const driftPrice = prices["drift-protocol"] || 0.45;
+        const [
+          meAccs,
+          pythAccs,
+          serumAccs,
+          kFarms,
+          solendAccs,
+          jPerpsAccs,
+          rayStakeAccs,
+          driftIfAccs,
+          metFarms,
+          metAlpha,
+          phxSeats,
+          phxPerps,
+          coreNfts,
+        ] = await Promise.all([
           archiveConn
             .getProgramAccounts(VE_ME_PROG, {
               filters: [{ memcmp: { offset: 40, bytes: address } }],
@@ -572,6 +878,60 @@ export async function scanSolanaAddress(
           archiveConn
             .getProgramAccounts(SERUM_V3_PROG, {
               filters: [{ dataSize: 3228 }, { memcmp: { offset: 45, bytes: address } }],
+              dataSlice: { offset: 0, length: 0 },
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(KAMINO_FARMS_PROG, {
+              filters: [{ memcmp: { offset: 48, bytes: address } }],
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(SOLEND_PROG, {
+              filters: [{ memcmp: { offset: 42, bytes: address } }],
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(JUP_PERPS_PROG, {
+              filters: [{ memcmp: { offset: 8, bytes: address } }],
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(RAYDIUM_STAKE_PROG, {
+              filters: [{ memcmp: { offset: 40, bytes: address } }],
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(DRIFT_PROG, {
+              filters: [{ dataSize: 136 }, { memcmp: { offset: 8, bytes: address } }],
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(METEORA_FARMS_PROG, {
+              filters: [{ memcmp: { offset: 40, bytes: address } }],
+              dataSlice: { offset: 0, length: 0 },
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(METEORA_ALPHA_PROG, {
+              filters: [{ memcmp: { offset: 40, bytes: address } }],
+              dataSlice: { offset: 0, length: 0 },
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(PHOENIX_DEX_PROG, {
+              filters: [{ dataSize: 128 }, { memcmp: { offset: 40, bytes: address } }],
+              dataSlice: { offset: 0, length: 0 },
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(PHOENIX_PERPS_PROG, {
+              filters: [{ memcmp: { offset: 8, bytes: address } }],
+            })
+            .catch(() => []),
+          archiveConn
+            .getProgramAccounts(METAPLEX_CORE_PROG, {
+              filters: [{ memcmp: { offset: 1, bytes: address } }],
               dataSlice: { offset: 0, length: 0 },
             })
             .catch(() => []),
@@ -605,9 +965,210 @@ export async function scanSolanaAddress(
             first: serumAccs[0].pubkey.toBase58(),
           });
         }
+
+        if (kFarms.length > 0) {
+          const rentSol = kFarms.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          let activeCount = 0;
+          for (const f of kFarms) {
+            if (f.account.data.length >= 424 && readU128LE(f.account.data, 408) > 0n) activeCount++;
+          }
+          deepProtocolPositions.push({
+            protocol: "Kamino Farms",
+            category: "staking",
+            pdaAddress: kFarms[0].pubkey.toBase58(),
+            details: `${kFarms.length} farm UserState(s) (${activeCount} active) · ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: 0,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: rentSol * solPriceUsd,
+            url: "https://app.kamino.finance",
+          });
+        }
+
+        if (solendAccs.length > 0) {
+          const rentSol = solendAccs.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          let netUsd = 0;
+          for (const s of solendAccs) {
+            if (s.account.data.length >= 106) {
+              const dep = Number(readU128LE(s.account.data, 74)) / 1e18;
+              const bor = Number(readU128LE(s.account.data, 90)) / 1e18;
+              if (Number.isFinite(dep - bor)) netUsd += Math.max(0, dep - bor);
+            }
+          }
+          deepProtocolPositions.push({
+            protocol: "Save (Solend)",
+            category: "perp_dex",
+            pdaAddress: solendAccs[0].pubkey.toBase58(),
+            details: `${solendAccs.length} obligation(s), net $${netUsd.toFixed(2)} + ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: netUsd,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: netUsd + rentSol * solPriceUsd,
+            url: "https://save.finance",
+          });
+        }
+
+        if (jPerpsAccs.length > 0) {
+          const rentSol = jPerpsAccs.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          let collUsd = 0;
+          for (const p of jPerpsAccs) {
+            if (p.account.data.length >= 177) {
+              collUsd += Number(Buffer.from(p.account.data).readBigUInt64LE(169)) / 1e6;
+            }
+          }
+          deepProtocolPositions.push({
+            protocol: "Jupiter Perps",
+            category: "perp_dex",
+            pdaAddress: jPerpsAccs[0].pubkey.toBase58(),
+            details: `${jPerpsAccs.length} position PDA(s), $${collUsd.toFixed(2)} collateral + ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: collUsd,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: collUsd + rentSol * solPriceUsd,
+            url: "https://jup.ag/perps",
+          });
+        }
+
+        if (rayStakeAccs.length > 0) {
+          const rentSol = rayStakeAccs.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          let totalRay = 0;
+          for (const r of rayStakeAccs) {
+            if (r.account.data.length >= 80) {
+              totalRay += Number(Buffer.from(r.account.data).readBigUInt64LE(72)) / 1e6;
+            }
+          }
+          const usd = totalRay * rayPrice;
+          deepProtocolPositions.push({
+            protocol: "Raydium Staking",
+            category: "staking",
+            pdaAddress: rayStakeAccs[0].pubkey.toBase58(),
+            details: `${totalRay.toFixed(4)} RAY staked ($${usd.toFixed(2)}) + ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: usd,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: usd + rentSol * solPriceUsd,
+            url: "https://raydium.io/staking/",
+          });
+        }
+
+        if (driftIfAccs.length > 0) {
+          const rentSol = driftIfAccs.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          let estUsd = 0;
+          const parts: string[] = [];
+          for (const d of driftIfAccs) {
+            const b = Buffer.from(d.account.data);
+            const mkt = b.readUInt16LE(120);
+            const shares = readU128LE(b, 40);
+            const wVal = Number(b.readBigUInt64LE(96));
+            if (mkt === 15) {
+              const amt = (wVal || Number(shares)) / 1e6;
+              estUsd += amt * driftPrice;
+              parts.push(`${amt.toFixed(2)} DRIFT`);
+            } else if (mkt === 0) {
+              const amt = (wVal || Number(shares)) / 1e6;
+              estUsd += amt;
+              parts.push(`${amt.toFixed(2)} USDC`);
+            } else if (shares > 0n) {
+              parts.push(`market#${mkt} staked`);
+            }
+          }
+          deepProtocolPositions.push({
+            protocol: "Drift Insurance Fund",
+            category: "staking",
+            pdaAddress: driftIfAccs[0].pubkey.toBase58(),
+            details: `${parts.join(", ") || "IF account"} · ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: estUsd,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: estUsd + rentSol * solPriceUsd,
+            url: "https://app.drift.trade/earn/insurance-fund-staking",
+          });
+        }
+
+        if (metFarms.length > 0) {
+          const rentSol = metFarms.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          deepProtocolPositions.push({
+            protocol: "Meteora Farms",
+            category: "staking",
+            pdaAddress: metFarms[0].pubkey.toBase58(),
+            details: `${metFarms.length} farm user(s) · ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: 0,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: rentSol * solPriceUsd,
+            url: "https://app.meteora.ag",
+          });
+        }
+
+        if (metAlpha.length > 0) {
+          const rentSol = metAlpha.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          deepProtocolPositions.push({
+            protocol: "Meteora Alpha Vault",
+            category: "escrow",
+            pdaAddress: metAlpha[0].pubkey.toBase58(),
+            details: `${metAlpha.length} vault escrow(s) · ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: 0,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: rentSol * solPriceUsd,
+            url: "https://app.meteora.ag",
+          });
+        }
+
+        if (phxSeats.length > 0) {
+          const rentSol = phxSeats.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          deepProtocolPositions.push({
+            protocol: "Phoenix DEX Seats",
+            category: "legacy_dex",
+            pdaAddress: phxSeats[0].pubkey.toBase58(),
+            details: `${phxSeats.length} DEX seat(s) · ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: 0,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: rentSol * solPriceUsd,
+            url: "https://app.phoenix.trade",
+          });
+        }
+
+        if (phxPerps.length > 0) {
+          const rentSol = phxPerps.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          let marginUsd = 0;
+          for (const p of phxPerps) {
+            if (p.account.data.length >= 312) {
+              const raw = Number(Buffer.from(p.account.data).readBigInt64LE(304));
+              if (raw > 0 && raw < 1e12) marginUsd += raw / 1e6;
+            }
+          }
+          deepProtocolPositions.push({
+            protocol: "Phoenix Perps (Eternal/Ember)",
+            category: "perp_dex",
+            pdaAddress: phxPerps[0].pubkey.toBase58(),
+            details: `${phxPerps.length} account(s), ~$${marginUsd.toFixed(2)} margin + ${rentSol.toFixed(5)} SOL rent`,
+            tokenUsd: marginUsd,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: marginUsd + rentSol * solPriceUsd,
+            url: "https://app.phoenix.trade",
+          });
+        }
+
+        if (coreNfts.length > 0) {
+          const rentSol = coreNfts.reduce((s, a) => s + a.account.lamports, 0) / LAMPORTS_PER_SOL;
+          deepProtocolPositions.push({
+            protocol: "Metaplex Core NFTs",
+            category: "escrow",
+            pdaAddress: coreNfts[0].pubkey.toBase58(),
+            details: `${coreNfts.length} Core NFT(s) holding ${rentSol.toFixed(4)} SOL rent (verify bids before burning)`,
+            tokenUsd: 0,
+            rentSol,
+            rentUsd: rentSol * solPriceUsd,
+            totalUsd: rentSol * solPriceUsd,
+            url: `https://magiceden.io/u/${address}`,
+          });
+        }
       }
 
-      return { meStakes, pythStakes, legacyOpenOrders };
+      return { meStakes, pythStakes, legacyOpenOrders, deepProtocolPositions };
     })(),
     runDeep ? runSolanaActivityArchaeology(address, archiveRpc) : Promise.resolve(null),
   ]);
@@ -633,7 +1194,12 @@ export async function scanSolanaAddress(
   }
 
   const { lamports, accounts: rawAccounts } = holdings;
-  const { meStakes, pythStakes: deepPythStakes, legacyOpenOrders: deepOpenOrders } = deepExtras;
+  const {
+    meStakes,
+    pythStakes: deepPythStakes,
+    legacyOpenOrders: deepOpenOrders,
+    deepProtocolPositions,
+  } = deepExtras;
   const pythStakes =
     freeOpenBookOrders.pythStakes.length > 0 ? freeOpenBookOrders.pythStakes : deepPythStakes;
   const pythStakedTokens = freeOpenBookOrders.pythStakedTokens || 0;
@@ -647,7 +1213,13 @@ export async function scanSolanaAddress(
   const solUsdValue = solBalance * solPriceUsd;
 
   // Assemble all discovered staking, Perp DEX & Escrow positions
-  const protocolPositions: SolanaProtocolPosition[] = [...nativeStakes];
+  const protocolPositions: SolanaProtocolPosition[] = [
+    ...nativeStakes,
+    ...freeHttpDefi,
+    ...orderlySolPositions,
+    ...(eclipsePos ? [eclipsePos] : []),
+    ...deepProtocolPositions,
+  ];
 
   // 1. BONK Rewards Staking (nonces 0..2)
   for (let idx = 0; idx < bonkReceipts.length; idx++) {
@@ -741,18 +1313,43 @@ export async function scanSolanaAddress(
     });
   }
 
+  // 4B. Drift Subaccount #1 (if present)
+  if (pdaInfos[14]) {
+    const rentSol = pdaInfos[14].lamports / LAMPORTS_PER_SOL;
+    const rentUsd = rentSol * solPriceUsd;
+    protocolPositions.push({
+      protocol: "Drift Protocol Subaccount #1",
+      category: "perp_dex",
+      pdaAddress: driftSub1.toBase58(),
+      details: `${rentSol.toFixed(5)} SOL reclaimable subaccount rent`,
+      tokenUsd: 0,
+      rentSol,
+      rentUsd,
+      totalUsd: rentUsd,
+      url: "https://app.drift.trade/overview/balances",
+    });
+  }
+
   // 5. Fragmetric / Zeta / Wormhole / Pyth / Escrows / Serum-OpenBook
-  if (pdaInfos[5]) {
-    const rentSol = pdaInfos[5].lamports / LAMPORTS_PER_SOL;
+  if (pdaInfos[5] || pdaInfos[15]) {
+    const rentSol =
+      ((pdaInfos[5]?.lamports || 0) + (pdaInfos[15]?.lamports || 0)) / LAMPORTS_PER_SOL;
+    let trackedFragSol = 0;
+    if (pdaInfos[5]?.data && pdaInfos[5].data.length >= 83) {
+      trackedFragSol = Number(Buffer.from(pdaInfos[5].data).readBigUInt64LE(75)) / 1e9;
+    }
+    const tokenUsd = trackedFragSol * solPriceUsd;
     protocolPositions.push({
       protocol: "Fragmetric Restaking",
       category: "staking",
-      pdaAddress: fragFund.toBase58(),
-      details: `Active Fragmetric fund PDA (${rentSol.toFixed(5)} SOL rent)`,
-      tokenUsd: 0,
+      pdaAddress: (pdaInfos[5] ? fragFund : fragReward).toBase58(),
+      details: `${
+        trackedFragSol > 0.0001 ? `${trackedFragSol.toFixed(5)} fragSOL tracked · ` : ""
+      }${rentSol.toFixed(5)} SOL PDA rent`,
+      tokenUsd,
       rentSol,
       rentUsd: rentSol * solPriceUsd,
-      totalUsd: rentSol * solPriceUsd,
+      totalUsd: tokenUsd + rentSol * solPriceUsd,
       url: "https://app.fragmetric.xyz",
     });
   }
@@ -888,8 +1485,13 @@ export async function scanSolanaAddress(
       protectedReason = "NFT / Collectible (decimals=0, qty=1) — locked by default";
     } else if (tokenUsdValue >= 0.25) {
       category = "liquid_token";
-    } else {
+    } else if (priceUsd > 0) {
       category = "dust_burnable";
+    } else {
+      // Price API returned no live quote (could be an unindexed DeFi LP receipt, memecoin, or spam):
+      // strictly isolate from auto-burnable dust so real tokens are NEVER accidentally burned!
+      category = "unpriced_token";
+      protectedReason = "Unpriced token — verify on Solscan before burning";
     }
 
     return {
@@ -915,7 +1517,8 @@ export async function scanSolanaAddress(
     empty_ata: 0,
     dust_burnable: 1,
     liquid_token: 2,
-    nft_protected: 3,
+    unpriced_token: 3,
+    nft_protected: 4,
   };
   accounts.sort((a, b) => {
     if (order[a.category] !== order[b.category]) return order[a.category] - order[b.category];
@@ -924,6 +1527,7 @@ export async function scanSolanaAddress(
 
   const emptyAtas = accounts.filter((a) => a.category === "empty_ata");
   const burnableDust = accounts.filter((a) => a.category === "dust_burnable");
+  const unpricedTokens = accounts.filter((a) => a.category === "unpriced_token");
   const liquidTokens = accounts.filter((a) => a.category === "liquid_token");
   const protectedNfts = accounts.filter((a) => a.category === "nft_protected");
 
@@ -971,6 +1575,7 @@ export async function scanSolanaAddress(
     totalTokenAccounts: accounts.length,
     emptyAtaCount: emptyAtas.length,
     burnableDustCount: burnableDust.length,
+    unpricedTokenCount: unpricedTokens.length,
     liquidTokenCount: liquidTokens.length,
     protectedNftCount: protectedNfts.length,
     reclaimableRentSol,

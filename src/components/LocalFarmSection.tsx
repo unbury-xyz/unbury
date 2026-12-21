@@ -354,7 +354,7 @@ export function LocalFarmSection() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `dustzero-farm-${report.mode}-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `unbury-farm-${report.mode}-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -376,14 +376,14 @@ export function LocalFarmSection() {
     return (
       <div id="open-source-audit" className="max-w-3xl mx-auto space-y-8 dz-fade-up">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/[0.09] bg-white/[0.025] text-[11px] font-mono text-zinc-400">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/[0.09] bg-white/[0.025] text-[11px] font-mono text-indigo-100/82">
             <Lock className="w-3.5 h-3.5 text-emerald-400" />
             <span>100% Local · Keys never touch any web server</span>
           </div>
           <h2 className="font-display text-2xl font-semibold text-white tracking-tight">
             Multi-Wallet Batch Studio (Up to 50 Wallets)
           </h2>
-          <p className="text-sm text-zinc-400 leading-relaxed">
+          <p className="text-sm text-indigo-100/82 leading-relaxed">
             Run Unbury locally on your own Mac, Windows, or Linux machine to unlock the visual
             auto-sweep studio — zero browser popups, full DeFi auto-withdraw, Jupiter SPL→SOL swaps,
             Relay/Gas.zip/LI.FI bridging, Starknet Paymaster + Layerswap, and AES-256-GCM vault
@@ -414,23 +414,23 @@ export function LocalFarmSection() {
                 <Icon className="w-3.5 h-3.5 text-emerald-400" />
                 <span>{title}</span>
               </div>
-              <p className="text-xs text-zinc-400 leading-relaxed">{desc}</p>
+              <p className="text-xs text-indigo-100/82 leading-relaxed">{desc}</p>
             </div>
           ))}
         </div>
 
         <div className="dz-surface rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between text-xs font-mono text-zinc-500">
+          <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between text-xs font-mono text-indigo-200/70">
             <span>Launch Local Farm Studio (127.0.0.1 only)</span>
             <button
               onClick={copySnippet}
-              className="text-zinc-400 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+              className="text-indigo-100/82 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? "Copied" : "Copy"}</span>
             </button>
           </div>
-          <pre className="p-4 overflow-x-auto text-xs font-mono leading-relaxed text-zinc-300">
+          <pre className="p-4 overflow-x-auto text-xs font-mono leading-relaxed text-slate-200">
             <code>{LOCAL_SETUP_SNIPPET}</code>
           </pre>
         </div>
@@ -447,8 +447,8 @@ export function LocalFarmSection() {
               ["src/lib/farm-local.ts", "Strict 127.0.0.1 loopback + DUSTZERO_LOCAL_MODE=1 guard"],
             ].map(([file, desc]) => (
               <div key={file} className="px-5 py-3 flex flex-wrap justify-between gap-2">
-                <code className="font-mono text-zinc-200">{file}</code>
-                <span className="text-zinc-500">{desc}</span>
+                <code className="font-mono text-slate-100">{file}</code>
+                <span className="text-indigo-200/70">{desc}</span>
               </div>
             ))}
           </div>
@@ -483,7 +483,7 @@ export function LocalFarmSection() {
           <h2 className="font-display text-2xl font-semibold text-white tracking-tight">
             Multi-Wallet Auto-Sweep Engine
           </h2>
-          <p className="text-xs text-zinc-400 max-w-2xl">
+          <p className="text-xs text-indigo-100/82 max-w-2xl">
             Full automated cycle across 7 ecosystems: DeFi withdraw, wrapped unwrap, Jupiter SPL→SOL,
             Solana rent close, EVM Relay/Gas.zip/LI.FI consolidation, Starknet Paymaster + Layerswap,
             Sui, Aptos, Cosmos &amp; Ordinals-safe BTC.
@@ -494,7 +494,7 @@ export function LocalFarmSection() {
           <button
             type="button"
             onClick={downloadReport}
-            className="h-8 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export Report JSON</span>
@@ -509,10 +509,10 @@ export function LocalFarmSection() {
           <CornerTicks />
           <div className="px-5 py-3.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-zinc-400" />
+              <KeyRound className="w-4 h-4 text-indigo-100/82" />
               <span className="text-xs font-medium text-white">01 · Local Seed / Key Vault</span>
             </div>
-            <span className="text-[11px] font-mono text-zinc-500">
+            <span className="text-[11px] font-mono text-indigo-200/70">
               BIP-39 · EVM · SOL · Sui · Aptos · WIF · starknet:0xAddr:0xKey
             </span>
           </div>
@@ -524,7 +524,7 @@ export function LocalFarmSection() {
               onChange={(e) => setKeysText(e.target.value)}
               placeholder="Paste 12/24-word seeds or private keys (one per line) — stays strictly on 127.0.0.1..."
               spellCheck={false}
-              className="w-full rounded-lg bg-[#070709] border border-white/[0.09] px-3.5 py-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 resize-y"
+              className="w-full rounded-lg bg-[#050714] border border-white/[0.09] px-3.5 py-2.5 font-mono text-xs text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/25 resize-y"
             />
 
             {/* AES-256-GCM Password Controls */}
@@ -534,13 +534,13 @@ export function LocalFarmSection() {
                 value={vaultPassword}
                 onChange={(e) => setVaultPassword(e.target.value)}
                 placeholder="Vault password (8+ chars, AES-256-GCM)"
-                className="flex-1 min-w-[180px] h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/25"
+                className="flex-1 min-w-[180px] h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] text-xs font-mono text-slate-100 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/25"
               />
               <button
                 type="button"
                 onClick={handleSaveVault}
                 disabled={!keysText.trim() || vaultPassword.length < 8}
-                className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 text-xs text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 text-xs text-slate-100 inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
                 <Lock className="w-3 h-3" />
                 <span>Encrypt &amp; Save</span>
@@ -560,7 +560,7 @@ export function LocalFarmSection() {
                     type="button"
                     onClick={handleDeleteVault}
                     title="Delete saved encrypted vault file"
-                    className="h-8 w-8 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-zinc-500 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                    className="h-8 w-8 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-indigo-200/70 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -573,14 +573,14 @@ export function LocalFarmSection() {
                 type="button"
                 onClick={() => handlePreview()}
                 disabled={previewLoading || !keysText.trim()}
-                className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 disabled:bg-[#152048] disabled:text-indigo-300/45 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
                 {previewLoading && <Loader2 className="w-3 h-3 animate-spin" />}
                 <span>Derive &amp; Preview Public Addresses</span>
               </button>
 
               {previewWallets.length > 0 && (
-                <span className="text-[11px] font-mono text-zinc-400">
+                <span className="text-[11px] font-mono text-indigo-100/82">
                   {previewWallets.length} entries → {derivedStats.evm} EVM · {derivedStats.sol} SOL ·{" "}
                   {derivedStats.sn} STRK · {derivedStats.alt} Alt ({protectedList.length} locked)
                 </span>
@@ -605,10 +605,10 @@ export function LocalFarmSection() {
                       className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono"
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="text-zinc-300 font-medium">{w.label}</span>
-                        {primaryEvm && <span className="text-zinc-500">EVM {shortAddr(primaryEvm, 6, 4)}</span>}
-                        {primarySol && <span className="text-zinc-500">SOL {shortAddr(primarySol, 5, 4)}</span>}
-                        {primarySn && <span className="text-zinc-500">STRK {shortAddr(primarySn, 6, 4)}</span>}
+                        <span className="text-slate-200 font-medium">{w.label}</span>
+                        {primaryEvm && <span className="text-indigo-200/70">EVM {shortAddr(primaryEvm, 6, 4)}</span>}
+                        {primarySol && <span className="text-indigo-200/70">SOL {shortAddr(primarySol, 5, 4)}</span>}
+                        {primarySn && <span className="text-indigo-200/70">STRK {shortAddr(primarySn, 6, 4)}</span>}
                       </div>
                       {mainAddrs.length > 0 && (
                         <button
@@ -626,7 +626,7 @@ export function LocalFarmSection() {
                           className={`px-2 py-0.5 rounded text-[10px] cursor-pointer transition ${
                             allLocked
                               ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
-                              : "bg-white/[0.04] text-zinc-500 hover:text-zinc-200"
+                              : "bg-white/[0.04] text-indigo-200/70 hover:text-white"
                           }`}
                         >
                           {allLocked ? "Protected Main" : "Protect"}
@@ -650,7 +650,7 @@ export function LocalFarmSection() {
 
             <div className="p-4 space-y-3 text-xs">
               <div className="space-y-1">
-                <label className="text-[11px] font-mono text-zinc-400">
+                <label className="text-[11px] font-mono text-indigo-100/82">
                   EVM Collector (EOA / Main Wallet — NOT direct exchange for bridges)
                 </label>
                 <input
@@ -658,7 +658,7 @@ export function LocalFarmSection() {
                   value={evmCollector}
                   onChange={(e) => setEvmCollector(e.target.value)}
                   placeholder="0x..."
-                  className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25"
+                  className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/25"
                 />
               </div>
 
@@ -666,7 +666,7 @@ export function LocalFarmSection() {
                 <select
                   value={targetChain}
                   onChange={(e) => setTargetChain(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-200"
+                  className="h-8 px-2.5 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-100"
                 >
                   <option value="arbitrum">Target: Arbitrum</option>
                   <option value="base">Target: Base</option>
@@ -675,7 +675,7 @@ export function LocalFarmSection() {
                 <select
                   value={targetToken}
                   onChange={(e) => setTargetToken(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-200"
+                  className="h-8 px-2.5 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-100"
                 >
                   <option value="ETH">Receive: ETH</option>
                   <option value="USDC">Receive: USDC</option>
@@ -683,20 +683,20 @@ export function LocalFarmSection() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-mono text-zinc-400">Solana Collector</label>
+                <label className="text-[11px] font-mono text-indigo-100/82">Solana Collector</label>
                 <input
                   type="text"
                   value={solCollector}
                   onChange={(e) => setSolCollector(e.target.value)}
                   placeholder="Solana address (base58)..."
-                  className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25"
+                  className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/25"
                 />
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowAltCollectors((v) => !v)}
-                className="text-[11px] font-mono text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                className="text-[11px] font-mono text-indigo-100/82 hover:text-white inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>Alt-chain collectors (Sui, Aptos, BTC, Cosmos)</span>
                 <ChevronDown className={`w-3 h-3 transition-transform ${showAltCollectors ? "rotate-180" : ""}`} />
@@ -709,28 +709,28 @@ export function LocalFarmSection() {
                     value={suiCollector}
                     onChange={(e) => setSuiCollector(e.target.value)}
                     placeholder="Sui collector (0x...)"
-                    className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-200 placeholder:text-zinc-600"
+                    className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-100 placeholder:text-indigo-300/50"
                   />
                   <input
                     type="text"
                     value={aptCollector}
                     onChange={(e) => setAptCollector(e.target.value)}
                     placeholder="Aptos collector (0x...)"
-                    className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-200 placeholder:text-zinc-600"
+                    className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-100 placeholder:text-indigo-300/50"
                   />
                   <input
                     type="text"
                     value={btcCollector}
                     onChange={(e) => setBtcCollector(e.target.value)}
                     placeholder="Bitcoin collector (bc1q...)"
-                    className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-200 placeholder:text-zinc-600"
+                    className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-100 placeholder:text-indigo-300/50"
                   />
                   <input
                     type="text"
                     value={cosmosAtomCollector}
                     onChange={(e) => setCosmosAtomCollector(e.target.value)}
                     placeholder="Cosmos Hub collector (cosmos1...)"
-                    className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.09] font-mono text-xs text-zinc-200 placeholder:text-zinc-600"
+                    className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.09] font-mono text-xs text-slate-100 placeholder:text-indigo-300/50"
                   />
                 </div>
               )}
@@ -743,30 +743,30 @@ export function LocalFarmSection() {
                   { label: "Burn <$0.01 Solana spam dust (NFTs locked)", checked: burnDust, set: setBurnDust },
                 ].map((opt) => (
                   <div key={opt.label} className="flex items-center justify-between gap-2">
-                    <span className="text-zinc-300 text-[11px]">{opt.label}</span>
+                    <span className="text-slate-200 text-[11px]">{opt.label}</span>
                     <Switch
                       checked={opt.checked}
                       onCheckedChange={(v) => opt.set(Boolean(v))}
                       className={`relative w-7 h-4 rounded-full p-0.5 transition-colors inline-flex items-center cursor-pointer ${
-                        opt.checked ? "bg-white justify-end" : "bg-zinc-800 border border-white/10 justify-start"
+                        opt.checked ? "bg-white justify-end" : "bg-[#152048] border border-white/10 justify-start"
                       }`}
                     >
                       <SwitchThumb
-                        className={`block w-3 h-3 rounded-full ${opt.checked ? "bg-zinc-950" : "bg-zinc-400"}`}
+                        className={`block w-3 h-3 rounded-full ${opt.checked ? "bg-[#060a1c]" : "bg-indigo-300/70"}`}
                       />
                     </Switch>
                   </div>
                 ))}
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-zinc-400 text-[11px] font-mono">Min sweep threshold (USD)</span>
+                  <span className="text-indigo-100/82 text-[11px] font-mono">Min sweep threshold (USD)</span>
                   <input
                     type="number"
                     step="0.05"
                     min="0.05"
                     value={minUsd}
                     onChange={(e) => setMinUsd(e.target.value)}
-                    className="w-20 h-7 px-2 rounded bg-[#070709] border border-white/[0.1] font-mono text-xs text-right text-zinc-100"
+                    className="w-20 h-7 px-2 rounded bg-[#050714] border border-white/[0.1] font-mono text-xs text-right text-slate-50"
                   />
                 </div>
               </div>
@@ -774,12 +774,12 @@ export function LocalFarmSection() {
           </div>
 
           {/* 3 Run Buttons */}
-          <div className="p-4 border-t border-white/[0.07] bg-[#0a0a0d] flex flex-wrap items-center gap-2">
+          <div className="p-4 border-t border-white/[0.07] bg-[#080d22] flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => startFarmRun("scan")}
               disabled={running || !keysText.trim()}
-              className="flex-1 h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 text-xs text-zinc-100 font-medium cursor-pointer disabled:cursor-not-allowed"
+              className="flex-1 h-9 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 text-xs text-slate-50 font-medium cursor-pointer disabled:cursor-not-allowed"
             >
               1. Scan
             </button>
@@ -787,7 +787,7 @@ export function LocalFarmSection() {
               type="button"
               onClick={() => startFarmRun("dry-run")}
               disabled={running || !keysText.trim()}
-              className="flex-1 h-9 px-3 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+              className="flex-1 h-9 px-3 rounded-lg bg-white hover:bg-cyan-50 disabled:bg-[#152048] disabled:text-indigo-300/45 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
             >
               {running && runMode === "dry-run" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>2. Dry-Run</span>
@@ -809,7 +809,7 @@ export function LocalFarmSection() {
                   setConfirmOpen(true);
                 }}
                 disabled={!keysText.trim()}
-                className="h-9 px-3.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                className="h-9 px-3.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
                 <Play className="w-3 h-3" />
                 <span>3. Sweep All</span>
@@ -836,10 +836,10 @@ export function LocalFarmSection() {
                     key={p}
                     className={`px-2 py-0.5 rounded uppercase ${
                       active
-                        ? "bg-white text-zinc-950 font-semibold"
+                        ? "bg-white text-slate-950 font-semibold"
                         : done
                           ? "bg-emerald-500/15 text-emerald-400"
-                          : "bg-white/[0.03] text-zinc-600"
+                          : "bg-white/[0.03] text-indigo-200/58"
                     }`}
                   >
                     {p}
@@ -847,7 +847,7 @@ export function LocalFarmSection() {
                 );
               })}
             </div>
-            <span className="text-[11px] font-mono text-zinc-400">
+            <span className="text-[11px] font-mono text-indigo-100/82">
               {running ? phaseLabel : report ? `Completed (${report.mode})` : ""}
             </span>
           </div>
@@ -862,11 +862,11 @@ export function LocalFarmSection() {
           {/* Metric Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-white/[0.07] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07] font-mono">
             <div className="px-5 py-3">
-              <div className="text-[11px] text-zinc-500">Found</div>
+              <div className="text-[11px] text-indigo-200/70">Found</div>
               <div className="text-lg text-white font-semibold tabular-nums">${foundUsd.toFixed(2)}</div>
             </div>
             <div className="px-5 py-3">
-              <div className="text-[11px] text-zinc-500">
+              <div className="text-[11px] text-indigo-200/70">
                 {runMode === "execute" ? "Swept On-Chain" : "Planned Recovery"}
               </div>
               <div className="text-lg text-emerald-400 font-semibold tabular-nums">
@@ -874,13 +874,13 @@ export function LocalFarmSection() {
               </div>
             </div>
             <div className="px-5 py-3">
-              <div className="text-[11px] text-zinc-500">Est. Network/Bridge Fees</div>
-              <div className="text-lg text-zinc-300 font-semibold tabular-nums">${feesUsd.toFixed(2)}</div>
+              <div className="text-[11px] text-indigo-200/70">Est. Network/Bridge Fees</div>
+              <div className="text-lg text-slate-200 font-semibold tabular-nums">${feesUsd.toFixed(2)}</div>
             </div>
             <div className="px-5 py-3">
-              <div className="text-[11px] text-zinc-500">Actions / Errors</div>
-              <div className="text-lg text-zinc-100 font-semibold tabular-nums">
-                {actions.length} <span className={errorsCount > 0 ? "text-rose-400" : "text-zinc-500"}>/ {errorsCount}</span>
+              <div className="text-[11px] text-indigo-200/70">Actions / Errors</div>
+              <div className="text-lg text-slate-50 font-semibold tabular-nums">
+                {actions.length} <span className={errorsCount > 0 ? "text-rose-400" : "text-indigo-200/70"}>/ {errorsCount}</span>
               </div>
             </div>
           </div>
@@ -889,7 +889,7 @@ export function LocalFarmSection() {
           {actions.length > 0 ? (
             <div className="overflow-x-auto max-h-96 overflow-y-auto">
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-[#101014] border-b border-white/[0.06] text-zinc-500">
+                <thead className="sticky top-0 bg-[#101014] border-b border-white/[0.06] text-indigo-200/70">
                   <tr>
                     <th className="py-2.5 px-4 font-medium">Status</th>
                     <th className="py-2.5 px-3 font-medium">Chain</th>
@@ -912,25 +912,25 @@ export function LocalFarmSection() {
                                 ? "bg-sky-500/20 text-sky-300"
                                 : a.status === "ERROR"
                                   ? "bg-rose-500/20 text-rose-300"
-                                  : "bg-white/[0.05] text-zinc-500"
+                                  : "bg-white/[0.05] text-indigo-200/70"
                           }`}
                         >
                           {a.status}
                         </span>
                       </td>
-                      <td className="py-2 px-3 text-zinc-200">{a.chain}</td>
-                      <td className="py-2 px-3 text-zinc-400">{shortAddr(a.address, 6, 4)}</td>
-                      <td className="py-2 px-3 text-zinc-200">
-                        {a.kind} · <span className="text-zinc-400">{a.symbol}</span>
+                      <td className="py-2 px-3 text-slate-100">{a.chain}</td>
+                      <td className="py-2 px-3 text-indigo-100/82">{shortAddr(a.address, 6, 4)}</td>
+                      <td className="py-2 px-3 text-slate-100">
+                        {a.kind} · <span className="text-indigo-100/82">{a.symbol}</span>
                       </td>
                       <td className="py-2 px-3 text-right text-emerald-400 tabular-nums">
                         ${a.usd.toFixed(2)}
                       </td>
-                      <td className="py-2 px-3 text-right text-zinc-500 tabular-nums">
+                      <td className="py-2 px-3 text-right text-indigo-200/70 tabular-nums">
                         ${a.feeUsd.toFixed(2)}
                       </td>
                       <td
-                        className="py-2 px-4 text-right text-zinc-400 max-w-[260px] truncate"
+                        className="py-2 px-4 text-right text-indigo-100/82 max-w-[260px] truncate"
                         title={a.reason || a.txHash || ""}
                       >
                         {a.txHash && a.explorerUrl ? (
@@ -956,7 +956,7 @@ export function LocalFarmSection() {
             </div>
           ) : (
             logs.length > 0 && (
-              <div className="p-4 font-mono text-[11px] text-zinc-400 space-y-1 max-h-48 overflow-y-auto">
+              <div className="p-4 font-mono text-[11px] text-indigo-100/82 space-y-1 max-h-48 overflow-y-auto">
                 {logs.map((l, i) => (
                   <div key={i}>{l}</div>
                 ))}
@@ -970,7 +970,7 @@ export function LocalFarmSection() {
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
         <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0e0e12] border border-emerald-500/30 p-6 space-y-4 text-zinc-100 focus:outline-none">
+          <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0b1026] border border-emerald-500/30 p-6 space-y-4 text-slate-50 focus:outline-none">
             <CornerTicks />
             <div className="flex items-center gap-2 text-emerald-400">
               <ShieldAlert className="w-4 h-4" />
@@ -978,12 +978,12 @@ export function LocalFarmSection() {
                 Confirm Live Multi-Chain Sweep
               </DialogTitle>
             </div>
-            <DialogDescription className="text-xs text-zinc-400 leading-relaxed space-y-2">
+            <DialogDescription className="text-xs text-indigo-100/82 leading-relaxed space-y-2">
               <span className="block">
                 This will sign and broadcast real transactions locally from your vault to your
                 configured collectors ({protectedList.length} protected addresses locked).
               </span>
-              <span className="block text-zinc-300">
+              <span className="block text-slate-200">
                 Always run <strong className="text-white">2. Dry-Run</strong> first to inspect quotes
                 and fees. Type <code className="text-emerald-400">SWEEP</code> below to proceed.
               </span>
@@ -993,10 +993,10 @@ export function LocalFarmSection() {
               value={confirmInput}
               onChange={(e) => setConfirmInput(e.target.value)}
               placeholder="Type SWEEP"
-              className="w-full h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.12] font-mono text-xs text-white focus:outline-none focus:border-emerald-400"
+              className="w-full h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.12] font-mono text-xs text-white focus:outline-none focus:border-emerald-400"
             />
             <div className="flex items-center justify-end gap-2">
-              <DialogClose className="h-8 px-3 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer">
+              <DialogClose className="h-8 px-3 rounded-lg text-xs text-indigo-100/82 hover:text-white cursor-pointer">
                 Cancel
               </DialogClose>
               <button
@@ -1006,7 +1006,7 @@ export function LocalFarmSection() {
                   setConfirmOpen(false);
                   startFarmRun("execute", "SWEEP");
                 }}
-                className="h-8 px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-zinc-950 font-semibold text-xs cursor-pointer disabled:cursor-not-allowed"
+                className="h-8 px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-slate-950 font-semibold text-xs cursor-pointer disabled:cursor-not-allowed"
               >
                 Broadcast Sweep All
               </button>

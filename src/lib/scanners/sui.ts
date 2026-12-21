@@ -27,6 +27,15 @@ interface SuiGraphqlResponse {
           };
         }>;
       };
+      allObjects?: {
+        nodes?: Array<{
+          asMoveObject?: {
+            contents?: {
+              type?: { repr?: string };
+            };
+          };
+        }>;
+      };
     } | null;
   };
 }
@@ -35,6 +44,7 @@ async function fetchSuiViaGraphql(address: string): Promise<{
   balances: Array<{ coinType: string; totalBalance: string }>;
   stakedMist: bigint;
   kioskProfitsMist: bigint;
+  protocolObjects: Array<{ type: string; count: number }>;
 } | null> {
   try {
     const query = `
@@ -56,6 +66,15 @@ async function fetchSuiViaGraphql(address: string): Promise<{
               contents { json }
             }
           }
+          allObjects: objects(first: 40) {
+            nodes {
+              asMoveObject {
+                contents {
+                  type { repr }
+                }
+              }
+            }
+          }
         }
       }
     `;
@@ -69,7 +88,7 @@ async function fetchSuiViaGraphql(address: string): Promise<{
     if (!res.ok) return null;
     const json = (await res.json()) as SuiGraphqlResponse;
     const addrNode = json?.data?.address;
-    if (!addrNode) return { balances: [], stakedMist: 0n, kioskProfitsMist: 0n };
+    if (!addrNode) return { balances: [], stakedMist: 0n, kioskProfitsMist: 0n, protocolObjects: [] };
 
     const balances = (addrNode.balances?.nodes || [])
       .filter((n) => n?.coinType?.repr && n?.totalBalance)
@@ -129,7 +148,24 @@ async function fetchSuiViaGraphql(address: string): Promise<{
       );
     }
 
-    return { balances, stakedMist, kioskProfitsMist };
+    const objMap = new Map<string, number>();
+    for (const node of addrNode.allObjects?.nodes || []) {
+      const repr = node?.asMoveObject?.contents?.type?.repr;
+      if (!repr) continue;
+      if (/^0x0*2::coin::Coin</i.test(repr) || /^0x0*3::staking_pool::StakedSui$/i.test(repr)) {
+        continue;
+      }
+      const base = repr.split("<")[0];
+      const parts = base.split("::");
+      const label = parts.length >= 3 ? `${parts[1]}::${parts[2]}` : base;
+      objMap.set(label, (objMap.get(label) || 0) + 1);
+    }
+    const protocolObjects = Array.from(objMap.entries())
+      .map(([type, count]) => ({ type, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+
+    return { balances, stakedMist, kioskProfitsMist, protocolObjects };
   } catch {
     return null;
   }
@@ -139,6 +175,7 @@ async function fetchSuiViaFallbackRpc(address: string): Promise<{
   balances: Array<{ coinType: string; totalBalance: string }>;
   stakedMist: bigint;
   kioskProfitsMist: bigint;
+  protocolObjects: Array<{ type: string; count: number }>;
 } | null> {
   const rpcCall = async <T,>(method: string): Promise<T | null> => {
     try {
@@ -172,7 +209,7 @@ async function fetchSuiViaFallbackRpc(address: string): Promise<{
       stakedMist += BigInt(s.principal || "0") + BigInt(s.estimatedReward || "0");
     }
   }
-  return { balances: bals || [], stakedMist, kioskProfitsMist: 0n };
+  return { balances: bals || [], stakedMist, kioskProfitsMist: 0n, protocolObjects: [] };
 }
 
 export async function scanSuiAddress(address: string): Promise<SuiAddressScan> {
@@ -245,6 +282,7 @@ export async function scanSuiAddress(address: string): Promise<SuiAddressScan> {
     stakedSui,
     kioskProfitsSui,
     tokens,
+    protocolObjects: data.protocolObjects || [],
     totalUsd,
     errors,
   };

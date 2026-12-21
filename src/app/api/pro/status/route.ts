@@ -4,6 +4,7 @@ import {
   PAYMENT_RAILS,
   PRO_COOKIE_NAME,
   PRO_PLAN,
+  getDynamicSolPassPrice,
   isSandboxProAllowed,
   resolveActiveProPass,
 } from "@/lib/pro-pass";
@@ -14,7 +15,10 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const cookieToken = req.cookies.get(PRO_COOKIE_NAME)?.value;
   const headerToken = req.headers.get("x-pro-token");
-  const pass = await resolveActiveProPass(cookieToken, headerToken);
+  const [pass, solPricing] = await Promise.all([
+    resolveActiveProPass(cookieToken, headerToken),
+    getDynamicSolPassPrice(),
+  ]);
 
   return NextResponse.json({
     active: Boolean(pass),
@@ -29,7 +33,7 @@ export async function GET(req: NextRequest) {
       : null,
     plan: {
       priceUsd: PRO_PLAN.priceUsd,
-      priceSol: PRO_PLAN.priceSol,
+      priceSol: solPricing.solAmount,
       credits: PRO_PLAN.credits,
       durationDays: PRO_PLAN.durationDays,
       freeMaxWallets: PRO_PLAN.freeMaxWallets,
@@ -50,6 +54,7 @@ export async function GET(req: NextRequest) {
       },
       solana_sol: {
         ...PAYMENT_RAILS.solana_sol,
+        displayAmount: `${solPricing.solAmount} SOL`,
         treasury: isTreasuryConfigured("solana") ? FEE_CONFIG.treasury.solana : null,
       },
     },

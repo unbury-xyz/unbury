@@ -36,7 +36,7 @@ export function HeaderNav({
   ];
 
   return (
-    <header className="sticky top-0 z-40 h-14 border-b border-sky-400/[0.08] bg-[#060913]/85 backdrop-blur-md">
+    <header className="sticky top-0 z-40 h-14 border-b border-sky-400/[0.08] bg-[#050714]/88 backdrop-blur-md">
       <div className="max-w-5xl mx-auto px-5 h-full grid grid-cols-[1fr_auto_1fr] items-center gap-3">
         {/* Bespoke Brand Identity (left column) */}
         <div className="flex items-center justify-start">
@@ -66,7 +66,7 @@ export function HeaderNav({
               key={t.id}
               value={t.id}
               className={`relative z-10 h-7 px-3.5 rounded-md inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                activeTab === t.id ? "text-white" : "text-zinc-500 hover:text-zinc-200"
+                activeTab === t.id ? "text-white" : "text-indigo-200/70 hover:text-white"
               }`}
             >
               <span>{t.label}</span>
@@ -99,7 +99,7 @@ export function HeaderNav({
 
           <button
             onClick={onOpenRpcModal}
-            className="h-7 px-2.5 rounded-md border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.07] text-zinc-300 hover:text-white inline-flex items-center gap-1.5 font-mono text-[11px] transition cursor-pointer whitespace-nowrap"
+            className="h-7 px-2.5 rounded-md border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.07] text-slate-200 hover:text-white inline-flex items-center gap-1.5 font-mono text-[11px] transition cursor-pointer whitespace-nowrap"
             title={
               hasByok
                 ? "Custom BYOK RPC active"
@@ -108,16 +108,16 @@ export function HeaderNav({
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                hasByok ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" : "bg-zinc-500"
+                hasByok ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" : "bg-indigo-400/60"
               }`}
             />
-            <SlidersHorizontal className="w-3 h-3 text-zinc-400" />
+            <SlidersHorizontal className="w-3 h-3 text-indigo-100/82" />
             <span className="hidden sm:inline">{hasByok ? "BYOK" : "RPC"}</span>
           </button>
 
           <button
             onClick={() => (onOpenLocalBatch ? onOpenLocalBatch() : onTabChange("empty"))}
-            className="text-zinc-400 hover:text-white transition-colors cursor-pointer"
+            className="text-indigo-100/82 hover:text-white transition-colors cursor-pointer"
             aria-label="Open source & local batch tool"
             title="MIT Open Source · Local Batch"
           >

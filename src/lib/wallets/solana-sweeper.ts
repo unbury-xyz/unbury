@@ -174,6 +174,7 @@ export async function executeSolanaBatchedReclaim(params: {
   const safeAccounts = selectedAccounts.filter((acc) => {
     if (acc.protectedReason && /frozen/i.test(acc.protectedReason)) return false;
     if (acc.category === "nft_protected" && !allowBurnNfts) return false;
+    if (acc.category === "liquid_token" || acc.category === "unpriced_token") return false;
     return true;
   });
 

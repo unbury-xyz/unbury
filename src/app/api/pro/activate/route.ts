@@ -26,7 +26,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   const ip = extractClientIp(req.headers);
-  const rl = checkRateLimit(`pro:${ip}`);
+  const rl = await checkRateLimit(`pro:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Too many requests — wait a moment." }, { status: 429 });
   }
@@ -69,7 +69,7 @@ export async function POST(req: NextRequest) {
       );
     }
     const rec = createPassRecord("local_sandbox", `sandbox_${Date.now()}`);
-    await saveProPass(rec);
+    await saveProPass(rec, true);
     const token = signPassToken(rec.passId);
     const res = NextResponse.json({ ok: true, pass: rec, backupKey: token });
     res.cookies.set(PRO_COOKIE_NAME, token, {
@@ -91,7 +91,10 @@ export async function POST(req: NextRequest) {
 
   const check = await verifyProPaymentOnChain({ rail, txHash });
   if (!check.ok) {
-    return NextResponse.json({ error: check.error || "Payment verification failed" }, { status: 400 });
+    return NextResponse.json(
+      { error: check.error || "Payment verification failed", pending: Boolean(check.pending) },
+      { status: check.pending ? 202 : 400 }
+    );
   }
 
   const rec = createPassRecord(rail, txHash);
@@ -102,7 +105,7 @@ export async function POST(req: NextRequest) {
       { status: 409 }
     );
   }
-  await saveProPass(rec);
+  await saveProPass(rec, true);
   const token = signPassToken(rec.passId);
   const res = NextResponse.json({ ok: true, pass: rec, backupKey: token });
   res.cookies.set(PRO_COOKIE_NAME, token, {

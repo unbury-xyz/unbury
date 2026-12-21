@@ -137,11 +137,11 @@ export function TurnstileGuard({ siteKey, resetNonce, onToken }: TurnstileGuardP
   }, [resetNonce]);
 
   return (
-    <div className="px-4 py-2.5 border-t border-white/[0.06] bg-[#09090c] flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
+    <div className="px-4 py-2.5 border-t border-white/[0.06] bg-[#070c1f] flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2 text-[11px] font-mono text-indigo-100/82">
         <ShieldCheck
           className={`w-3.5 h-3.5 shrink-0 ${
-            verified ? "text-emerald-400" : "text-zinc-500"
+            verified ? "text-emerald-400" : "text-indigo-200/70"
           }`}
         />
         <span>

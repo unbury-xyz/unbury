@@ -27,7 +27,7 @@ function safeBigInt(val: unknown): bigint {
  */
 export async function POST(req: NextRequest) {
   const ip = extractClientIp(req.headers);
-  const rl = checkRateLimit(`quote:${ip}`);
+  const rl = await checkRateLimit(`quote:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }
@@ -87,7 +87,7 @@ export async function POST(req: NextRequest) {
     const relayHeaders: Record<string, string> = { "content-type": "application/json" };
     if (relayApiKey) {
       relayHeaders["x-api-key"] = relayApiKey;
-      payload.referrer = FEE_CONFIG.integrators.lifi || "dustzero";
+      payload.referrer = FEE_CONFIG.integrators.lifi || "unbury";
     }
     // Relay /quote/v2 supports native keyless `appFees` baked directly into the bridge quote (0 extra popups!)
     if (isTreasuryConfigured("evm") && FEE_CONFIG.integratorFeeBps > 0) {
@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
         fromAmount: amount,
         fromAddress: user,
         toAddress: recipient,
-        integrator: FEE_CONFIG.integrators.lifi || "dustzero",
+        integrator: FEE_CONFIG.integrators.lifi || "unbury",
       });
       if (
         process.env.NEXT_PUBLIC_LIFI_INTEGRATOR?.trim() &&
@@ -199,6 +199,57 @@ export async function POST(req: NextRequest) {
       }
     } catch {
       // fall through to unified error
+    }
+
+    // 3. Automatic Micro-Dust Fallback: Gas.zip v2 (bridges sub-$2 native dust across Taiko/Gnosis/opBNB/Celo/etc.)
+    const isNativeBoth =
+      originCurrency.toLowerCase() === "0x0000000000000000000000000000000000000000" &&
+      destinationCurrency.toLowerCase() === "0x0000000000000000000000000000000000000000" &&
+      originChainId !== destinationChainId;
+    if (isNativeBoth) {
+      try {
+        const gzUrl = `https://backend.gas.zip/v2/quotes/${originChainId}/${amount}/${destinationChainId}?from=${encodeURIComponent(user)}&to=${encodeURIComponent(recipient)}`;
+        const gzRes = await fetch(gzUrl, {
+          signal: AbortSignal.timeout(7000),
+          cache: "no-store",
+        });
+        if (gzRes.ok) {
+          const gz = (await gzRes.json()) as {
+            quotes?: Array<{ usd?: number | string }>;
+            contractDepositTxn?: { to?: string; data?: string; value?: string };
+          };
+          const dep = gz?.contractDepositTxn;
+          const outUsd = Number(gz?.quotes?.[0]?.usd || 0);
+          if (dep?.to && EVM_ADDR_RE.test(dep.to) && dep.data && outUsd >= 0.03) {
+            const txVal = dep.value ? BigInt(dep.value).toString() : amount;
+            return NextResponse.json({
+              routeProvider: "gas.zip",
+              steps: [
+                {
+                  id: "deposit",
+                  kind: "transaction",
+                  items: [
+                    {
+                      data: {
+                        to: dep.to,
+                        data: dep.data,
+                        value: txVal,
+                      },
+                    },
+                  ],
+                },
+              ],
+              details: {
+                currencyOut: {
+                  amountUsd: outUsd,
+                },
+              },
+            });
+          }
+        }
+      } catch {
+        // fall through to unified error
+      }
     }
 
     return NextResponse.json(

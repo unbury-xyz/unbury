@@ -82,7 +82,7 @@ const PRIORITY_STYLE: Record<
   },
   dust_skip: {
     label: "Low Value",
-    badge: "border-slate-500/30 bg-slate-500/10 text-slate-400",
+    badge: "border-slate-500/30 bg-slate-500/10 text-indigo-100/82",
     dot: "bg-slate-400",
   },
 };
@@ -98,7 +98,7 @@ const RISK_STYLE = {
   },
   dust_or_router: {
     label: "Router / Dust",
-    cls: "border-slate-600/40 bg-slate-500/10 text-slate-400",
+    cls: "border-slate-600/40 bg-slate-500/10 text-indigo-100/82",
   },
   needs_check: {
     label: "Needs Check",
@@ -162,7 +162,7 @@ export function RecoveryAdvisorCard({
                 </span>
               )}
               {report.priorityActions.length > 0 && (
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-indigo-100/82">
                   {report.priorityActions.length}{" "}
                   {report.priorityActions.length === 1 ? "step" : "steps"} prioritized
                 </span>
@@ -201,12 +201,12 @@ export function RecoveryAdvisorCard({
                         <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
                         {st.label}
                       </span>
-                      <span className="font-mono text-[10px] text-slate-500 uppercase">
+                      <span className="font-mono text-[10px] text-indigo-200/70 uppercase">
                         {item.ecosystem}
                       </span>
                       <span className="text-xs font-medium text-white">{item.title}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">{item.guidance}</p>
+                    <p className="text-[11px] text-indigo-100/82 leading-relaxed">{item.guidance}</p>
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
@@ -263,7 +263,7 @@ export function RecoveryAdvisorCard({
                 <Bot className="w-3.5 h-3.5 text-sky-400" />
                 <span>Genesis–2026 Contract Triage ({report.contractVerdicts.length})</span>
               </div>
-              <span className="font-mono text-[10px] text-slate-500">
+              <span className="font-mono text-[10px] text-indigo-200/70">
                 {report.mode === "deepseek_ai"
                   ? `Analyzed by ${report.model || "DeepSeek"}`
                   : "On-chain Sourcify & balanceOf check"}
@@ -283,7 +283,7 @@ export function RecoveryAdvisorCard({
                         <span className="text-xs font-medium text-white truncate block">
                           {v.protocolName}
                         </span>
-                        <span className="font-mono text-[10px] text-slate-500">
+                        <span className="font-mono text-[10px] text-indigo-200/70">
                           {v.chain} · {shortAddr(v.address, 6, 5)}
                         </span>
                       </div>
@@ -293,7 +293,7 @@ export function RecoveryAdvisorCard({
                         {risk.label}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-snug">{v.summary}</p>
+                    <p className="text-[11px] text-indigo-100/82 leading-snug">{v.summary}</p>
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <span className="text-[11px] text-sky-300/90">{v.action}</span>
                       {v.explorerUrl && (
@@ -301,7 +301,7 @@ export function RecoveryAdvisorCard({
                           href={v.explorerUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-[10px] font-mono text-slate-400 hover:text-white inline-flex items-center gap-0.5 shrink-0"
+                          className="text-[10px] font-mono text-indigo-100/82 hover:text-white inline-flex items-center gap-0.5 shrink-0"
                         >
                           <span>Explorer</span>
                           <ArrowUpRight className="w-3 h-3" />
@@ -340,11 +340,11 @@ export function RecoveryAdvisorCard({
             <span className="font-medium text-slate-200">
               Where else could forgotten funds hide?
             </span>
-            <span className="hidden sm:inline text-slate-500">
+            <span className="hidden sm:inline text-indigo-200/70">
               TG trading bots, extra accounts, CEX dust
             </span>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0 font-mono text-[11px] text-slate-400">
+          <div className="flex items-center gap-2.5 shrink-0 font-mono text-[11px] text-indigo-100/82">
             <span>
               {checkedCount}/{OFFWALLET_SPOTS.length} checked
             </span>
@@ -388,7 +388,7 @@ export function RecoveryAdvisorCard({
                     >
                       {spot.title}
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-snug">{spot.desc}</p>
+                    <p className="text-[11px] text-indigo-100/82 leading-snug">{spot.desc}</p>
                   </div>
                 </button>
               );

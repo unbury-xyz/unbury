@@ -1,5 +1,7 @@
 /**
  * Live token price oracle with 60s in-memory cache across all 7 ecosystems.
+ * Includes CoinGecko + 1Click + Jupiter v3 + DexScreener liquidity-guarded fallback
+ * so real Solana SPL tokens / LSTs are NEVER mispriced at $0 and misclassified as burnable dust.
  */
 
 interface PriceCache {
@@ -44,6 +46,11 @@ const FALLBACK_PRICES: Record<string, number> = {
   "ekubo-protocol": 0.3,
   lords: 0.05,
   nostra: 0.03,
+  zetachain: 0.25,
+  raydium: 1.5,
+  "drift-protocol": 0.45,
+  "berachain-bera": 2.0,
+  "g-token": 0.015,
 };
 
 let cache: PriceCache | null = null;
@@ -126,6 +133,8 @@ export async function getCorePrices(): Promise<Record<string, number>> {
           "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
           "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
           "MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u",
+          "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+          "DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7",
         ];
         const res = await fetch(
           `https://lite-api.jup.ag/price/v3?ids=${jupIds.join(",")}`,
@@ -137,6 +146,8 @@ export async function getCorePrices(): Promise<Record<string, number>> {
         if (json[jupIds[1]]?.usdPrice) merged["jupiter-exchange-solana"] = Number(json[jupIds[1]].usdPrice);
         if (json[jupIds[2]]?.usdPrice) merged.bonk = Number(json[jupIds[2]].usdPrice);
         if (json[jupIds[3]]?.usdPrice) merged["magic-eden"] = Number(json[jupIds[3]].usdPrice);
+        if (json[jupIds[4]]?.usdPrice) merged.raydium = Number(json[jupIds[4]].usdPrice);
+        if (json[jupIds[5]]?.usdPrice) merged["drift-protocol"] = Number(json[jupIds[5]].usdPrice);
       } catch {
         // ignore
       }
@@ -151,11 +162,13 @@ export async function getSolanaMintPrices(
   mints: string[]
 ): Promise<Record<string, { price: number; symbol?: string }>> {
   const result: Record<string, { price: number; symbol?: string }> = {};
-  // Price up to 500 unique non-zero mints so active wallets with 200+ spam tokens NEVER miss real holdings!
   const unique = Array.from(new Set(mints.filter(Boolean))).slice(0, 500);
   if (unique.length === 0) return result;
 
-  const known: Record<string, { symbol: string; cgId?: string; fixedUsd?: number }> = {
+  const known: Record<
+    string,
+    { symbol: string; cgId?: string; fixedUsd?: number; solMultiplier?: number }
+  > = {
     So11111111111111111111111111111111111111112: { symbol: "wSOL", cgId: "solana" },
     EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", fixedUsd: 1.0 },
     Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", fixedUsd: 1.0 },
@@ -163,20 +176,29 @@ export async function getSolanaMintPrices(
     DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: { symbol: "BONK", cgId: "bonk" },
     MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u: { symbol: "ME", cgId: "magic-eden" },
     HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: { symbol: "PYTH", cgId: "pyth-network" },
-    mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: { symbol: "mSOL" },
-    J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: { symbol: "JitoSOL" },
-    bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: { symbol: "bSOL" },
-    FRAGSEthVFL7fdqM8hxfxkfCZzUvmg21cqPJVvC1qdbo: { symbol: "fragSOL" },
-    WFRGJnEDF3NbyDXE2f3s1eR5fE1sR1bF4xE1b1b1b1b: { symbol: "wfragBTC" },
+    "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": { symbol: "RAY", cgId: "raydium" },
+    DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7: { symbol: "DRIFT", cgId: "drift-protocol" },
+    "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4": { symbol: "JLP", fixedUsd: 3.0 },
+    mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: { symbol: "mSOL", solMultiplier: 1.25 },
+    J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: { symbol: "JitoSOL", solMultiplier: 1.2 },
+    bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: { symbol: "bSOL", solMultiplier: 1.18 },
+    BNso1VUJnh4zcfpZa6986Ea66P6TCp59hvtNJ8b1X85: { symbol: "BNSOL", solMultiplier: 1.05 },
+    jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v: { symbol: "jupSOL", solMultiplier: 1.12 },
+    "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm": { symbol: "INF", solMultiplier: 1.25 },
+    FRAGSEthVFL7fdqM8hxfxkfCZzUvmg21cqPJVvC1qdbo: { symbol: "fragSOL", solMultiplier: 1.05 },
+    WFRGSWjaz8tbAxsJitmbfRuFV2mSNwy7BMWcCwaA28U: { symbol: "wfragSOL", solMultiplier: 1.05 },
+    WFRGB49tP8CdKubqCdt5Spo2BdGS4BpgoinNER5TYUm: { symbol: "wfragBTC", cgId: "bitcoin" },
   };
+
   const core = await getCorePrices();
+  const solBase = core.solana || 55;
   for (const m of unique) {
     const k = known[m];
     if (k) {
-      result[m] = {
-        price: k.fixedUsd ?? (k.cgId ? core[k.cgId] || 0 : 0),
-        symbol: k.symbol,
-      };
+      const fallbackPx =
+        k.fixedUsd ??
+        (k.cgId ? core[k.cgId] || 0 : k.solMultiplier ? solBase * k.solMultiplier : 0);
+      result[m] = { price: fallbackPx, symbol: k.symbol };
     }
   }
 
@@ -185,7 +207,7 @@ export async function getSolanaMintPrices(
     chunks.push(unique.slice(i, i + 50));
   }
 
-  // Fetch Jupiter Price v3 in controlled concurrency batches (3 at a time)
+  // Primary: Jupiter Price v3 (with liquidity sanity check against illiquid spoof tokens)
   let idx = 0;
   await Promise.all(
     Array.from({ length: Math.min(3, chunks.length) }, async () => {
@@ -193,17 +215,18 @@ export async function getSolanaMintPrices(
         const chunk = chunks[idx++];
         try {
           const res = await fetch(
-            `https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(chunk.join(","))}`,
+            `https://lite-api.jup.ag/price/v3?ids=${chunk.join(",")}`,
             { signal: AbortSignal.timeout(5000), cache: "no-store" }
           );
           if (res.ok) {
             const json = (await res.json()) as Record<
               string,
-              { usdPrice?: number; price?: string | number }
+              { usdPrice?: number; price?: string | number; liquidity?: number }
             >;
             for (const [mint, info] of Object.entries(json || {})) {
               const p = Number(info?.usdPrice ?? info?.price ?? 0);
-              if (Number.isFinite(p) && p > 0) {
+              const liq = Number(info?.liquidity ?? 0);
+              if (Number.isFinite(p) && p > 0 && (liq >= 500 || Boolean(known[mint]) || info?.liquidity === undefined)) {
                 result[mint] = { price: p, symbol: result[mint]?.symbol };
               }
             }
@@ -215,36 +238,60 @@ export async function getSolanaMintPrices(
     })
   );
 
-  // Enrich readable ticker symbols for priced tokens missing a symbol via free DexScreener batch
-  const needsSymbol = Object.entries(result)
-    .filter(([, v]) => v.price > 0 && !v.symbol)
-    .map(([m]) => m)
-    .slice(0, 30);
+  // Secondary fallback & symbol enrichment via DexScreener:
+  // 1) Prices mints Jupiter v3 missed (only pools with liquidity >= $500)
+  // 2) Enriches readable ticker symbols for priced tokens missing a symbol
+  const missingPriceOrSymbol = unique
+    .filter((m) => !result[m] || result[m].price <= 0 || !result[m].symbol)
+    .slice(0, 90);
 
-  if (needsSymbol.length > 0) {
-    try {
-      const res = await fetch(
-        `https://api.dexscreener.com/tokens/v1/solana/${encodeURIComponent(needsSymbol.join(","))}`,
-        { signal: AbortSignal.timeout(3500), cache: "no-store" }
-      );
-      if (res.ok) {
-        const pairs = (await res.json()) as Array<{
-          baseToken?: { address?: string; symbol?: string };
-        }>;
-        for (const pair of Array.isArray(pairs) ? pairs : []) {
-          const m = pair?.baseToken?.address;
-          const sym = (pair?.baseToken?.symbol || "")
-            .replace(/[^\x20-\x7E]/g, "")
-            .trim()
-            .slice(0, 16);
-          if (m && sym && result[m] && !result[m].symbol) {
-            result[m].symbol = sym;
-          }
-        }
-      }
-    } catch {
-      // ignore symbol enrichment failure
+  if (missingPriceOrSymbol.length > 0) {
+    const dexChunks: string[][] = [];
+    for (let i = 0; i < missingPriceOrSymbol.length; i += 30) {
+      dexChunks.push(missingPriceOrSymbol.slice(i, i + 30));
     }
+    await Promise.all(
+      dexChunks.map(async (chunk) => {
+        try {
+          const res = await fetch(
+            `https://api.dexscreener.com/tokens/v1/solana/${chunk.join(",")}`,
+            { signal: AbortSignal.timeout(4000), cache: "no-store" }
+          );
+          if (!res.ok) return;
+          const pairs = (await res.json()) as Array<{
+            baseToken?: { address?: string; symbol?: string };
+            priceUsd?: string | number;
+            liquidity?: { usd?: number };
+          }>;
+          const bestByMint = new Map<string, { price: number; sym?: string; liq: number }>();
+          for (const pair of Array.isArray(pairs) ? pairs : []) {
+            const m = pair?.baseToken?.address;
+            if (!m) continue;
+            const sym = (pair?.baseToken?.symbol || "")
+              .replace(/[^\x20-\x7E]/g, "")
+              .trim()
+              .slice(0, 16);
+            const px = Number(pair?.priceUsd || 0);
+            const liq = Number(pair?.liquidity?.usd || 0);
+            const prev = bestByMint.get(m);
+            if (!prev || liq > prev.liq) {
+              bestByMint.set(m, { price: px, sym: sym || prev?.sym, liq });
+            }
+          }
+          for (const [m, info] of bestByMint.entries()) {
+            const cur = result[m];
+            const sym = cur?.symbol || info.sym;
+            if ((!cur || cur.price <= 0) && info.price > 0 && info.liq >= 500) {
+              result[m] = { price: info.price, symbol: sym };
+            } else if (cur && !cur.symbol && sym) {
+              result[m] = { price: cur.price, symbol: sym };
+            }
+          }
+        } catch {
+          // ignore DexScreener hiccup
+        }
+      })
+    );
   }
 
   return result;

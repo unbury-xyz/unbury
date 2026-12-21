@@ -236,7 +236,7 @@ async function checkIsApprovedForAll(
  */
 export async function POST(req: NextRequest) {
   const ip = extractClientIp(req.headers);
-  const rl = checkRateLimit(`os-sell:${ip}`);
+  const rl = await checkRateLimit(`os-sell:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }

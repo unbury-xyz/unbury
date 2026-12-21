@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { SOLANA_CONSTANTS, resolveArchiveSolanaRpc } from "@/config/chains";
 import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
+import { getCorePrices } from "@/lib/prices";
+import { hasUpstash, upstashCmd } from "@/lib/redis";
 
 export const PRO_COOKIE_NAME = "dz_pro_session";
 
@@ -11,9 +14,7 @@ export const PRO_PLAN = {
   minUsdcAcceptUnits: 2_950_000n,
   maxUsdcAcceptUnits: 3_150_000n, // reject unrelated whale transfers on public treasury explorer
   maxPaymentAgeSec: 1800, // tx must be confirmed within last 30 minutes (blocks old tx replay!)
-  priceSol: 0.055,
-  minSolLamports: 50_000_000, // 0.050 SOL tolerance for price drift
-  maxSolLamports: 70_000_000,
+  priceSol: 0.055, // fallback display only; live verification uses current SOL spot price
   credits: 50,
   durationDays: 30,
   freeMaxWallets: Math.max(1, Number(process.env.MAX_FREE_SCAN_ADDRESSES || "5") || 5),
@@ -40,15 +41,15 @@ export const PAYMENT_RAILS = {
   solana_usdc: {
     id: "solana_usdc" as const,
     label: "USDC on Solana",
-    rpc: "https://api.mainnet-beta.solana.com",
+    rpc: "https://solana-rpc.publicnode.com",
     usdcMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     displayAmount: "3 USDC",
   },
   solana_sol: {
     id: "solana_sol" as const,
     label: "SOL on Solana",
-    rpc: "https://api.mainnet-beta.solana.com",
-    displayAmount: "0.055 SOL",
+    rpc: "https://solana-rpc.publicnode.com",
+    displayAmount: "3 USD in SOL",
   },
 };
 
@@ -114,38 +115,19 @@ export function verifyPassToken(token: string | undefined | null): string | null
   }
 }
 
-// --- Storage Abstraction (Upstash Redis / Vercel KV REST on Vercel OR local JSON store) ---
-
-function resolveRedisConfig(): { url: string; token: string } | null {
-  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").trim();
-  const token = (
-    process.env.UPSTASH_REDIS_REST_TOKEN ||
-    process.env.KV_REST_API_TOKEN ||
-    ""
-  ).trim();
-  return url && token ? { url, token } : null;
-}
-
-function hasUpstash(): boolean {
-  return Boolean(resolveRedisConfig());
-}
-
-async function upstashCmd<T = unknown>(args: Array<string | number>): Promise<T | null> {
-  const cfg = resolveRedisConfig();
-  if (!cfg) return null;
-  const res = await fetch(cfg.url, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${cfg.token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(args),
-    cache: "no-store",
-    signal: AbortSignal.timeout(4500),
-  });
-  if (!res.ok) return null;
-  const j = (await res.json()) as { result?: T };
-  return j.result ?? null;
+export async function getDynamicSolPassPrice(): Promise<{
+  solAmount: number;
+  minLamports: number;
+  maxLamports: number;
+}> {
+  const prices = await getCorePrices().catch(() => ({ solana: 55 }));
+  const solUsd = Math.max(10, Number(prices.solana || 55));
+  const exactSol = PRO_PLAN.priceUsd / solUsd;
+  const roundedSol = Math.ceil(exactSol * 1000) / 1000;
+  // Allow +/-18% price drift tolerance around $3 while still blocking whale tx spoofing
+  const minLamports = Math.floor(exactSol * 0.85 * 1e9);
+  const maxLamports = Math.ceil(exactSol * 1.25 * 1e9);
+  return { solAmount: roundedSol, minLamports, maxLamports };
 }
 
 function readLocalStore(): LocalStoreData {
@@ -173,12 +155,21 @@ export async function getProPass(passId: string): Promise<ProPassRecord | null> 
   if (!passId) return null;
   let rec: ProPassRecord | null = null;
   if (hasUpstash()) {
-    const raw = await upstashCmd<string>(["GET", `dz:pass:${passId}`]);
+    const [raw, atomicCredits] = await Promise.all([
+      upstashCmd<string>(["GET", `dz:pass:${passId}`]),
+      upstashCmd<string | number>(["GET", `dz:credits:${passId}`]),
+    ]);
     if (raw) {
       try {
         rec = JSON.parse(raw) as ProPassRecord;
       } catch {
         rec = null;
+      }
+    }
+    if (rec && atomicCredits !== null && atomicCredits !== undefined) {
+      const parsedCredits = Number(atomicCredits);
+      if (Number.isFinite(parsedCredits)) {
+        rec = { ...rec, creditsRemaining: Math.max(0, Math.floor(parsedCredits)) };
       }
     }
   } else {
@@ -189,11 +180,14 @@ export async function getProPass(passId: string): Promise<ProPassRecord | null> 
   return rec;
 }
 
-export async function saveProPass(rec: ProPassRecord): Promise<void> {
+export async function saveProPass(rec: ProPassRecord, initCredits = false): Promise<void> {
   if (hasUpstash()) {
     const ttlSec = Math.max(60, Math.floor((Date.parse(rec.expiresAt) - Date.now()) / 1000));
     await upstashCmd(["SET", `dz:pass:${rec.passId}`, JSON.stringify(rec), "EX", ttlSec]);
     await upstashCmd(["SET", `dz:tx:${rec.txHash.toLowerCase()}`, rec.passId, "EX", ttlSec * 2]);
+    if (initCredits) {
+      await upstashCmd(["SET", `dz:credits:${rec.passId}`, rec.creditsRemaining, "EX", ttlSec]);
+    }
   } else {
     const store = readLocalStore();
     store.passes[rec.passId] = rec;
@@ -239,18 +233,69 @@ export async function isTxAlreadyUsed(txHash: string): Promise<boolean> {
   return Boolean(readLocalStore().usedTx[key]);
 }
 
+/**
+ * Race-free atomic credit reservation in Upstash Redis (`DECRBY` + automatic rollback on < 0).
+ * Eliminates parallel double-spend attacks where concurrent requests exhaust unlimited Deep scans.
+ */
+export async function reserveProCredits(
+  passId: string,
+  amount: number
+): Promise<{ ok: boolean; remaining: number }> {
+  const delta = Math.max(1, Math.floor(amount));
+  const rec = await getProPass(passId);
+  if (!rec) return { ok: false, remaining: 0 };
+
+  if (hasUpstash()) {
+    const ttlSec = Math.max(60, Math.floor((Date.parse(rec.expiresAt) - Date.now()) / 1000));
+    const key = `dz:credits:${passId}`;
+    // Lazily seed atomic counter for legacy passes created prior to separate credit key
+    await upstashCmd(["SET", key, rec.creditsRemaining, "EX", ttlSec, "NX"]);
+    const after = await upstashCmd<number>(["DECRBY", key, delta]);
+    if (after === null || !Number.isFinite(Number(after))) {
+      return { ok: false, remaining: rec.creditsRemaining };
+    }
+    const numAfter = Number(after);
+    if (numAfter < 0) {
+      // Roll back atomically so credits never go negative
+      const restored = await upstashCmd<number>(["INCRBY", key, delta]);
+      return { ok: false, remaining: Math.max(0, Number(restored ?? numAfter + delta)) };
+    }
+    return { ok: true, remaining: numAfter };
+  }
+
+  const store = readLocalStore();
+  const localRec = store.passes[passId];
+  if (!localRec || localRec.creditsRemaining < delta) {
+    return { ok: false, remaining: localRec?.creditsRemaining || 0 };
+  }
+  localRec.creditsRemaining -= delta;
+  writeLocalStore(store);
+  return { ok: true, remaining: localRec.creditsRemaining };
+}
+
+/** Refunds reserved credits if a scan fails/aborts before producing results. */
+export async function refundProCredits(passId: string, amount: number): Promise<void> {
+  const delta = Math.max(1, Math.floor(amount));
+  if (hasUpstash()) {
+    await upstashCmd(["INCRBY", `dz:credits:${passId}`, delta]);
+    return;
+  }
+  const store = readLocalStore();
+  const localRec = store.passes[passId];
+  if (localRec) {
+    localRec.creditsRemaining = Math.min(localRec.creditsTotal, localRec.creditsRemaining + delta);
+    writeLocalStore(store);
+  }
+}
+
+/** Backwards-compatible wrapper */
 export async function consumeProCredits(
   passId: string,
   amount: number
 ): Promise<ProPassRecord | null> {
-  const rec = await getProPass(passId);
-  if (!rec || rec.creditsRemaining <= 0) return null;
-  const updated: ProPassRecord = {
-    ...rec,
-    creditsRemaining: Math.max(0, rec.creditsRemaining - Math.max(1, amount)),
-  };
-  await saveProPass(updated);
-  return updated;
+  const res = await reserveProCredits(passId, amount);
+  if (!res.ok) return null;
+  return getProPass(passId);
 }
 
 export async function resolveActiveProPass(
@@ -262,19 +307,78 @@ export async function resolveActiveProPass(
   return getProPass(passId);
 }
 
+async function fetchSolanaTransactionWithFailover(txHash: string): Promise<{
+  blockTime?: number | null;
+  meta?: {
+    err?: unknown;
+    preBalances?: number[];
+    postBalances?: number[];
+    preTokenBalances?: Array<{
+      owner?: string;
+      mint?: string;
+      uiTokenAmount?: { amount?: string };
+    }>;
+    postTokenBalances?: Array<{
+      owner?: string;
+      mint?: string;
+      uiTokenAmount?: { amount?: string };
+    }>;
+  };
+  transaction?: { message?: { accountKeys?: Array<string | { pubkey: string }> } };
+} | null> {
+  const serverArchive = resolveArchiveSolanaRpc(null, null, true);
+  const endpoints = Array.from(
+    new Set([
+      ...(serverArchive ? [serverArchive] : []),
+      ...SOLANA_CONSTANTS.FALLBACK_RPCS,
+    ])
+  );
+
+  for (const rpc of endpoints) {
+    try {
+      const res = await fetch(rpc, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getTransaction",
+          params: [
+            txHash,
+            {
+              encoding: "jsonParsed",
+              commitment: "confirmed",
+              maxSupportedTransactionVersion: 0,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(7000),
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const j = (await res.json()) as { result?: unknown; error?: unknown };
+      if (j?.error) continue;
+      if (j?.result) return j.result as NonNullable<Awaited<ReturnType<typeof fetchSolanaTransactionWithFailover>>>;
+    } catch {
+      // try next Solana RPC
+    }
+  }
+  return null;
+}
+
 /**
- * Verifies a real on-chain USDC (Base/Arbitrum) or SOL (Solana) Pro Pass payment
- * directly via free publicnode RPCs — zero Stripe, zero KYC, zero manual approval!
+ * Verifies a real on-chain USDC (Base/Arbitrum/Solana) or SOL (Solana) Pro Pass payment
+ * with multi-RPC failover, 30-min freshness window, and atomic replay protection.
  */
 export async function verifyProPaymentOnChain(params: {
   rail: PaymentRailId;
   txHash: string;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; error?: string; pending?: boolean }> {
   const { rail, txHash } = params;
   const cleanHash = txHash.trim();
 
   if (await isTxAlreadyUsed(cleanHash)) {
-    return { ok: false, error: "This transaction has already been used to activate a Pro Pass." };
+    return { ok: false, error: "This transaction has already been used to activate a Pass." };
   }
 
   if (rail === "base_usdc" || rail === "arb_usdc") {
@@ -308,13 +412,16 @@ export async function verifyProPaymentOnChain(params: {
     };
     const receipt = j?.result;
     if (!receipt) {
-      return { ok: false, error: "Transaction not confirmed yet — wait 3 seconds and retry." };
+      return {
+        ok: false,
+        pending: true,
+        error: "Transaction not confirmed yet — retrying automatically…",
+      };
     }
     if (receipt.status !== "0x1") {
       return { ok: false, error: "Transaction reverted on-chain." };
     }
 
-    // Verify block freshness (must be confirmed within last 30 min — blocks scraping old txHashes from explorers!)
     if (receipt.blockNumber) {
       const blkRes = await fetch(cfg.rpc, {
         method: "POST",
@@ -370,39 +477,13 @@ export async function verifyProPaymentOnChain(params: {
     }
     const treasury = FEE_CONFIG.treasury.solana;
     const usdcMint = PAYMENT_RAILS.solana_usdc.usdcMint;
-    const res = await fetch(PAYMENT_RAILS.solana_usdc.rpc, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getTransaction",
-        params: [cleanHash, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }],
-      }),
-      signal: AbortSignal.timeout(7000),
-      cache: "no-store",
-    });
-    const j = (await res.json()) as {
-      result?: {
-        blockTime?: number | null;
-        meta?: {
-          err?: unknown;
-          preTokenBalances?: Array<{
-            owner?: string;
-            mint?: string;
-            uiTokenAmount?: { amount?: string };
-          }>;
-          postTokenBalances?: Array<{
-            owner?: string;
-            mint?: string;
-            uiTokenAmount?: { amount?: string };
-          }>;
-        };
-      } | null;
-    };
-    const tx = j?.result;
+    const tx = await fetchSolanaTransactionWithFailover(cleanHash);
     if (!tx) {
-      return { ok: false, error: "Solana transaction not confirmed yet — retry in 3 seconds." };
+      return {
+        ok: false,
+        pending: true,
+        error: "Solana transaction not confirmed yet — retrying automatically…",
+      };
     }
     if (tx.meta?.err) {
       return { ok: false, error: "Solana transaction failed on-chain." };
@@ -443,28 +524,16 @@ export async function verifyProPaymentOnChain(params: {
       return { ok: false, error: "Solana treasury address is not configured on this server." };
     }
     const treasury = FEE_CONFIG.treasury.solana;
-    const res = await fetch(PAYMENT_RAILS.solana_sol.rpc, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getTransaction",
-        params: [cleanHash, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }],
-      }),
-      signal: AbortSignal.timeout(7000),
-      cache: "no-store",
-    });
-    const j = (await res.json()) as {
-      result?: {
-        blockTime?: number | null;
-        meta?: { err?: unknown; preBalances?: number[]; postBalances?: number[] };
-        transaction?: { message?: { accountKeys?: Array<string | { pubkey: string }> } };
-      } | null;
-    };
-    const tx = j?.result;
+    const [tx, solPricing] = await Promise.all([
+      fetchSolanaTransactionWithFailover(cleanHash),
+      getDynamicSolPassPrice(),
+    ]);
     if (!tx) {
-      return { ok: false, error: "Solana transaction not confirmed yet — retry in 3 seconds." };
+      return {
+        ok: false,
+        pending: true,
+        error: "Solana transaction not confirmed yet — retrying automatically…",
+      };
     }
     if (tx.meta?.err) {
       return { ok: false, error: "Solana transaction failed on-chain." };
@@ -484,8 +553,11 @@ export async function verifyProPaymentOnChain(params: {
       return { ok: false, error: "Transaction does not pay the Unbury Solana treasury." };
     }
     const delta = (tx.meta?.postBalances?.[idx] || 0) - (tx.meta?.preBalances?.[idx] || 0);
-    if (delta < PRO_PLAN.minSolLamports || delta > PRO_PLAN.maxSolLamports) {
-      return { ok: false, error: `Transferred SOL must match the ${PRO_PLAN.priceSol} SOL Deep Research pass amount.` };
+    if (delta < solPricing.minLamports || delta > solPricing.maxLamports) {
+      return {
+        ok: false,
+        error: `Transferred SOL must match ~$${PRO_PLAN.priceUsd} (~${solPricing.solAmount} SOL at live spot price).`,
+      };
     }
     return { ok: true };
   }

@@ -1,8 +1,9 @@
 "use client";
 
-import { encodeFunctionData, parseAbi } from "viem";
+import { encodeFunctionData, parseAbi, parseAbiItem } from "viem";
 import { EVM_CHAINS } from "@/config/chains";
 import type {
+  EvmDefiWithdrawAction,
   EvmHiddenClaimAction,
   EvmTokenHolding,
   NftOfferItem,
@@ -779,5 +780,102 @@ export async function executeEvmHiddenClaim(params: {
   return {
     txHash,
     explorerTxUrl: explorerBase ? `${explorerBase}${txHash}` : undefined,
+  };
+}
+
+const SAFE_WITHDRAW_FN_RE =
+  /^(withdraw|exit|redeem|unstake|claim|claimReward|claimRewards|getReward|harvest|removeLiquidity|collect|burn|leave)[a-zA-Z0-9_]*\([^()]{0,220}\)/i;
+
+function parseRabbyFuncToAbiItem(funcStr: string) {
+  let depth = 0;
+  let endIdx = -1;
+  for (let i = 0; i < funcStr.length; i++) {
+    if (funcStr[i] === "(") depth++;
+    else if (funcStr[i] === ")") {
+      depth--;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  const sig = endIdx !== -1 ? funcStr.slice(0, endIdx + 1) : funcStr;
+  return parseAbiItem(`function ${sig}`);
+}
+
+function coerceRabbyArgs(
+  inputs: readonly { type: string }[],
+  rawParams: unknown[]
+): unknown[] {
+  return inputs.map((inp, idx) => {
+    const val = rawParams[idx];
+    if (inp.type.startsWith("uint") || inp.type.startsWith("int")) {
+      if (Array.isArray(val)) return val.map((x) => BigInt(String(x)));
+      return BigInt(String(val));
+    }
+    if (inp.type === "bool") {
+      return val === true || val === "true";
+    }
+    return val;
+  });
+}
+
+/**
+ * 1-Click Universal DeFi Withdraw (powered by Rabby `withdraw_actions` + strict allowlist + eth_call preflight!).
+ * Refuses any non-withdraw/approve/transfer function signature and simulates via eth_call BEFORE prompting wallet.
+ */
+export async function executeEvmDefiWithdraw(params: {
+  provider: EIP1193Provider;
+  userAddress: string;
+  action: EvmDefiWithdrawAction;
+}): Promise<{ txHash: string; explorerTxUrl?: string }> {
+  const { provider, userAddress, action } = params;
+  if (!EVM_ADDR_RE.test(action.contractAddress) || !SAFE_WITHDRAW_FN_RE.test(action.func)) {
+    throw new Error("This DeFi withdrawal signature did not pass safety validation — withdraw on protocol site.");
+  }
+
+  const abiItem = parseRabbyFuncToAbiItem(action.func);
+  if (abiItem.type !== "function") {
+    throw new Error("Invalid DeFi withdrawal ABI.");
+  }
+  const args = coerceRabbyArgs(abiItem.inputs || [], action.params || []);
+  const data = encodeFunctionData({
+    abi: [abiItem],
+    functionName: abiItem.name,
+    args,
+  });
+
+  await ensureEvmChain(provider, action.chainId);
+
+  // Preflight eth_call simulation so reverting/locked positions fail gracefully before signing!
+  try {
+    await provider.request({
+      method: "eth_call",
+      params: [{ from: userAddress, to: action.contractAddress, data }, "latest"],
+    });
+  } catch (simErr: unknown) {
+    const msg =
+      (simErr as { shortMessage?: string; message?: string })?.shortMessage ||
+      (simErr as { message?: string })?.message ||
+      "Simulation reverted on-chain";
+    throw new Error(`Preflight simulation reverted (${msg.slice(0, 90)}) — withdraw directly on protocol UI.`);
+  }
+
+  const txHash = (await provider.request({
+    method: "eth_sendTransaction",
+    params: [
+      {
+        from: userAddress,
+        to: action.contractAddress,
+        data,
+        value: "0x0",
+      },
+    ],
+  })) as string;
+
+  const chainCfg = EVM_CHAINS.find((c) => c.id === action.chainId);
+  return {
+    txHash,
+    explorerTxUrl: chainCfg ? `${chainCfg.explorerTx}${txHash}` : undefined,
   };
 }

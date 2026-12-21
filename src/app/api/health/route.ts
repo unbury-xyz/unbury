@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
   );
   return NextResponse.json({
     app: "Unbury",
-    version: "6.0.0",
+    version: "6.1.0",
     aiDetectiveConfigured,
     evmChainsSupported: "100+ (Rabby) / " + EVM_CHAINS.length + " direct RPC",
     ecosystems: [

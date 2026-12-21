@@ -30,10 +30,27 @@ export async function scanAptosAddress(address: string): Promise<AptosAddressSca
 
   let aptBalance = 0;
   const tokens: AptosAddressScan["tokens"] = [];
+  const protocolSet = new Set<string>();
 
   for (const r of resources) {
-    const m = r.type?.match(/^0x1::coin::CoinStore<(.+)>$/);
-    if (!m) continue;
+    const t = r.type || "";
+    const m = t.match(/^0x1::coin::CoinStore<(.+)>$/);
+    if (!m) {
+      if (
+        t &&
+        !t.startsWith("0x1::account::") &&
+        !t.startsWith("0x1::coin::") &&
+        !t.startsWith("0x1::guid::") &&
+        !t.startsWith("0x3::token::")
+      ) {
+        const base = t.split("<")[0];
+        const parts = base.split("::");
+        if (parts.length >= 3) {
+          protocolSet.add(`${parts[1]}::${parts[2]}`);
+        }
+      }
+      continue;
+    }
     const coinType = m[1];
     const raw = BigInt(r.data?.coin?.value || "0");
     if (raw <= 0n) continue;
@@ -68,6 +85,7 @@ export async function scanAptosAddress(address: string): Promise<AptosAddressSca
     address,
     aptBalance,
     tokens,
+    protocolResources: Array.from(protocolSet).slice(0, 15),
     totalUsd,
     errors,
   };

@@ -12,6 +12,8 @@ import {
 } from "@/lib/byok";
 import type { UnifiedScanSummary } from "@/lib/types";
 import { CornerTicks, RadarBackdrop } from "./BrandMark";
+import { CyberSpiderScroll } from "./CyberSpiderScroll";
+import { ProtocolTicker } from "./ProtocolTicker";
 import {
   AptosIcon,
   BtcIcon,
@@ -40,6 +42,74 @@ const PUBLIC_DEMO_ADDRESSES = [
   "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg",
   "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
 ].join("\n");
+
+function mergeSummaries(chunks: UnifiedScanSummary[]): UnifiedScanSummary {
+  if (chunks.length === 1) return chunks[0];
+  const base = chunks[0];
+  const sumNum = (fn: (s: UnifiedScanSummary) => number) =>
+    chunks.reduce((acc, s) => acc + (fn(s) || 0), 0);
+
+  const mergedReport = chunks.find((c) => c.recoveryReport?.mode === "deepseek_ai")?.recoveryReport || base.recoveryReport;
+  const allActions = chunks
+    .flatMap((c) => c.recoveryReport?.priorityActions || [])
+    .filter((a, i, arr) => arr.findIndex((x) => x.id === a.id) === i)
+    .slice(0, 14);
+  const allVerdicts = chunks
+    .flatMap((c) => c.recoveryReport?.contractVerdicts || [])
+    .filter((v, i, arr) => arr.findIndex((x) => x.chain === v.chain && x.address === v.address) === i)
+    .slice(0, 12);
+  const allWarnings = Array.from(
+    new Set(chunks.flatMap((c) => c.recoveryReport?.scamWarnings || []))
+  ).slice(0, 4);
+
+  return {
+    scannedAt: chunks[chunks.length - 1].scannedAt,
+    deepHistoryEnabled: chunks.some((c) => c.deepHistoryEnabled),
+    rpcMode: base.rpcMode,
+    deepHistoryNote: chunks.find((c) => c.deepHistoryNote)?.deepHistoryNote,
+    totalAddresses: sumNum((s) => s.totalAddresses),
+    totalFoundUsd: sumNum((s) => s.totalFoundUsd),
+    withdrawableNowUsd: sumNum((s) => s.withdrawableNowUsd),
+    lockedUsd: sumNum((s) => s.lockedUsd),
+    lockedHiddenUsd: sumNum((s) => s.lockedHiddenUsd || 0),
+    lockedRegularUsd: sumNum((s) => s.lockedRegularUsd || 0),
+    evmUsd: sumNum((s) => s.evmUsd),
+    evmProtocolsUsd: sumNum((s) => s.evmProtocolsUsd),
+    evmHiddenUsd: sumNum((s) => s.evmHiddenUsd),
+    hyperliquidUsd: sumNum((s) => s.hyperliquidUsd),
+    solanaLiquidUsd: sumNum((s) => s.solanaLiquidUsd),
+    solanaRentUsd: sumNum((s) => s.solanaRentUsd),
+    solanaRentSol: sumNum((s) => s.solanaRentSol),
+    solanaEmptyAtas: sumNum((s) => s.solanaEmptyAtas),
+    solanaBurnableDust: sumNum((s) => s.solanaBurnableDust),
+    solanaJupLockedUsd: sumNum((s) => s.solanaJupLockedUsd),
+    solanaProtocolsUsd: sumNum((s) => s.solanaProtocolsUsd),
+    nftOffersUsd: sumNum((s) => s.nftOffersUsd),
+    airdropsUsd: sumNum((s) => s.airdropsUsd),
+    starknetLiquidUsd: sumNum((s) => s.starknetLiquidUsd),
+    starknetLpUsd: sumNum((s) => s.starknetLpUsd),
+    starknetDefiUsd: sumNum((s) => s.starknetDefiUsd),
+    bitcoinUsd: sumNum((s) => s.bitcoinUsd),
+    suiUsd: sumNum((s) => s.suiUsd),
+    aptosUsd: sumNum((s) => s.aptosUsd),
+    cosmosUsd: sumNum((s) => s.cosmosUsd),
+    evm: chunks.flatMap((c) => c.evm),
+    solana: chunks.flatMap((c) => c.solana),
+    starknet: chunks.flatMap((c) => c.starknet),
+    bitcoin: chunks.flatMap((c) => c.bitcoin),
+    sui: chunks.flatMap((c) => c.sui),
+    aptos: chunks.flatMap((c) => c.aptos),
+    cosmos: chunks.flatMap((c) => c.cosmos),
+    recoveryReport: mergedReport
+      ? {
+          ...mergedReport,
+          priorityActions: allActions,
+          contractVerdicts: allVerdicts,
+          scamWarnings: allWarnings,
+        }
+      : undefined,
+  };
+}
 
 export function DustZeroApp() {
   const [activeTab, setActiveTab] = useState<AppTab>("recover");
@@ -126,13 +196,62 @@ export function DustZeroApp() {
   }, [liveParsed]);
 
   const chainDock = [
-    { key: "evm" as const, label: "EVM", Icon: EthIcon, count: detectedCounts.evm },
-    { key: "solana" as const, label: "Solana", Icon: SolIcon, count: detectedCounts.solana },
-    { key: "bitcoin" as const, label: "Bitcoin", Icon: BtcIcon, count: detectedCounts.bitcoin },
-    { key: "starknet" as const, label: "Starknet", Icon: StarknetIcon, count: detectedCounts.starknet },
-    { key: "sui" as const, label: "Sui", Icon: SuiIcon, count: detectedCounts.sui },
-    { key: "aptos" as const, label: "Aptos", Icon: AptosIcon, count: detectedCounts.aptos },
-    { key: "cosmos" as const, label: "Cosmos", Icon: CosmosIcon, count: detectedCounts.cosmos },
+    {
+      key: "evm" as const,
+      label: "EVM",
+      Icon: EthIcon,
+      count: detectedCounts.evm,
+      glow: "hover:border-indigo-400/55 hover:bg-indigo-500/15 hover:shadow-[0_0_16px_rgba(129,140,248,0.28)]",
+      activeCls: "border-indigo-400/70 bg-indigo-500/20 text-white shadow-[0_0_16px_rgba(129,140,248,0.3)]",
+    },
+    {
+      key: "solana" as const,
+      label: "Solana",
+      Icon: SolIcon,
+      count: detectedCounts.solana,
+      glow: "hover:border-emerald-400/55 hover:bg-emerald-500/15 hover:shadow-[0_0_16px_rgba(52,211,153,0.28)]",
+      activeCls: "border-emerald-400/70 bg-emerald-500/20 text-white shadow-[0_0_16px_rgba(52,211,153,0.3)]",
+    },
+    {
+      key: "bitcoin" as const,
+      label: "Bitcoin",
+      Icon: BtcIcon,
+      count: detectedCounts.bitcoin,
+      glow: "hover:border-amber-400/55 hover:bg-amber-500/15 hover:shadow-[0_0_16px_rgba(251,191,36,0.28)]",
+      activeCls: "border-amber-400/70 bg-amber-500/20 text-white shadow-[0_0_16px_rgba(251,191,36,0.3)]",
+    },
+    {
+      key: "starknet" as const,
+      label: "Starknet",
+      Icon: StarknetIcon,
+      count: detectedCounts.starknet,
+      glow: "hover:border-fuchsia-400/55 hover:bg-fuchsia-500/15 hover:shadow-[0_0_16px_rgba(232,121,249,0.28)]",
+      activeCls: "border-fuchsia-400/70 bg-fuchsia-500/20 text-white shadow-[0_0_16px_rgba(232,121,249,0.3)]",
+    },
+    {
+      key: "sui" as const,
+      label: "Sui",
+      Icon: SuiIcon,
+      count: detectedCounts.sui,
+      glow: "hover:border-sky-400/55 hover:bg-sky-500/15 hover:shadow-[0_0_16px_rgba(56,189,248,0.28)]",
+      activeCls: "border-sky-400/70 bg-sky-500/20 text-white shadow-[0_0_16px_rgba(56,189,248,0.3)]",
+    },
+    {
+      key: "aptos" as const,
+      label: "Aptos",
+      Icon: AptosIcon,
+      count: detectedCounts.aptos,
+      glow: "hover:border-teal-400/55 hover:bg-teal-500/15 hover:shadow-[0_0_16px_rgba(45,212,191,0.28)]",
+      activeCls: "border-teal-400/70 bg-teal-500/20 text-white shadow-[0_0_16px_rgba(45,212,191,0.3)]",
+    },
+    {
+      key: "cosmos" as const,
+      label: "Cosmos",
+      Icon: CosmosIcon,
+      count: detectedCounts.cosmos,
+      glow: "hover:border-violet-400/55 hover:bg-violet-500/15 hover:shadow-[0_0_16px_rgba(167,139,250,0.28)]",
+      activeCls: "border-violet-400/70 bg-violet-500/20 text-white shadow-[0_0_16px_rgba(167,139,250,0.3)]",
+    },
   ];
 
   const runScan = async (overrideText?: string, overrideDeep?: boolean) => {
@@ -180,96 +299,126 @@ export function DustZeroApp() {
     setScanning(true);
 
     try {
-      const res = await fetch("/api/scan/stream", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...buildByokHeaders(byok, useDeep),
-          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
-        },
-        body: JSON.stringify({ text: payloadText, deepHistory: useDeep }),
-      });
-
-      const contentType = res.headers.get("content-type") || "";
-      if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
-        const errData = await res.json().catch(() => ({}));
-        setScanError(errData?.error || "Scan failed");
-        setScanNeedsUpgrade(Boolean(errData?.upgradeRequired));
-        if (errData?.turnstileRequired) {
-          setHumanVerified(false);
-          setTurnstileResetNonce((n) => n + 1);
+      // Chunk large batches (>10 wallets, e.g. 50-wallet Deep Research Pass) into safe waves of 10
+      // so Vercel serverless functions NEVER hit timeout and partial progress is preserved cleanly!
+      const CHUNK_SIZE = useDeep ? 8 : 10;
+      const addrStrings = check.addresses.map((a) => a.raw);
+      const waves: string[] = [];
+      if (addrStrings.length <= CHUNK_SIZE) {
+        waves.push(payloadText);
+      } else {
+        for (let i = 0; i < addrStrings.length; i += CHUNK_SIZE) {
+          waves.push(addrStrings.slice(i, i + CHUNK_SIZE).join("\n"));
         }
-        return;
       }
 
-      if (TURNSTILE_SITE_KEY) {
-        setHumanVerified(true);
-      }
+      const waveSummaries: UnifiedScanSummary[] = [];
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let completedSummary: UnifiedScanSummary | null = null;
+      for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+        const res = await fetch("/api/scan/stream", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...buildByokHeaders(byok, useDeep),
+            ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+          },
+          body: JSON.stringify({ text: waves[wIdx], deepHistory: useDeep }),
+        });
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        const contentType = res.headers.get("content-type") || "";
+        if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
+          const errData = await res.json().catch(() => ({}));
+          setScanError(errData?.error || "Scan failed");
+          setScanNeedsUpgrade(Boolean(errData?.upgradeRequired));
+          if (errData?.turnstileRequired) {
+            setHumanVerified(false);
+            setTurnstileResetNonce((n) => n + 1);
+          }
+          break;
+        }
 
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop() || "";
+        if (TURNSTILE_SITE_KEY) {
+          setHumanVerified(true);
+        }
 
-        for (const frame of frames) {
-          const line = frame
-            .split("\n")
-            .find((l) => l.startsWith("data: "));
-          if (!line) continue;
-          try {
-            const evt = JSON.parse(line.slice(6)) as {
-              type: string;
-              key?: string;
-              foundUsd?: number;
-              detail?: string;
-              elapsedMs?: number;
-              summary?: UnifiedScanSummary;
-              error?: string;
-              jobs?: Array<{ key: string; label: string; count: number }>;
-            };
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let waveSummary: UnifiedScanSummary | null = null;
 
-            if (evt.type === "start" && Array.isArray(evt.jobs)) {
-              setTelemetryJobs(
-                evt.jobs.map((j) => ({ ...j, status: "probing" as const }))
-              );
-            } else if (evt.type === "progress" && evt.key) {
-              setTelemetryJobs((prev) =>
-                prev.map((j) =>
-                  j.key === evt.key
-                    ? {
-                        ...j,
-                        status: "done",
-                        foundUsd: evt.foundUsd ?? 0,
-                        detail: evt.detail,
-                        elapsedMs: evt.elapsedMs,
-                      }
-                    : j
-                )
-              );
-            } else if (evt.type === "complete" && evt.summary) {
-              completedSummary = evt.summary;
-            } else if (evt.type === "error") {
-              setScanError(evt.error || "Scan failed");
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+
+          for (const frame of frames) {
+            const line = frame
+              .split("\n")
+              .find((l) => l.startsWith("data: "));
+            if (!line) continue;
+            try {
+              const evt = JSON.parse(line.slice(6)) as {
+                type: string;
+                key?: string;
+                foundUsd?: number;
+                detail?: string;
+                elapsedMs?: number;
+                summary?: UnifiedScanSummary;
+                error?: string;
+                jobs?: Array<{ key: string; label: string; count: number }>;
+              };
+
+              if (evt.type === "start" && Array.isArray(evt.jobs) && waves.length === 1) {
+                setTelemetryJobs(
+                  evt.jobs.map((j) => ({ ...j, status: "probing" as const }))
+                );
+              } else if (evt.type === "progress" && evt.key) {
+                const isLastWave = wIdx === waves.length - 1;
+                setTelemetryJobs((prev) =>
+                  prev.map((j) =>
+                    j.key === evt.key
+                      ? {
+                          ...j,
+                          status: isLastWave ? "done" : "probing",
+                          foundUsd:
+                            waves.length === 1
+                              ? (evt.foundUsd ?? 0)
+                              : (j.foundUsd || 0) + (evt.foundUsd ?? 0),
+                          detail:
+                            waves.length === 1
+                              ? evt.detail
+                              : `Batch ${wIdx + 1}/${waves.length} · ${evt.detail || "synced"}`,
+                          elapsedMs: evt.elapsedMs,
+                        }
+                      : j
+                  )
+                );
+              } else if (evt.type === "complete" && evt.summary) {
+                waveSummary = evt.summary;
+              } else if (evt.type === "error") {
+                setScanError(evt.error || "Scan failed");
+              }
+            } catch {
+              // ignore malformed SSE chunk
             }
-          } catch {
-            // ignore malformed SSE chunk
           }
         }
+
+        if (waveSummary) {
+          waveSummaries.push(waveSummary);
+        } else {
+          break;
+        }
       }
 
-      if (completedSummary) {
-        // Brief 180ms settle so user sees the final green locked state before results sweep in
+      if (waveSummaries.length > 0) {
+        const merged = mergeSummaries(waveSummaries);
         await new Promise((r) => setTimeout(r, 180));
-        setSummary(completedSummary);
-        if (completedSummary.rpcMode === "pro_pass") refreshProStatus();
+        setSummary(merged);
+        if (merged.rpcMode === "pro_pass") refreshProStatus();
       }
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Network error");
@@ -301,9 +450,12 @@ export function DustZeroApp() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#060913] text-slate-100 dz-stage relative overflow-x-clip">
+    <div className="min-h-screen flex flex-col bg-[#050714] text-slate-100 dz-stage relative overflow-x-clip">
       {/* Sleek Web3 On-Chain Orbital Radar Backdrop behind hero */}
       {activeTab === "recover" && recoverView === "scan" && !summary && <RadarBackdrop />}
+
+      {/* Stylish Cyber-Spider rappelling along a glowing neon silk thread as you scroll */}
+      <CyberSpiderScroll scanning={scanning} foundUsd={summary?.totalFoundUsd || 0} />
 
       <HeaderNav
         activeTab={activeTab}
@@ -339,27 +491,27 @@ export function DustZeroApp() {
                 <span className="dz-title-etched">forgotten crypto.</span>
               </h1>
 
-              <p className="text-[14px] text-slate-400 max-w-lg mx-auto">
+              <p className="text-[14px] text-indigo-100/82 max-w-lg mx-auto">
                 Scan 100+ EVM chains &amp; 6 ecosystems for unclaimed airdrops, stuck bridges, Safes, stakes, live NFT bids &amp; Solana rent.
               </p>
 
-              {/* Authentic Brand-Colored 7-Ecosystem Dock */}
-              <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
-                {chainDock.map(({ key, label, Icon, count }) => {
+              {/* Vibrant Neon-Accented 7-Ecosystem Dock */}
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                {chainDock.map(({ key, label, Icon, count, glow, activeCls }) => {
                   const active = count > 0;
                   return (
                     <span
                       key={key}
-                      className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-medium transition-all duration-200 ${
+                      className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11px] font-medium transition-all duration-200 cursor-default ${
                         active
-                          ? "border-white/30 bg-white/[0.1] text-white"
-                          : "border-white/[0.07] bg-white/[0.02] text-zinc-300"
+                          ? activeCls
+                          : `border-indigo-400/20 bg-[#0d1430]/90 text-slate-200 ${glow}`
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5 shrink-0" />
                       <span>{label}</span>
                       {active && (
-                        <span className="font-mono text-[10px] text-emerald-400 tabular-nums">
+                        <span className="font-mono text-[10px] text-emerald-300 tabular-nums">
                           {count}
                         </span>
                       )}
@@ -380,9 +532,14 @@ export function DustZeroApp() {
                 />
               ) : (
                 <div
+                  onMouseMove={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    e.currentTarget.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+                    e.currentTarget.style.setProperty("--my", `${e.clientY - rect.top}px`);
+                  }}
                   className={`relative rounded-2xl overflow-hidden transition-all ${
                     liveParsed.seedWarning
-                      ? "bg-[#111114] border border-rose-500/80"
+                      ? "bg-[#150c1d] border border-rose-500/80"
                       : "dz-shell"
                   }`}
                 >
@@ -398,7 +555,7 @@ export function DustZeroApp() {
                       if (scanError) setScanError("");
                     }}
                     placeholder="Paste public address..."
-                    className="w-full bg-transparent px-4 pt-4 pb-2.5 font-mono text-[13px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none resize-y"
+                    className="w-full bg-transparent px-4 pt-4 pb-2.5 font-mono text-[13px] text-slate-50 placeholder:text-indigo-300/50 focus:outline-none resize-y"
                   />
 
                   {needsTurnstile && (
@@ -418,7 +575,7 @@ export function DustZeroApp() {
                         type="button"
                         onClick={handleLoadDemo}
                         disabled={scanning}
-                        className="text-zinc-400 hover:text-white transition cursor-pointer disabled:opacity-40"
+                        className="text-indigo-100/82 hover:text-white transition cursor-pointer disabled:opacity-40"
                       >
                         Try demo
                       </button>
@@ -428,7 +585,7 @@ export function DustZeroApp() {
                           className={`text-[11px] font-mono tabular-nums ${
                             totalCount > (proStatus?.active ? proStatus.pass?.maxWallets || 50 : proStatus?.plan.freeMaxWallets || 5)
                               ? "text-amber-400"
-                              : "text-zinc-500"
+                              : "text-indigo-200/70"
                           }`}
                         >
                           {totalCount} /{" "}
@@ -444,7 +601,7 @@ export function DustZeroApp() {
                         <button
                           type="button"
                           onClick={() => setProModalOpen(true)}
-                          className="h-8 px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-zinc-950 font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer"
+                          className="h-8 px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
                           <span>Unlock 50 Wallets · ${proStatus?.plan.priceUsd ?? 3}</span>
@@ -501,7 +658,7 @@ export function DustZeroApp() {
                 <div className="flex items-center gap-2 text-xs text-rose-400 font-mono px-1">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Seed phrase blocked — never paste private keys or recovery words into any website.
+                    Seed phrase or private key blocked — never paste recovery words, raw hex/Base58 keys, or JSON keypairs into any website.
                   </span>
                 </div>
               )}
@@ -516,7 +673,7 @@ export function DustZeroApp() {
                     <button
                       type="button"
                       onClick={() => setProModalOpen(true)}
-                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 font-sans font-semibold text-xs cursor-pointer"
+                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-sans font-semibold text-xs cursor-pointer"
                     >
                       Unlock Deep ($3)
                     </button>
@@ -540,49 +697,53 @@ export function DustZeroApp() {
               )}
             </section>
 
-            {/* Crystal-Clear 2-Mode Clarity Cards (when idle) */}
+            {/* Crystal-Clear 2-Mode Clarity Cards + Live Protocol Marquee (when idle) */}
             {!summary && !scanning && (
-              <section className="max-w-2xl mx-auto pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="dz-surface rounded-xl px-4 py-3.5 border border-sky-400/25 bg-sky-400/[0.04] space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-white">Recover</span>
-                    <span className="font-mono text-[10px] text-sky-400 uppercase">Active</span>
+              <div className="space-y-5">
+                <section className="max-w-2xl mx-auto pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="dz-surface rounded-xl px-4 py-3.5 border border-cyan-400/35 bg-cyan-400/[0.06] space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white">Recover</span>
+                      <span className="font-mono text-[10px] text-cyan-300 uppercase">Active</span>
+                    </div>
+                    <p className="text-[11px] text-indigo-100/75 leading-relaxed">
+                      Safe for main wallets. Find airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes, rent &amp; AI audit.
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Safe for main wallets. Find airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes, rent &amp; AI audit.
-                  </p>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("empty")}
-                  className="text-left dz-surface rounded-xl px-4 py-3.5 hover:border-sky-400/30 transition-colors space-y-1 cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-200 group-hover:text-white">
-                      Empty Wallet
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-300 transition-transform group-hover:translate-x-0.5" />
-                  </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    For old or burner wallets. Consolidate all tokens into 1 address (Browser or 2–50 Local Batch).
-                  </p>
-                </button>
-              </section>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("empty")}
+                    className="text-left dz-surface rounded-xl px-4 py-3.5 hover:border-violet-400/45 transition-all space-y-1 cursor-pointer group hover:shadow-[0_0_24px_rgba(167,139,250,0.16)]"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-100 group-hover:text-white">
+                        Empty Wallet
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-indigo-300 group-hover:text-cyan-300 transition-transform group-hover:translate-x-0.5" />
+                    </div>
+                    <p className="text-[11px] text-indigo-100/70 leading-relaxed">
+                      For old or burner wallets. Consolidate all tokens into 1 address (Browser or 2–50 Local Batch).
+                    </p>
+                  </button>
+                </section>
+
+                <ProtocolTicker />
+              </div>
             )}
 
             {/* Live Scan Results */}
             {summary && !scanning && (
               <div className="space-y-7 pt-1 dz-fade-up">
                 {summary.deepHistoryNote && (
-                  <div className="rounded-xl bg-[#0e0e12] border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <span className="text-zinc-400">{summary.deepHistoryNote}</span>
+                  <div className="rounded-xl bg-[#0b1026] border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span className="text-indigo-100/82">{summary.deepHistoryNote}</span>
                     <div className="flex items-center gap-3 shrink-0">
                       {!proStatus?.active && (
                         <button
                           type="button"
                           onClick={() => setProModalOpen(true)}
-                          className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-zinc-950 font-semibold text-xs cursor-pointer"
+                          className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs cursor-pointer"
                         >
                           Unlock Deep ($3)
                         </button>
@@ -590,7 +751,7 @@ export function DustZeroApp() {
                       <button
                         type="button"
                         onClick={() => setRpcModalOpen(true)}
-                        className="font-mono text-zinc-300 hover:text-white underline underline-offset-4 cursor-pointer"
+                        className="font-mono text-slate-200 hover:text-white underline underline-offset-4 cursor-pointer"
                       >
                         Own RPC
                       </button>
@@ -606,6 +767,7 @@ export function DustZeroApp() {
                         (e) =>
                           (e.hiddenPositions || []).some((h) => Boolean(h.claimAction)) ||
                           (e.airdrops || []).some((a) => Boolean(a.claimAction)) ||
+                          (e.protocols || []).some((p) => !p.isLocked && Boolean(p.withdrawAction)) ||
                           (e.nftOffers || []).some((o) => o.isLiveOffer && o.orderHash)
                       );
                     if (hasEvmClaim) {
@@ -660,7 +822,7 @@ export function DustZeroApp() {
             <button
               type="button"
               onClick={() => setRecoverView("scan")}
-              className="inline-flex items-center gap-1.5 text-xs font-mono text-zinc-400 hover:text-white transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-mono text-indigo-100/82 hover:text-white transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to scan results</span>
@@ -687,8 +849,8 @@ export function DustZeroApp() {
                   onClick={() => setEmptySubMode("single")}
                   className={`h-7 px-3.5 rounded-md text-xs font-medium transition cursor-pointer ${
                     emptySubMode === "single"
-                      ? "bg-white text-zinc-950 shadow-sm"
-                      : "text-zinc-400 hover:text-white"
+                      ? "bg-white text-slate-950 shadow-sm"
+                      : "text-indigo-100/82 hover:text-white"
                   }`}
                 >
                   1 Wallet (Browser)
@@ -698,14 +860,14 @@ export function DustZeroApp() {
                   onClick={() => setEmptySubMode("batch")}
                   className={`h-7 px-3.5 rounded-md text-xs font-medium transition cursor-pointer ${
                     emptySubMode === "batch"
-                      ? "bg-white text-zinc-950 shadow-sm"
-                      : "text-zinc-400 hover:text-white"
+                      ? "bg-white text-slate-950 shadow-sm"
+                      : "text-indigo-100/82 hover:text-white"
                   }`}
                 >
                   Batch 2–50 (Local)
                 </button>
               </div>
-              <span className="text-[11px] font-mono text-zinc-500">
+              <span className="text-[11px] font-mono text-indigo-200/70">
                 {emptySubMode === "single"
                   ? "Non-custodial · Sign in Phantom, Rabby, MetaMask or Argent X"
                   : "Runs 100% locally on 127.0.0.1 · Keys never leave your machine"}
@@ -726,13 +888,13 @@ export function DustZeroApp() {
       </main>
 
       <footer className="border-t border-white/[0.06] py-5">
-        <div className="max-w-5xl mx-auto px-5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-zinc-600">
+        <div className="max-w-5xl mx-auto px-5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-indigo-200/58">
           <div className="flex items-center gap-4">
             <span>Unbury · MIT Open Source</span>
             <button
               type="button"
               onClick={() => setFeeModalOpen(true)}
-              className="text-zinc-600 hover:text-zinc-300 transition cursor-pointer"
+              className="text-indigo-200/58 hover:text-cyan-200 transition cursor-pointer"
             >
               Fee schedule
             </button>

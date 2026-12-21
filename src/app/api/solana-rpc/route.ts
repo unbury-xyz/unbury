@@ -21,7 +21,7 @@ const ALLOWED_METHODS = new Set([
  */
 export async function POST(req: NextRequest) {
   const ip = extractClientIp(req.headers);
-  const rl = checkRateLimit(`solrpc:${ip}`);
+  const rl = await checkRateLimit(`solrpc:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }

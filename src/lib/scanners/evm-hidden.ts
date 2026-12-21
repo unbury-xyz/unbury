@@ -1,4 +1,14 @@
-import { decodeFunctionResult, encodeFunctionData, getAddress, parseAbi } from "viem";
+import { bech32 } from "bech32";
+import {
+  decodeFunctionResult,
+  encodeAbiParameters,
+  encodeFunctionData,
+  getAddress,
+  keccak256,
+  parseAbi,
+  toBytes,
+  toHex,
+} from "viem";
 import { getCorePrices } from "@/lib/prices";
 import type { EvmHiddenFinding, StuckNonceItem } from "@/lib/types";
 
@@ -170,34 +180,189 @@ async function probeZkSyncLite(
 }
 
 /**
- * 3. Lighter Perp DEX + dYdX v4 + Orderly Network (WOOFi Pro / LogX / VOOI / Orderly / Sharpe)
+ * 3. Lighter Perp DEX + dYdX v4 + Vertex Protocol + Orderly Network (Exact L2 USDC!)
+ *    + Avantis (Base) + Gains gTrade (Arb/Base/Poly) + Synthetix V3 Account NFTs
  */
+const ORDERLY_L2_RPC = "https://rpc.orderly.network";
+const ORDERLY_LEDGER = "0x6F7a338F2aA472838dEFD3283eB360d4Dff5D203";
+const ORDERLY_USDC_HASH =
+  "0xd6aca1be9729c13d677335161321649cccae6a591554772516700f986f942eaa";
+const ORDERLY_EVM_BROKERS = [
+  "woofi_pro",
+  "logx",
+  "vooi",
+  "orderly",
+  "sharpe_ai",
+  "what_exchange",
+  "emdx",
+  "ascendex",
+  "kodiak",
+  "bgsc",
+  "raydium",
+  "bookx",
+  "bitoro",
+  "eliteness",
+] as const;
+
+const ORDERLY_BATCH_BAL_ABI = [
+  {
+    name: "batchGetUserBalance",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "accountIds", type: "bytes32[]" }],
+    outputs: [
+      {
+        name: "userBalances",
+        type: "tuple[]",
+        components: [
+          { name: "accountId", type: "bytes32" },
+          { name: "brokerHash", type: "bytes32" },
+          { name: "userAddress", type: "address" },
+          {
+            name: "tokenBalances",
+            type: "tuple[]",
+            components: [
+              { name: "tokenHash", type: "bytes32" },
+              { name: "balance", type: "int128" },
+              { name: "frozenBalance", type: "int128" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+] as const;
+
+async function probeOrderlyEvmExactBalances(address: string): Promise<EvmHiddenFinding | null> {
+  try {
+    const accountIds = ORDERLY_EVM_BROKERS.map((broker) =>
+      keccak256(
+        encodeAbiParameters(
+          [{ type: "address" }, { type: "bytes32" }],
+          [address as `0x${string}`, keccak256(toHex(broker))]
+        )
+      )
+    );
+    const calldata = encodeFunctionData({
+      abi: ORDERLY_BATCH_BAL_ABI,
+      functionName: "batchGetUserBalance",
+      args: [accountIds],
+    });
+    const res = await fetchJsonSafe<{ result?: string }>(ORDERLY_L2_RPC, 4500, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: ORDERLY_LEDGER, data: calldata }, "latest"],
+      }),
+    });
+    if (!res?.result || res.result === "0x") return null;
+    const rows = decodeFunctionResult({
+      abi: ORDERLY_BATCH_BAL_ABI,
+      functionName: "batchGetUserBalance",
+      data: res.result as `0x${string}`,
+    });
+    let totalUsdc = 0;
+    const parts: string[] = [];
+    rows.forEach((row, idx) => {
+      const broker = ORDERLY_EVM_BROKERS[idx] || "orderly";
+      for (const tb of row.tokenBalances || []) {
+        const sum = BigInt(tb.balance) + BigInt(tb.frozenBalance);
+        if (sum === 0n) continue;
+        if (tb.tokenHash.toLowerCase() === ORDERLY_USDC_HASH) {
+          const usdc = Number(sum) / 1e6;
+          if (usdc >= 0.05) {
+            totalUsdc += usdc;
+            parts.push(`${broker}: ${usdc.toFixed(2)} USDC`);
+          }
+        }
+      }
+    });
+    if (totalUsdc < 0.05) return null;
+    return {
+      id: `orderly-evm:${address.toLowerCase()}`,
+      protocol: "Orderly Network (Perps)",
+      category: "perp_dex",
+      details: `${parts.slice(0, 3).join(" · ")} on Orderly L2 Ledger`,
+      usdValue: totalUsdc,
+      url: "https://pro.woofi.com",
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function probeVertexProtocol(address: string): Promise<EvmHiddenFinding | null> {
+  try {
+    const addrHex = address.toLowerCase().replace(/^0x/, "");
+    const defaultSuffix = Buffer.from("default").toString("hex").padEnd(24, "0");
+    const subaccount = `0x${addrHex}${defaultSuffix}`;
+    const res = await fetchJsonSafe<{
+      data?: {
+        exists?: boolean;
+        healths?: Array<{ assets?: string; liabilities?: string }>;
+      };
+    }>("https://gateway.prod.vertexprotocol.com/v1/query", 4200, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "subaccount_info", subaccount }),
+    });
+    const d = res?.data;
+    if (!d?.exists) return null;
+    const assetsX18 = BigInt(d.healths?.[0]?.assets || "0");
+    const liabX18 = BigInt(d.healths?.[0]?.liabilities || "0");
+    const eqUsd = Number(assetsX18 - liabX18) / 1e18;
+    if (!Number.isFinite(eqUsd) || eqUsd < 0.1) return null;
+    return {
+      id: `vertex:${address.toLowerCase()}`,
+      protocol: "Vertex Protocol (Arbitrum)",
+      category: "perp_dex",
+      details: `$${eqUsd.toFixed(2)} net Perp/Spot subaccount equity`,
+      usdValue: eqUsd,
+      url: "https://app.vertexprotocol.com/portfolio/overview",
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function probePerpDexes(address: string): Promise<EvmHiddenFinding[]> {
   const findings: EvmHiddenFinding[] = [];
-  const brokers = [
-    ["woofi_pro", "WOOFi Pro"],
-    ["logx", "LogX"],
-    ["vooi", "VOOI"],
-    ["orderly", "Orderly"],
-    ["sharpe_ai", "Sharpe"],
-  ] as const;
+  const p = padAddr(address);
 
-  const [lighter, dydx, ...orderlyHits] = await Promise.all([
-    fetchJsonSafe<{ accounts?: Array<{ total_asset_value?: string; collateral?: string }> }>(
-      `https://mainnet.zklighter.elliot.ai/api/v1/account?by=l1_address&value=${encodeURIComponent(address)}`,
-      4000
-    ),
-    fetchJsonSafe<{ subaccounts?: Array<{ equity?: string }> }>(
-      `https://indexer.dydx.trade/v4/addresses/${encodeURIComponent(address)}`,
-      3800
-    ),
-    ...brokers.map(([id, name]) =>
-      fetchJsonSafe<{ success?: boolean; data?: { account_id?: string } }>(
-        `https://api-evm.orderly.org/v1/get_account?address=${encodeURIComponent(address)}&broker_id=${id}`,
+  const [lighter, dydx, vertex, orderlyExact, avantis, gainsArb, gainsBase, snxOp, snxBase] =
+    await Promise.all([
+      fetchJsonSafe<{ accounts?: Array<{ total_asset_value?: string; collateral?: string }> }>(
+        `https://mainnet.zklighter.elliot.ai/api/v1/account?by=l1_address&value=${encodeURIComponent(address)}`,
+        4000
+      ),
+      fetchJsonSafe<{ subaccounts?: Array<{ equity?: string }> }>(
+        `https://indexer.dydx.trade/v4/addresses/${encodeURIComponent(address)}`,
+        3800
+      ),
+      probeVertexProtocol(address),
+      probeOrderlyEvmExactBalances(address),
+      fetchJsonSafe<{ positions?: unknown[]; limitOrders?: unknown[] }>(
+        `https://core.avantisfi.com/user-data?trader=${encodeURIComponent(address)}`,
         3500
-      ).then((r) => (r?.success && r?.data?.account_id ? { id, name } : null))
-    ),
-  ]);
+      ),
+      fetchJsonSafe<unknown[]>(
+        `https://backend-arbitrum.gains.trade/open-trades/${encodeURIComponent(address)}`,
+        3500
+      ),
+      fetchJsonSafe<unknown[]>(
+        `https://backend-base.gains.trade/open-trades/${encodeURIComponent(address)}`,
+        3500
+      ),
+      ethCallBatch("https://optimism-rpc.publicnode.com", [
+        { to: "0x0E429603D3Cb1DFae4E6F52Add5fE82d96d77Dac", data: `0x70a08231${p}` },
+      ]),
+      ethCallBatch("https://base-rpc.publicnode.com", [
+        { to: "0x63f4Dd0434BEB5baeCD27F3778a909278d8cf5b8", data: `0x70a08231${p}` },
+      ]),
+    ]);
 
   const lighterVal = Number(
     lighter?.accounts?.[0]?.total_asset_value || lighter?.accounts?.[0]?.collateral || 0
@@ -225,22 +390,115 @@ async function probePerpDexes(address: string): Promise<EvmHiddenFinding[]> {
     });
   }
 
-  const activeOrderly = orderlyHits.filter(
-    (x): x is { id: (typeof brokers)[number][0]; name: (typeof brokers)[number][1] } =>
-      Boolean(x)
-  );
-  if (activeOrderly.length > 0) {
+  if (vertex) findings.push(vertex);
+  if (orderlyExact) findings.push(orderlyExact);
+
+  const avPos = (avantis?.positions?.length || 0) + (avantis?.limitOrders?.length || 0);
+  if (avPos > 0) {
     findings.push({
-      id: "orderly",
-      protocol: "Orderly Network",
+      id: `avantis:${address.toLowerCase()}`,
+      protocol: "Avantis Perps (Base)",
       category: "perp_dex",
-      details: `Registered broker account: ${activeOrderly.map((b) => b.name).join(", ")} (check margin in portal)`,
+      details: `${avPos} open position(s)/limit order(s) on Base`,
       usdValue: 0,
-      url: "https://pro.woofi.com",
+      url: "https://www.avantisfi.com/trade",
+    });
+  }
+
+  const gainsCount =
+    (Array.isArray(gainsArb) ? gainsArb.length : 0) +
+    (Array.isArray(gainsBase) ? gainsBase.length : 0);
+  if (gainsCount > 0) {
+    findings.push({
+      id: `gtrade:${address.toLowerCase()}`,
+      protocol: "Gains Network / gTrade",
+      category: "perp_dex",
+      details: `${gainsCount} active open trade(s) across Arbitrum/Base`,
+      usdValue: 0,
+      url: "https://gains.trade/trading",
+    });
+  }
+
+  const snxTotal = Number(parseHexUint(snxOp[0])) + Number(parseHexUint(snxBase[0]));
+  if (snxTotal > 0) {
+    findings.push({
+      id: `snx-v3:${address.toLowerCase()}`,
+      protocol: "Synthetix V3 Account NFT",
+      category: "perp_dex",
+      details: `${snxTotal} Synthetix V3 account(s) on Optimism/Base — check collateral & margin`,
+      usdValue: 0,
+      url: "https://liquidity.synthetix.io",
     });
   }
 
   return findings;
+}
+
+/**
+ * 3B. ZetaHub (ZetaChain Cosmos Layer `zeta1...` derived from EVM address)
+ * Rabby only inspects the EVM side and completely misses ZetaHub delegations/unbonding/rewards!
+ */
+async function probeZetaHub(
+  address: string,
+  prices: Record<string, number>
+): Promise<EvmHiddenFinding | null> {
+  try {
+    const clean = address.toLowerCase().replace(/^0x/, "");
+    const zetaAddr = bech32.encode("zeta", bech32.toWords(Uint8Array.from(Buffer.from(clean, "hex"))));
+    const lcds = [
+      "https://zetachain-rest.publicnode.com",
+      "https://zetachain.blockpi.network/lcd/v1/public",
+    ];
+    for (const lcd of lcds) {
+      const [delRes, unbRes, rewRes] = await Promise.all([
+        fetchJsonSafe<{ delegation_responses?: Array<{ balance?: { amount?: string } }> }>(
+          `${lcd}/cosmos/staking/v1beta1/delegations/${zetaAddr}`,
+          3800
+        ),
+        fetchJsonSafe<{
+          unbonding_responses?: Array<{ entries?: Array<{ balance?: string }> }>;
+        }>(`${lcd}/cosmos/staking/v1beta1/delegators/${zetaAddr}/unbonding_delegations`, 3800),
+        fetchJsonSafe<{ total?: Array<{ denom?: string; amount?: string }> }>(
+          `${lcd}/cosmos/distribution/v1beta1/delegators/${zetaAddr}/rewards`,
+          3800
+        ),
+      ]);
+      if (!delRes && !unbRes && !rewRes) continue;
+      let stakedRaw = 0n;
+      for (const d of delRes?.delegation_responses || []) {
+        stakedRaw += BigInt(d.balance?.amount || "0");
+      }
+      let unbRaw = 0n;
+      for (const u of unbRes?.unbonding_responses || []) {
+        for (const e of u.entries || []) unbRaw += BigInt(e.balance || "0");
+      }
+      let rewRaw = 0n;
+      for (const t of rewRes?.total || []) {
+        if (t.denom === "azeta") {
+          rewRaw += BigInt(String(t.amount || "0").split(".")[0] || "0");
+        }
+      }
+      const totalZeta = Number(stakedRaw + unbRaw + rewRaw) / 1e18;
+      if (totalZeta < 0.1) return null;
+      const usd = totalZeta * (prices.zetachain || 0.25);
+      if (usd < 0.05) return null;
+      const parts: string[] = [];
+      if (stakedRaw > 0n) parts.push(`${(Number(stakedRaw) / 1e18).toFixed(2)} ZETA staked`);
+      if (unbRaw > 0n) parts.push(`${(Number(unbRaw) / 1e18).toFixed(2)} unbonding`);
+      if (rewRaw > 0n) parts.push(`+${(Number(rewRaw) / 1e18).toFixed(3)} rewards`);
+      return {
+        id: `zetahub:${zetaAddr}`,
+        protocol: "ZetaHub (ZetaChain Cosmos Staking)",
+        category: "staking",
+        details: `${parts.join(" · ")} (${zetaAddr.slice(0, 10)}…${zetaAddr.slice(-4)})`,
+        usdValue: usd,
+        url: "https://hub.zetachain.com/stake",
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -319,7 +577,10 @@ async function probeMorphoBlue(address: string): Promise<EvmHiddenFinding | null
 }
 
 /**
- * 5. On-Chain Hidden Pools & Smart Accounts (Blur Bidding Pool, Layer3 L3 Staking, SuperChain Safe)
+ * 5. On-Chain Hidden Pools & Smart Accounts:
+ *    Layer3 L3 Staking, Galxe GAL/G Staking, SuperChain Safe (OP), Abstract Global Wallet (AGW),
+ *    HyperLend (HyperEVM), and Berachain Soulbound BGT (1:1 redeemable for BERA).
+ *    (Blur Bidding Pool lives exclusively in `probeBlurPoolEth` with 1-click withdraw to avoid double-counting!)
  */
 async function probeOnChainVaults(
   address: string,
@@ -327,34 +588,72 @@ async function probeOnChainVaults(
 ): Promise<EvmHiddenFinding[]> {
   const findings: EvmHiddenFinding[] = [];
   const p = padAddr(address);
+  const galxeCall = encodeFunctionData({
+    abi: parseAbi(["function getStakeAmount(address) view returns (uint256)"]),
+    functionName: "getStakeAmount",
+    args: [address as `0x${string}`],
+  });
+  const agwSalt = keccak256(toBytes(address));
+  const agwCall = encodeFunctionData({
+    abi: parseAbi(["function getAddressForSalt(bytes32) view returns (address)"]),
+    functionName: "getAddressForSalt",
+    args: [agwSalt],
+  });
+  const hyperLendAbi = parseAbi([
+    "function getUserAccountData(address) view returns (uint256,uint256,uint256,uint256,uint256,uint256)",
+  ]);
+  const hyperLendCall = encodeFunctionData({
+    abi: hyperLendAbi,
+    functionName: "getUserAccountData",
+    args: [address as `0x${string}`],
+  });
 
-  const [ethRes, opRes] = await Promise.all([
+  const [ethRes, opRes, absAgwRes, hyperLendRes, beraBgtRes] = await Promise.all([
     ethCallBatch("https://ethereum-rpc.publicnode.com", [
-      // Blur Pool balanceOf(user)
-      { to: "0x0000000000A39bb272e79075ade125fd351887Ac", data: `0x70a08231${p}` },
       // Layer3 L3 Staking stakers(user) -> first uint256 is staked amount
       { to: "0x8E02d37b6Cad86039BDd11095b8c879B907F7D10", data: `0x9168ae72${p}` },
+      // Galxe GAL/G Staking contracts
+      { to: "0x8E7f4B28995bbD8C66fC64aE187B2Ff43532b5af", data: galxeCall },
+      { to: "0x7bBE09E066077b3888432EedEC958F64B2E47239", data: galxeCall },
+      { to: "0xf6CEE79e0F96e4A20A558766A7ca43950aB345C3", data: galxeCall },
     ]),
     ethCallBatch("https://optimism-rpc.publicnode.com", [
       // SuperChain Safe userSuperChainAccount(address) selector 0xf54e714c
       { to: "0x1Ee397850c3CA629d965453B3cF102E9A8806Ded", data: `0xf54e714c${p}` },
     ]),
+    fetchJsonSafe<{ result?: string }>("https://api.mainnet.abs.xyz", 3500, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: "0x9B947df68D35281C972511B3E7BC875926f26C1A", data: agwCall }, "latest"],
+      }),
+    }),
+    fetchJsonSafe<{ result?: string }>("https://rpc.hyperliquid.xyz/evm", 3500, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: "0x00A89d7a5A02160f20150EbEA7a2b5E4879A1A8b", data: hyperLendCall }, "latest"],
+      }),
+    }),
+    fetchJsonSafe<{ result?: string }>("https://rpc.berachain.com", 3200, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: "0x656b95E550C07a9ffe548bd4085c72418Ceb1dba", data: `0x70a08231${p}` }, "latest"],
+      }),
+    }),
   ]);
 
-  const blurEth = Number(parseHexUint(ethRes[0])) / 1e18;
-  const blurUsd = blurEth * (prices.ethereum || 1400);
-  if (blurUsd >= 0.5) {
-    findings.push({
-      id: "blur-pool",
-      protocol: "Blur Bidding Pool",
-      category: "staking",
-      details: `${blurEth.toFixed(4)} ETH locked in Blur pool`,
-      usdValue: blurUsd,
-      url: "https://blur.io/portfolio",
-    });
-  }
-
-  const l3Staked = Number(parseHexUint(ethRes[1])) / 1e18;
+  const l3Staked = Number(parseHexUint(ethRes[0])) / 1e18;
   if (l3Staked >= 5) {
     const l3Usd = l3Staked * 0.04;
     findings.push({
@@ -365,6 +664,105 @@ async function probeOnChainVaults(
       usdValue: l3Usd,
       url: "https://app.layer3.xyz/staking",
     });
+  }
+
+  const galStaked =
+    (Number(parseHexUint(ethRes[1])) +
+      Number(parseHexUint(ethRes[2])) +
+      Number(parseHexUint(ethRes[3]))) /
+    1e18;
+  if (galStaked >= 1) {
+    const gPx = prices["g-token"] || 0.015;
+    const galUsd = galStaked * gPx;
+    if (galUsd >= 0.2 || galStaked >= 25) {
+      findings.push({
+        id: `galxe-staking:${address.toLowerCase()}`,
+        protocol: "Galxe (GAL / G) Staking",
+        category: "staking",
+        details: `${galStaked.toLocaleString("en-US", { maximumFractionDigits: 1 })} G/GAL staked on Ethereum`,
+        usdValue: galUsd,
+        url: "https://app.galxe.com/staking",
+      });
+    }
+  }
+
+  // HyperLend (HyperEVM Aave V3 fork missed by Rabby)
+  if (hyperLendRes?.result && hyperLendRes.result !== "0x" && hyperLendRes.result.length >= 130) {
+    try {
+      const dec = decodeFunctionResult({
+        abi: hyperLendAbi,
+        functionName: "getUserAccountData",
+        data: hyperLendRes.result as `0x${string}`,
+      });
+      const collUsd = Number(dec[0]) / 1e8;
+      const debtUsd = Number(dec[1]) / 1e8;
+      const netUsd = Math.max(0, collUsd - debtUsd);
+      if (netUsd >= 0.25) {
+        findings.push({
+          id: `hyperlend:${address.toLowerCase()}`,
+          protocol: "HyperLend (HyperEVM)",
+          category: "staking",
+          details: `$${collUsd.toFixed(2)} collateral · $${debtUsd.toFixed(2)} debt (net $${netUsd.toFixed(2)})`,
+          usdValue: netUsd,
+          url: "https://app.hyperlend.finance",
+        });
+      }
+    } catch {
+      // ignore decode error
+    }
+  }
+
+  // Berachain Soulbound BGT (1:1 redeemable for BERA)
+  const bgtAmt = Number(parseHexUint(beraBgtRes?.result || null)) / 1e18;
+  if (bgtAmt >= 0.05) {
+    const bgtUsd = bgtAmt * (prices["berachain-bera"] || 2.0);
+    if (bgtUsd >= 0.15) {
+      findings.push({
+        id: `bera-bgt:${address.toLowerCase()}`,
+        protocol: "Berachain BGT (Redeemable 1:1 BERA)",
+        category: "rewards",
+        details: `${bgtAmt.toFixed(4)} soulbound BGT redeemable 1:1 for BERA`,
+        usdValue: bgtUsd,
+        url: "https://hub.berachain.com/redeem",
+      });
+    }
+  }
+
+  // Abstract Global Wallet (AGW) Smart Account + Optimism SuperChain Safe
+  const agwHex = absAgwRes?.result;
+  if (agwHex && agwHex.length >= 66) {
+    const agwAddr = `0x${agwHex.slice(26, 66)}`;
+    if (EVM_ADDR_RE.test(agwAddr) && !/^0x0+$/.test(agwAddr)) {
+      const [balRes, rb] = await Promise.all([
+        fetchJsonSafe<{ result?: string }>("https://api.mainnet.abs.xyz", 3200, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_getBalance",
+            params: [agwAddr, "latest"],
+          }),
+        }),
+        fetchJsonSafe<{ total_usd_value?: number }>(
+          `https://api.rabby.io/v1/user/total_balance?id=${agwAddr}`,
+          3500
+        ),
+      ]);
+      const agwEth = Number(parseHexUint(balRes?.result || null)) / 1e18;
+      const agwUsd = Math.max(agwEth * (prices.ethereum || 1400), Number(rb?.total_usd_value || 0));
+      if (agwUsd >= 0.25) {
+        findings.push({
+          id: `agw:${agwAddr.toLowerCase()}`,
+          protocol: "Abstract Global Wallet (AGW)",
+          category: "smart_wallet",
+          details: `$${agwUsd.toFixed(2)} inside Abstract smart account (${agwAddr.slice(0, 6)}…${agwAddr.slice(-4)})`,
+          usdValue: agwUsd,
+          url: `https://abscan.org/address/${agwAddr}`,
+          proxyAddress: agwAddr,
+        });
+      }
+    }
   }
 
   const scHex = opRes[0];
@@ -990,18 +1388,20 @@ export async function scanEvmHiddenPositions(
   address: string
 ): Promise<EvmHiddenFinding[]> {
   const prices = await getCorePrices();
-  const [pm, zkl, perps, morpho, vaults, lido, blur, eigen, uniFees, pendle] = await Promise.all([
-    probePolymarket(address),
-    probeZkSyncLite(address, prices),
-    probePerpDexes(address),
-    probeMorphoBlue(address),
-    probeOnChainVaults(address, prices),
-    probeLidoWithdrawals(address, prices),
-    probeBlurPoolEth(address, prices),
-    probeEigenLayerWithdrawals(address),
-    probeUniswapV3UncollectedFees(address),
-    probePendlePositions(address),
-  ]);
+  const [pm, zkl, perps, zetahub, morpho, vaults, lido, blur, eigen, uniFees, pendle] =
+    await Promise.all([
+      probePolymarket(address),
+      probeZkSyncLite(address, prices),
+      probePerpDexes(address),
+      probeZetaHub(address, prices),
+      probeMorphoBlue(address),
+      probeOnChainVaults(address, prices),
+      probeLidoWithdrawals(address, prices),
+      probeBlurPoolEth(address, prices),
+      probeEigenLayerWithdrawals(address),
+      probeUniswapV3UncollectedFees(address),
+      probePendlePositions(address),
+    ]);
 
   const excludeSafes = new Set<string>();
   if (pm?.proxyAddress) excludeSafes.add(pm.proxyAddress.toLowerCase());
@@ -1013,6 +1413,7 @@ export async function scanEvmHiddenPositions(
   const all: EvmHiddenFinding[] = [
     ...(pm ? [pm] : []),
     ...(blur ? [blur] : []),
+    ...(zetahub ? [zetahub] : []),
     ...ownedSafes,
     ...(lido ? [lido] : []),
     ...(eigen ? [eigen] : []),

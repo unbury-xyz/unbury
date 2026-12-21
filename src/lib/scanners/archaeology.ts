@@ -315,6 +315,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Ethereum",
     alchemyNet: "eth-mainnet",
     blockscout: "https://eth.blockscout.com",
+    pubRpc: "https://ethereum-rpc.publicnode.com",
     explorerAddr: "https://etherscan.io/address/",
   },
   {
@@ -323,6 +324,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Arbitrum",
     alchemyNet: "arb-mainnet",
     blockscout: "https://arbitrum.blockscout.com",
+    pubRpc: "https://arbitrum-one-rpc.publicnode.com",
     explorerAddr: "https://arbiscan.io/address/",
   },
   {
@@ -331,6 +333,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Base",
     alchemyNet: "base-mainnet",
     blockscout: "https://base.blockscout.com",
+    pubRpc: "https://base-rpc.publicnode.com",
     explorerAddr: "https://basescan.org/address/",
   },
   {
@@ -339,6 +342,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Optimism",
     alchemyNet: "opt-mainnet",
     blockscout: "https://optimism.blockscout.com",
+    pubRpc: "https://optimism-rpc.publicnode.com",
     explorerAddr: "https://optimistic.etherscan.io/address/",
   },
   {
@@ -347,6 +351,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Polygon",
     alchemyNet: "polygon-mainnet",
     blockscout: "https://polygon.blockscout.com",
+    pubRpc: "https://polygon-bor-rpc.publicnode.com",
     explorerAddr: "https://polygonscan.com/address/",
   },
   {
@@ -355,6 +360,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "BNB Chain",
     alchemyNet: "bnb-mainnet",
     blockscout: "https://bsc.blockscout.com",
+    pubRpc: "https://bsc-rpc.publicnode.com",
     explorerAddr: "https://bscscan.com/address/",
   },
   {
@@ -363,7 +369,80 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Avalanche",
     alchemyNet: "avax-mainnet",
     blockscout: "https://avax.blockscout.com",
+    pubRpc: "https://avalanche-c-chain-rpc.publicnode.com",
     explorerAddr: "https://snowtrace.io/address/",
+  },
+  {
+    key: "linea",
+    chainId: 59144,
+    name: "Linea",
+    alchemyNet: "linea-mainnet",
+    blockscout: "https://explorer.linea.build",
+    pubRpc: "https://rpc.linea.build",
+    explorerAddr: "https://lineascan.build/address/",
+  },
+  {
+    key: "era",
+    chainId: 324,
+    name: "zkSync Era",
+    alchemyNet: "zksync-mainnet",
+    blockscout: "https://zksync.blockscout.com",
+    pubRpc: "https://mainnet.era.zksync.io",
+    explorerAddr: "https://explorer.zksync.io/address/",
+  },
+  {
+    key: "scrl",
+    chainId: 534352,
+    name: "Scroll",
+    alchemyNet: "scroll-mainnet",
+    blockscout: "https://scroll.blockscout.com",
+    pubRpc: "https://rpc.scroll.io",
+    explorerAddr: "https://scrollscan.com/address/",
+  },
+  {
+    key: "blast",
+    chainId: 81457,
+    name: "Blast",
+    alchemyNet: "blast-mainnet",
+    blockscout: "https://blast.blockscout.com",
+    pubRpc: "https://blast-rpc.publicnode.com",
+    explorerAddr: "https://blastscan.io/address/",
+  },
+  {
+    key: "mnt",
+    chainId: 5000,
+    name: "Mantle",
+    alchemyNet: "mantle-mainnet",
+    blockscout: "https://explorer.mantle.xyz",
+    pubRpc: "https://rpc.mantle.xyz",
+    explorerAddr: "https://mantlescan.xyz/address/",
+  },
+  {
+    key: "abs",
+    chainId: 2741,
+    name: "Abstract",
+    alchemyNet: "abstract-mainnet",
+    blockscout: "https://abscan.org",
+    pubRpc: "https://api.mainnet.abs.xyz",
+    explorerAddr: "https://abscan.org/address/",
+  },
+  {
+    key: "zora",
+    chainId: 7777777,
+    name: "Zora",
+    alchemyNet: "zora-mainnet",
+    blockscout: "https://explorer.zora.energy",
+    pubRpc: "https://rpc.zora.energy",
+    explorerAddr: "https://explorer.zora.energy/address/",
+  },
+  {
+    key: "mode",
+    chainId: 34443,
+    name: "Mode",
+    alchemyNet: "",
+    blockscout: "https://explorer.mode.network",
+    pubRpc: "https://mainnet.mode.network",
+    explorerAddr: "https://modescan.io/address/",
   },
 ];
 
@@ -403,9 +482,9 @@ export async function runEvmActivityArchaeology(
   let earliestDate: string | null = null;
   const allHits: EvmActivityContractHit[] = [];
 
-  async function alchemyCall<T>(net: string, method: string, params: unknown[]): Promise<T | null> {
+  async function rpcCall<T>(url: string, method: string, params: unknown[]): Promise<T | null> {
     try {
-      const r = await fetch(`https://${net}.g.alchemy.com/v2/${alchemyKey}`, {
+      const r = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -421,49 +500,92 @@ export async function runEvmActivityArchaeology(
     }
   }
 
+  async function alchemyCall<T>(net: string, method: string, params: unknown[]): Promise<T | null> {
+    if (!net) return null;
+    return rpcCall<T>(`https://${net}.g.alchemy.com/v2/${alchemyKey}`, method, params);
+  }
+
   await Promise.all(
     EVM_ARCHAEOLOGY_CHAINS.map(async (chain) => {
       const cat = chain.key === "eth" ? ["external", "internal", "erc20"] : ["external", "erc20"];
-      const [outRes, inRes] = await Promise.all([
-        alchemyCall<{ transfers?: AlchemyTransfer[]; pageKey?: string }>(
-          chain.alchemyNet,
-          "alchemy_getAssetTransfers",
-          [
-            {
-              fromBlock: "0x0",
-              toBlock: "latest",
-              fromAddress: address,
-              category: cat,
-              withMetadata: true,
-              order: "asc",
-              maxCount: "0x3e8",
-            },
-          ]
-        ),
-        alchemyCall<{ transfers?: AlchemyTransfer[]; pageKey?: string }>(
-          chain.alchemyNet,
-          "alchemy_getAssetTransfers",
-          [
-            {
-              fromBlock: "0x0",
-              toBlock: "latest",
-              toAddress: address,
-              category: cat,
-              withMetadata: true,
-              order: "asc",
-              maxCount: "0x3e8",
-            },
-          ]
-        ),
-      ]);
+      const [outRes, inRes] = chain.alchemyNet
+        ? await Promise.all([
+            alchemyCall<{ transfers?: AlchemyTransfer[]; pageKey?: string }>(
+              chain.alchemyNet,
+              "alchemy_getAssetTransfers",
+              [
+                {
+                  fromBlock: "0x0",
+                  toBlock: "latest",
+                  fromAddress: address,
+                  category: cat,
+                  withMetadata: true,
+                  order: "asc",
+                  maxCount: "0x3e8",
+                },
+              ]
+            ),
+            alchemyCall<{ transfers?: AlchemyTransfer[]; pageKey?: string }>(
+              chain.alchemyNet,
+              "alchemy_getAssetTransfers",
+              [
+                {
+                  fromBlock: "0x0",
+                  toBlock: "latest",
+                  toAddress: address,
+                  category: cat,
+                  withMetadata: true,
+                  order: "asc",
+                  maxCount: "0x3e8",
+                },
+              ]
+            ),
+          ])
+        : [null, null];
 
-      if (!outRes && !inRes) return; // Chain disabled on this Alchemy app
+      let outs: AlchemyTransfer[] = outRes?.transfers || [];
+      let ins: AlchemyTransfer[] = inRes?.transfers || [];
+      let usedBlockscoutFallback = false;
+
+      // Free Blockscout v2 fallback if chain is disabled on Alchemy or Mode-like L2
+      if (!outRes && !inRes && chain.blockscout) {
+        const bs = await fetch(
+          `${chain.blockscout}/api/v2/addresses/${encodeURIComponent(address)}/token-transfers?type=ERC-20`,
+          { signal: AbortSignal.timeout(4500), cache: "no-store" }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        const items = Array.isArray(bs?.items) ? bs.items : [];
+        if (items.length === 0) return;
+        usedBlockscoutFallback = true;
+        for (const tr of items as Array<{
+          from?: { hash?: string };
+          to?: { hash?: string };
+          timestamp?: string;
+          token?: { symbol?: string; decimals?: string | number };
+          total?: { value?: string; decimals?: string | number };
+        }>) {
+          const dec = Number(tr.total?.decimals ?? tr.token?.decimals ?? 18);
+          const amt = Number(tr.total?.value || "0") / 10 ** (Number.isFinite(dec) ? dec : 18);
+          if (!Number.isFinite(amt) || amt <= 0) continue;
+          const mapped: AlchemyTransfer = {
+            from: tr.from?.hash,
+            to: tr.to?.hash,
+            asset: tr.token?.symbol || "TOK",
+            value: amt,
+            metadata: { blockTimestamp: tr.timestamp },
+          };
+          if (tr.from?.hash?.toLowerCase() === addrLower) outs.push(mapped);
+          else if (tr.to?.hash?.toLowerCase() === addrLower) ins.push(mapped);
+        }
+      } else if (!outRes && !inRes) {
+        return;
+      }
+
       chainsAudited.push(chain.name);
 
       // For OG whale wallets (>1000 transfers since 2015–2019), also grab the latest 1000 (desc) so BOTH ancient & recent eras are covered!
-      let outs = outRes?.transfers || [];
-      let ins = inRes?.transfers || [];
-      if (outRes?.pageKey) {
+      if (!usedBlockscoutFallback && outRes?.pageKey) {
         const recentOut = await alchemyCall<{ transfers?: AlchemyTransfer[] }>(
           chain.alchemyNet,
           "alchemy_getAssetTransfers",
@@ -483,7 +605,7 @@ export async function runEvmActivityArchaeology(
           outs = [...outs, ...recentOut.transfers];
         }
       }
-      if (inRes?.pageKey) {
+      if (!usedBlockscoutFallback && inRes?.pageKey) {
         const recentIn = await alchemyCall<{ transfers?: AlchemyTransfer[] }>(
           chain.alchemyNet,
           "alchemy_getAssetTransfers",
@@ -561,20 +683,22 @@ export async function runEvmActivityArchaeology(
         .slice(0, 10);
 
       // Verify which counterparties are smart contracts + check live balanceOf(user) & earned(user)
+      const callChain = <T,>(method: string, params: unknown[]) =>
+        usedBlockscoutFallback || !chain.alchemyNet
+          ? rpcCall<T>(chain.pubRpc, method, params)
+          : alchemyCall<T>(chain.alchemyNet, method, params);
+
       await Promise.all(
         candidates.map(async (cand) => {
-          const code = await alchemyCall<string>(chain.alchemyNet, "eth_getCode", [
-            cand.to,
-            "latest",
-          ]);
+          const code = await callChain<string>("eth_getCode", [cand.to, "latest"]);
           if (!code || code === "0x" || code.length <= 4) return;
 
           const [balHex, earnedHex, meta, sourcifyMeta] = await Promise.all([
-            alchemyCall<string>(chain.alchemyNet, "eth_call", [
+            callChain<string>("eth_call", [
               { to: cand.to, data: `0x70a08231${padAddr}` },
               "latest",
             ]),
-            alchemyCall<string>(chain.alchemyNet, "eth_call", [
+            callChain<string>("eth_call", [
               { to: cand.to, data: `0x008cc262${padAddr}` },
               "latest",
             ]),

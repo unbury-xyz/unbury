@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   const ip = extractClientIp(req.headers);
-  const rl = checkRateLimit(`avnu:${ip}`);
+  const rl = await checkRateLimit(`avnu:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
   if (isTreasuryConfigured("starknet") && FEE_CONFIG.integratorFeeBps > 0) {
     params.set("integratorFees", `0x${FEE_CONFIG.integratorFeeBps.toString(16)}`);
     params.set("integratorFeeRecipient", FEE_CONFIG.treasury.starknet);
-    params.set("integratorName", FEE_CONFIG.integrators.avnuName || "dustzero");
+    params.set("integratorName", FEE_CONFIG.integrators.avnuName || "unbury");
   }
 
   try {

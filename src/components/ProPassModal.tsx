@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogBackdrop,
@@ -16,9 +16,18 @@ import {
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import { PublicKey, Transaction } from "@solana/web3.js";
-import { Check, Copy, History, Layers, Loader2, Sparkles, Wallet, X, Zap } from "lucide-react";
-import { connectEvmWallet, discoverEvmWallets, ensureEvmChain } from "@/lib/wallets/evm-connector";
-import { connectSolanaWallet, discoverSolanaWallets } from "@/lib/wallets/solana-sweeper";
+import { ArrowRight, Check, Copy, History, Layers, Loader2, Sparkles, Wallet, X, Zap } from "lucide-react";
+import {
+  connectEvmWallet,
+  discoverEvmWallets,
+  ensureEvmChain,
+  type DiscoveredEvmWallet,
+} from "@/lib/wallets/evm-connector";
+import {
+  connectSolanaWallet,
+  discoverSolanaWallets,
+  type DiscoveredSolanaWallet,
+} from "@/lib/wallets/solana-sweeper";
 import { CornerTicks } from "./BrandMark";
 
 export interface ProStatusData {
@@ -56,6 +65,8 @@ interface ProPassModalProps {
 
 type RailId = "base_usdc" | "arb_usdc" | "solana_usdc";
 
+const BACKUP_KEY_SESSION = "unbury_pass_backup_key_v1";
+
 function encodeUsdcTransfer(to: string, amountUnits: bigint): string {
   const toPad = to.toLowerCase().replace(/^0x/, "").padStart(64, "0");
   const amtPad = amountUnits.toString(16).padStart(64, "0");
@@ -64,14 +75,36 @@ function encodeUsdcTransfer(to: string, amountUnits: bigint): string {
 
 export function ProPassModal({ open, onClose, status, onActivated }: ProPassModalProps) {
   const [rail, setRail] = useState<RailId>("base_usdc");
+  const [evmWallets, setEvmWallets] = useState<DiscoveredEvmWallet[]>([]);
+  const [solWallets, setSolWallets] = useState<DiscoveredSolanaWallet[]>([]);
+  const [selectedEvmId, setSelectedEvmId] = useState("");
+  const [selectedSolId, setSelectedSolId] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyStep, setBusyStep] = useState("");
   const [error, setError] = useState("");
   const [savedBackupKey, setSavedBackupKey] = useState("");
+  const [justActivated, setJustActivated] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showRestore, setShowRestore] = useState(false);
   const [restoreInput, setRestoreInput] = useState("");
   const [manualTx, setManualTx] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const sols = discoverSolanaWallets();
+    setSolWallets(sols);
+    if (sols.length > 0 && !selectedSolId) setSelectedSolId(sols[0].id);
+    discoverEvmWallets().then((evms) => {
+      setEvmWallets(evms);
+      if (evms.length > 0 && !selectedEvmId) setSelectedEvmId(evms[0].id);
+    });
+    try {
+      const cachedKey = window.sessionStorage.getItem(BACKUP_KEY_SESSION);
+      if (cachedKey) setSavedBackupKey(cachedKey);
+    } catch {
+      // ignore
+    }
+  }, [open, selectedEvmId, selectedSolId]);
 
   const plan = status?.plan || {
     priceUsd: 3,
@@ -82,19 +115,50 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     proMaxWallets: 50,
   };
 
-  const verifyOnServer = async (payload: Record<string, unknown>, autoClose = true) => {
-    setBusyStep("Verifying payment on-chain…");
-    const res = await fetch("/api/pro/activate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || "Activation failed");
-    if (data.backupKey) setSavedBackupKey(String(data.backupKey));
-    // Auto-activates instantly via signed HTTP-only cookie and starts Deep Research seamlessly!
-    onActivated(autoClose);
-    if (autoClose) onClose();
+  /**
+   * Polls `/api/pro/activate` automatically when an L2/Solana transaction is still confirming
+   * (up to ~36s across 12 attempts) so valid payments never fail on slow block propagation!
+   */
+  const verifyOnServerWithPolling = async (
+    payload: Record<string, unknown>,
+    allowPolling: boolean
+  ) => {
+    const maxAttempts = allowPolling ? 12 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      setBusyStep(
+        attempt === 1
+          ? "Verifying payment on-chain…"
+          : `Confirming on-chain (check ${attempt}/${maxAttempts})…`
+      );
+      const res = await fetch("/api/pro/activate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok) {
+        if (data.backupKey) {
+          const bk = String(data.backupKey);
+          setSavedBackupKey(bk);
+          try {
+            window.sessionStorage.setItem(BACKUP_KEY_SESSION, bk);
+          } catch {
+            // ignore
+          }
+        }
+        setJustActivated(true);
+        // Refresh pass status immediately, keeping modal open briefly so user can copy their backup key!
+        onActivated(false);
+        return;
+      }
+
+      const isPending = res.status === 202 || Boolean(data?.pending);
+      if (isPending && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      throw new Error(data?.error || "Activation failed");
+    }
   };
 
   const handlePayWithWallet = async () => {
@@ -107,15 +171,16 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         if (!railCfg?.treasury) {
           throw new Error("EVM treasury address is not configured yet on this deployment.");
         }
-        const wallets = await discoverEvmWallets();
+        const wallets = evmWallets.length > 0 ? evmWallets : await discoverEvmWallets();
         if (wallets.length === 0) {
           throw new Error("No EVM browser wallet (Rabby / MetaMask) detected.");
         }
-        const provider = wallets[0].provider;
+        const chosen = wallets.find((w) => w.id === selectedEvmId) || wallets[0];
+        const provider = chosen.provider;
         const from = await connectEvmWallet(provider);
         await ensureEvmChain(provider, railCfg.chainId);
 
-        setBusyStep("Confirm 3 USDC transfer in wallet…");
+        setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
         const txHash = (await provider.request({
           method: "eth_sendTransaction",
           params: [
@@ -128,20 +193,21 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
           ],
         })) as string;
 
-        setBusyStep("Waiting for L2 confirmation (~3s)…");
-        await new Promise((r) => setTimeout(r, 3200));
-        await verifyOnServer({ action: "verify", rail, txHash }, true);
+        setManualTx(txHash);
+        setBusyStep("Waiting for L2 confirmation…");
+        await new Promise((r) => setTimeout(r, 2500));
+        await verifyOnServerWithPolling({ action: "verify", rail, txHash }, true);
       } else {
-        // Uniform 3 USDC payment on Solana via SPL Token transfer!
         const railCfg = status?.rails?.solana_usdc;
         if (!railCfg?.treasury) {
           throw new Error("Solana treasury address is not configured yet.");
         }
-        const wallets = discoverSolanaWallets();
+        const wallets = solWallets.length > 0 ? solWallets : discoverSolanaWallets();
         if (wallets.length === 0) {
           throw new Error("No Solana wallet (Phantom / Solflare / Backpack) detected.");
         }
-        const provider = wallets[0].provider;
+        const chosen = wallets.find((w) => w.id === selectedSolId) || wallets[0];
+        const provider = chosen.provider;
         if (!provider.signTransaction) {
           throw new Error("Connected Solana wallet does not support signing.");
         }
@@ -188,7 +254,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
             )
           );
 
-        setBusyStep("Confirm 3 USDC transfer in Phantom…");
+        setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
         const signed = await provider.signTransaction(tx);
         const bytes = signed.serialize();
         let bin = "";
@@ -206,9 +272,10 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
         const sig = sendRes?.result;
         if (!sig) throw new Error(sendRes?.error?.message || "Solana USDC payment failed");
 
-        setBusyStep("Confirming on Solana (~4s)…");
-        await new Promise((r) => setTimeout(r, 4000));
-        await verifyOnServer({ action: "verify", rail: "solana_usdc", txHash: sig }, true);
+        setManualTx(sig);
+        setBusyStep("Confirming on Solana…");
+        await new Promise((r) => setTimeout(r, 3000));
+        await verifyOnServerWithPolling({ action: "verify", rail: "solana_usdc", txHash: sig }, true);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Payment cancelled");
@@ -222,7 +289,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     setError("");
     setBusy(true);
     try {
-      await verifyOnServer({ action: "sandbox" }, true);
+      await verifyOnServerWithPolling({ action: "sandbox" }, false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sandbox activation failed");
     } finally {
@@ -236,9 +303,9 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     setBusy(true);
     try {
       if (restoreInput.trim().startsWith("dzpro_")) {
-        await verifyOnServer({ action: "restore", backupKey: restoreInput.trim() }, true);
+        await verifyOnServerWithPolling({ action: "restore", backupKey: restoreInput.trim() }, false);
       } else if (manualTx.trim()) {
-        await verifyOnServer({ action: "verify", rail, txHash: manualTx.trim() }, true);
+        await verifyOnServerWithPolling({ action: "verify", rail, txHash: manualTx.trim() }, true);
       } else {
         throw new Error("Paste a Pass recovery key or payment transaction hash.");
       }
@@ -261,6 +328,10 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     }
   };
 
+  const isEvmRail = rail === "base_usdc" || rail === "arb_usdc";
+  const activeWalletList = isEvmRail ? evmWallets : solWallets;
+  const activeWalletId = isEvmRail ? selectedEvmId : selectedSolId;
+
   return (
     <Dialog
       open={open}
@@ -277,11 +348,13 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-sky-400" />
               <DialogTitle className="font-display text-sm font-semibold text-white">
-                {status?.active ? "AI Deep Research Pass · Active" : `AI Deep Research Pass · $${plan.priceUsd}`}
+                {status?.active || justActivated
+                  ? "AI Deep Research Pass · Active"
+                  : `AI Deep Research Pass · $${plan.priceUsd}`}
               </DialogTitle>
             </div>
             <DialogClose
-              className="text-zinc-500 hover:text-white transition cursor-pointer"
+              className="text-indigo-200/70 hover:text-white transition cursor-pointer"
               aria-label="Close Pass modal"
             >
               <X className="w-4 h-4" />
@@ -289,7 +362,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
           </div>
 
           <div className="p-5 space-y-4">
-            <DialogDescription className="space-y-2 text-xs text-zinc-400 leading-relaxed">
+            <DialogDescription className="space-y-2 text-xs text-indigo-100/82 leading-relaxed">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-400/15 border border-sky-400/35 font-mono text-[11px] text-sky-300">
                 1 Pass = ALL 7 ecosystems · {plan.credits} deep wallets · {plan.durationDays} days
               </span>
@@ -301,18 +374,17 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
               </span>
             </DialogDescription>
 
-            {/* Why Deep Research Is Revolutionary */}
             <div className="rounded-lg bg-white/[0.025] border border-white/[0.07] p-3.5 space-y-2.5 text-xs">
               <div className="flex items-start gap-2.5">
                 <History className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-slate-100 font-medium">
-                    Genesis–2026 History + DeepSeek AI Detective
+                    Genesis–2026 History across 15+ Chains + DeepSeek AI
                   </div>
-                  <div className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                  <div className="text-[11px] text-indigo-100/82 leading-snug mt-0.5">
                     Scans every contract &amp; Solana program since block 0, resolves verified names
                     via Sourcify/Blockscout, queries live <code className="text-slate-300">balanceOf / earned</code>,
-                    and triages unknown contracts with AI.
+                    and runs deep Solana GPA protocol checks.
                   </div>
                 </div>
               </div>
@@ -320,12 +392,12 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
               <div className="flex items-start gap-2.5">
                 <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="text-zinc-100 font-medium">
+                  <div className="text-slate-50 font-medium">
                     All 7 Ecosystems Unlocked at Once ({plan.credits} wallet credits)
                   </div>
-                  <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                    Ethereum, Arbitrum, Base, Optimism, Polygon, BNB, Avalanche, Solana, BTC,
-                    Starknet, Sui, Aptos &amp; Cosmos. Never pay per chain.
+                  <div className="text-[11px] text-indigo-200/70 leading-snug mt-0.5">
+                    Ethereum, Arbitrum, Base, Optimism, Polygon, BNB, Avalanche, Linea, zkSync,
+                    Scroll, Blast, Solana, BTC, Starknet, Sui, Aptos &amp; Cosmos. Never pay per chain.
                   </div>
                 </div>
               </div>
@@ -333,37 +405,41 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
               <div className="flex items-start gap-2.5">
                 <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="text-zinc-100 font-medium">
+                  <div className="text-slate-50 font-medium">
                     Zero Codes · Instant Auto-Activation
                   </div>
-                  <div className="text-[11px] text-zinc-500 leading-snug mt-0.5">
-                    Sign 1 transfer of ${plan.priceUsd} USDC → verified on-chain in ~3s → pass
-                    activates automatically in this browser and launches Deep Research right away.
+                  <div className="text-[11px] text-indigo-200/70 leading-snug mt-0.5">
+                    Sign 1 transfer of ${plan.priceUsd} USDC → verified on-chain automatically → pass
+                    activates in this browser with an optional cross-device backup key.
                   </div>
                 </div>
               </div>
             </div>
 
-            {status?.active && status.pass ? (
-              <div className="rounded-lg bg-emerald-500/[0.07] border border-emerald-500/25 p-4 space-y-2 text-xs font-mono">
+            {status?.active || justActivated ? (
+              <div className="rounded-lg bg-emerald-500/[0.07] border border-emerald-500/25 p-4 space-y-3 text-xs font-mono">
                 <div className="flex justify-between text-emerald-300">
                   <span>Pass status</span>
                   <span>ACTIVE · ALL 7 ECOSYSTEMS</span>
                 </div>
-                <div className="flex justify-between text-zinc-300">
-                  <span>Deep wallet credits left</span>
-                  <span>
-                    {status.pass.creditsRemaining} / {status.pass.creditsTotal}
-                  </span>
-                </div>
-                <div className="flex justify-between text-zinc-400">
-                  <span>Valid until</span>
-                  <span>{status.pass.expiresAt.slice(0, 10)}</span>
-                </div>
+                {status?.pass && (
+                  <>
+                    <div className="flex justify-between text-slate-200">
+                      <span>Deep wallet credits left</span>
+                      <span>
+                        {status.pass.creditsRemaining} / {status.pass.creditsTotal}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-indigo-100/82">
+                      <span>Valid until</span>
+                      <span>{status.pass.expiresAt.slice(0, 10)}</span>
+                    </div>
+                  </>
+                )}
                 {savedBackupKey && (
-                  <div className="pt-2 border-t border-emerald-500/20 space-y-1">
-                    <div className="text-[10px] text-zinc-400">
-                      Optional cross-device key (this browser is already auto-activated):
+                  <div className="pt-2 border-t border-emerald-500/20 space-y-1.5">
+                    <div className="text-[10px] text-amber-200/90">
+                      Save your cross-device recovery key (shown once per session):
                     </div>
                     <div className="flex items-center gap-2">
                       <code className="flex-1 truncate text-[11px] bg-black/50 px-2 py-1 rounded text-emerald-300">
@@ -372,7 +448,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                       <button
                         type="button"
                         onClick={copyKey}
-                        className="h-7 px-2 rounded bg-white/[0.08] hover:bg-white/[0.15] text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
+                        className="h-7 px-2 rounded bg-white/[0.08] hover:bg-white/[0.15] text-slate-100 inline-flex items-center gap-1 cursor-pointer"
                       >
                         {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                         <span>{copied ? "Copied" : "Copy"}</span>
@@ -380,12 +456,23 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                     </div>
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onActivated(true);
+                    onClose();
+                  }}
+                  className="w-full h-9 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-sans font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <span>Start AI Deep Research</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             ) : (
               <>
-                {/* Uniform $3 USDC Payment Method Selector */}
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-mono text-zinc-400">
+                  <div className="text-[11px] font-mono text-indigo-100/82">
                     Choose payment method (any 1 rail unlocks ALL 7 ecosystems):
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
@@ -406,21 +493,42 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                         className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
                           rail === id
                             ? "border-emerald-400/60 bg-emerald-500/10 text-white"
-                            : "border-white/[0.08] bg-white/[0.02] text-zinc-400 hover:text-zinc-200"
+                            : "border-white/[0.08] bg-white/[0.02] text-indigo-100/82 hover:text-white"
                         }`}
                       >
-                        <div className="text-[10px] text-zinc-500">Pay via {net}</div>
+                        <div className="text-[10px] text-indigo-200/70">Pay via {net}</div>
                         <div className="font-semibold text-emerald-400 mt-0.5">{amt}</div>
                       </button>
                     ))}
                   </div>
                 </div>
 
+                {/* Multi-wallet selector when user has 2+ browser extensions installed */}
+                {activeWalletList.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                    <span className="text-indigo-200/70">Wallet:</span>
+                    {activeWalletList.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => (isEvmRail ? setSelectedEvmId(w.id) : setSelectedSolId(w.id))}
+                        className={`px-2 py-0.5 rounded border transition cursor-pointer ${
+                          activeWalletId === w.id
+                            ? "border-cyan-400/60 bg-cyan-400/15 text-white"
+                            : "border-white/[0.08] bg-white/[0.02] text-indigo-200/75 hover:text-white"
+                        }`}
+                      >
+                        {w.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={busy}
                   onClick={handlePayWithWallet}
-                  className="w-full h-10 rounded-lg bg-white hover:bg-zinc-200 disabled:opacity-45 text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  className="w-full h-10 rounded-lg bg-white hover:bg-cyan-50 disabled:opacity-45 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   {busy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -447,14 +555,13 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                   </button>
                 )}
 
-                {/* Quiet cross-device restore fallback */}
                 <div className="pt-0.5">
                   <button
                     type="button"
                     onClick={() => setShowRestore((v) => !v)}
-                    className="text-[11px] font-mono text-zinc-500 hover:text-zinc-300 underline underline-offset-4 cursor-pointer"
+                    className="text-[11px] font-mono text-indigo-200/70 hover:text-cyan-200 underline underline-offset-4 cursor-pointer"
                   >
-                    {showRestore ? "Hide restore" : "Switch device? Restore existing Pass"}
+                    {showRestore ? "Hide restore" : "Switch device or retry tx? Restore existing Pass"}
                   </button>
 
                   {showRestore && (
@@ -464,22 +571,22 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                         value={restoreInput}
                         onChange={(e) => setRestoreInput(e.target.value)}
                         placeholder="Pass recovery key (dzpro_...)"
-                        className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-100 placeholder:text-zinc-600"
+                        className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
                       />
                       <input
                         type="text"
                         value={manualTx}
                         onChange={(e) => setManualTx(e.target.value)}
                         placeholder="Or paste payment txHash (0x... / Solana sig)"
-                        className="w-full h-8 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-100 placeholder:text-zinc-600"
+                        className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
                       />
                       <button
                         type="button"
                         disabled={busy || (!restoreInput.trim() && !manualTx.trim())}
                         onClick={handleRestoreOrVerifyManual}
-                        className="h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-35 text-xs text-zinc-200 cursor-pointer"
+                        className="h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-35 text-xs text-slate-100 cursor-pointer"
                       >
-                        Verify &amp; Auto-Activate
+                        Verify &amp; Activate
                       </button>
                     </div>
                   )}

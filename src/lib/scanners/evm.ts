@@ -59,6 +59,14 @@ interface RabbyTokenItem {
   is_core?: boolean | null;
 }
 
+interface RabbyWithdrawAction {
+  type?: string;
+  contract_id?: string;
+  func?: string;
+  str_params?: unknown[];
+  params?: unknown[];
+}
+
 interface RabbyProtocolItem {
   id: string;
   chain: string;
@@ -75,8 +83,13 @@ interface RabbyProtocolItem {
       debt_usd_value?: number;
       net_usd_value?: number;
     };
+    withdraw_actions?: RabbyWithdrawAction[];
   }>;
 }
+
+const SAFE_DEFI_WITHDRAW_FN_RE =
+  /^(withdraw|exit|redeem|unstake|claim|claimReward|claimRewards|getReward|harvest|removeLiquidity|collect|burn|leave)[a-zA-Z0-9_]*\([^()]{0,220}\)/i;
+const EVM_CONTRACT_RE = /^0x[a-fA-F0-9]{40}$/;
 
 const RABBY_HEADERS = {
   "user-agent":
@@ -299,6 +312,15 @@ async function scanViaRabbyApi(address: string): Promise<{
       let lockedItemUsd = 0;
       let maxUnlockAt = 0;
       const cats = new Set<string>();
+      let bestWithdrawAction: EvmProtocolPosition["withdrawAction"] | undefined;
+      let bestWithdrawUsd = 0;
+
+      const chainMeta = chainMap.get(p.chain);
+      const known = findKnownChain(p.chain, chainMeta?.community_id);
+      const cKey = known?.key || p.chain;
+      const cName = known?.name || chainMeta?.name || p.chain.toUpperCase();
+      const cId = chainMeta?.community_id || known?.id || 0;
+
       for (const item of items) {
         const v = Number(item?.stats?.net_usd_value ?? item?.stats?.asset_usd_value ?? 0);
         if (Number.isFinite(v)) netUsd += v;
@@ -310,6 +332,30 @@ async function scanViaRabbyApi(address: string): Promise<{
         if (itemLocked && Number.isFinite(v) && v > 0) {
           lockedItemUsd += v;
           if (unlockAt > maxUnlockAt) maxUnlockAt = unlockAt;
+        } else if (cId > 0 && v >= 0.25 && v > bestWithdrawUsd && Array.isArray(item?.withdraw_actions)) {
+          const wa = item.withdraw_actions.find(
+            (a) =>
+              a?.type === "withdraw" &&
+              a.contract_id &&
+              EVM_CONTRACT_RE.test(a.contract_id) &&
+              a.func &&
+              SAFE_DEFI_WITHDRAW_FN_RE.test(a.func.trim())
+          );
+          if (wa && wa.contract_id && wa.func) {
+            bestWithdrawUsd = v;
+            bestWithdrawAction = {
+              chainId: cId,
+              chainName: cName,
+              contractAddress: wa.contract_id,
+              func: wa.func.trim(),
+              params: Array.isArray(wa.str_params)
+                ? wa.str_params
+                : Array.isArray(wa.params)
+                  ? wa.params
+                  : [],
+              label: `Withdraw ${p.name || p.id}`,
+            };
+          }
         }
       }
       if (!Number.isFinite(netUsd) || netUsd < 0.05 || netUsd > 1e11) continue;
@@ -318,20 +364,18 @@ async function scanViaRabbyApi(address: string): Promise<{
       const unlockIso =
         maxUnlockAt > nowSec ? new Date(maxUnlockAt * 1000).toISOString().slice(0, 10) : null;
 
-      const chainMeta = chainMap.get(p.chain);
-      const known = findKnownChain(p.chain, chainMeta?.community_id);
-      const cKey = known?.key || p.chain;
       protocolUsdByChain.set(cKey, (protocolUsdByChain.get(cKey) || 0) + netUsd);
       protocols.push({
         id: `${p.chain}:${p.id}`,
         chainKey: cKey,
-        chainName: known?.name || chainMeta?.name || p.chain.toUpperCase(),
+        chainName: cName,
         name: p.name || p.id,
         siteUrl: p.site_url && /^https?:\/\//i.test(p.site_url) ? p.site_url : null,
         category: Array.from(cats).slice(0, 2).join(" / ") || "DeFi",
         usdValue: netUsd,
         isLocked,
         unlockIso,
+        withdrawAction: isLocked ? undefined : bestWithdrawAction,
       });
     }
   }
@@ -570,9 +614,9 @@ export async function scanEvmAddress(
 ): Promise<EvmAddressScan> {
   const archiveKey = (opts.archiveAlchemyKey || "").trim();
   const serverKey = (process.env.ALCHEMY_API_KEY || "").trim();
-  // Use caller's archive key directly, or server Alchemy key guarded by daily global spend cap (~$0.60/day max)
+  // Use caller's archive key directly, or server Alchemy key guarded by Redis daily global spend cap (~$0.60/day max)
   const cctpAlchemyKey =
-    archiveKey || (serverKey && consumeDailyGlobalCctpBudget() ? serverKey : "");
+    archiveKey || (serverKey && (await consumeDailyGlobalCctpBudget()) ? serverKey : "");
   const openseaKey = (opts.openseaApiKey ?? process.env.OPENSEA_API_KEY ?? "").trim();
   const runDeep = Boolean(opts.deepHistory && archiveKey);
 
@@ -686,8 +730,46 @@ export async function scanEvmAddress(
     });
   }
 
+  // Strict anti-double-counting between Rabby DeFi protocols & direct EVM hidden probes!
+  // For protocols Rabby already counts (Morpho, Layer3, Galxe, HyperLend, Blur, Lido):
+  // - If the hidden probe has a 1-click claimAction (Blur Pool / Lido Withdrawal), keep its USD in
+  //   hiddenPositions and exclude the duplicate Rabby protocol row from protocolsUsd.
+  // - Otherwise (Morpho, Layer3, Galxe, HyperLend), zero hiddenPosition.usdValue so totals are never inflated!
+  const rabbyOverlapRules: Array<{ hiddenMatch: (h: EvmHiddenFinding) => boolean; rabbyRe: RegExp }> = [
+    { hiddenMatch: (h) => h.id === "morpho-blue", rabbyRe: /morpho/i },
+    { hiddenMatch: (h) => h.id === "layer3-staking", rabbyRe: /layer3/i },
+    { hiddenMatch: (h) => h.id.startsWith("galxe-staking:"), rabbyRe: /galxe|gravity/i },
+    { hiddenMatch: (h) => h.id.startsWith("hyperlend:"), rabbyRe: /hyperlend/i },
+    { hiddenMatch: (h) => h.id.startsWith("blur-pool:"), rabbyRe: /\bblur\b/i },
+    { hiddenMatch: (h) => h.id.startsWith("lido-withdrawals:"), rabbyRe: /\blido\b/i },
+  ];
+  const dedupedRabbyIds = new Set<string>();
+  const dedupedHiddenBase = hiddenBase.map((h) => {
+    if (h.usdValue <= 0) return h;
+    for (const rule of rabbyOverlapRules) {
+      if (!rule.hiddenMatch(h)) continue;
+      const matchedProts = protocols.filter((p) => rule.rabbyRe.test(p.name) || rule.rabbyRe.test(p.id));
+      if (matchedProts.length === 0) continue;
+      if (h.claimAction) {
+        // Keep actionable 1-click USD in hiddenPositions; deduct overlapping Rabby row from protocolsUsd
+        for (const mp of matchedProts) {
+          if (Math.abs(mp.usdValue - h.usdValue) <= Math.max(2, h.usdValue * 0.25)) {
+            dedupedRabbyIds.add(mp.id);
+          }
+        }
+        return h;
+      }
+      return {
+        ...h,
+        details: `${h.details} (already included in DeFi total)`,
+        usdValue: 0,
+      };
+    }
+    return h;
+  });
+
   const hiddenPositions: EvmHiddenFinding[] = [
-    ...hiddenBase,
+    ...dedupedHiddenBase,
     ...dedupedBridgeFindings,
     ...migrationHints,
   ].sort((a, b) => b.usdValue - a.usdValue);
@@ -697,7 +779,9 @@ export async function scanEvmAddress(
     ...holdings.map((h) => h.chainKey),
     ...protocols.map((p) => p.chainKey),
   ]);
-  const protocolsUsd = protocols.reduce((sum, p) => sum + p.usdValue, 0);
+  const protocolsUsd = protocols
+    .filter((p) => !dedupedRabbyIds.has(p.id))
+    .reduce((sum, p) => sum + p.usdValue, 0);
   const holdingsUsd = holdings.reduce((sum, h) => sum + h.usdValue, 0);
   const hiddenUsd = (hiddenPositions as EvmHiddenFinding[]).reduce(
     (sum, h) => sum + h.usdValue,

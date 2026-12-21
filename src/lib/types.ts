@@ -123,6 +123,15 @@ export interface EvmActivityContractHit {
   explorerUrl: string;
 }
 
+export interface EvmDefiWithdrawAction {
+  chainId: number;
+  chainName: string;
+  contractAddress: string;
+  func: string;
+  params: unknown[];
+  label: string;
+}
+
 export interface EvmProtocolPosition {
   id: string;
   chainKey: string;
@@ -133,6 +142,7 @@ export interface EvmProtocolPosition {
   usdValue: number;
   isLocked?: boolean;
   unlockIso?: string | null;
+  withdrawAction?: EvmDefiWithdrawAction;
 }
 
 export interface NftOfferItem {
@@ -201,6 +211,7 @@ export interface EvmAddressScan {
 export type SolanaAccountCategory =
   | "empty_ata"
   | "dust_burnable"
+  | "unpriced_token"
   | "liquid_token"
   | "nft_protected";
 
@@ -249,6 +260,7 @@ export interface SolanaProtocolPosition {
   rentUsd: number;
   totalUsd: number;
   url: string;
+  isLocked?: boolean;
   stakeAction?: SolanaStakeAction;
 }
 
@@ -270,6 +282,7 @@ export interface SolanaAddressScan {
   totalTokenAccounts: number;
   emptyAtaCount: number;
   burnableDustCount: number;
+  unpricedTokenCount?: number;
   liquidTokenCount: number;
   protectedNftCount: number;
   reclaimableRentSol: number;
@@ -370,6 +383,7 @@ export interface SuiAddressScan {
   stakedSui: number;
   kioskProfitsSui?: number;
   tokens: Array<{ symbol: string; coinType: string; balance: number; usdValue: number }>;
+  protocolObjects?: Array<{ type: string; count: number }>;
   totalUsd: number;
   errors: string[];
 }
@@ -378,6 +392,7 @@ export interface AptosAddressScan {
   address: string;
   aptBalance: number;
   tokens: Array<{ symbol: string; coinType: string; balance: number; usdValue: number }>;
+  protocolResources?: string[];
   totalUsd: number;
   errors: string[];
 }
@@ -448,6 +463,8 @@ export interface UnifiedScanSummary {
   totalFoundUsd: number;
   withdrawableNowUsd: number;
   lockedUsd: number;
+  lockedHiddenUsd?: number;
+  lockedRegularUsd?: number;
   evmUsd: number;
   evmProtocolsUsd: number;
   evmHiddenUsd: number;

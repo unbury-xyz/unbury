@@ -179,6 +179,24 @@ export function TreasureCard({
   onEmptyWallet,
 }: TreasureCardProps) {
   const [copied, setCopied] = useState(false);
+  const [showSparks, setShowSparks] = useState(true);
+
+  useEffect(() => {
+    setShowSparks(true);
+    const t = setTimeout(() => setShowSparks(false), 1300);
+    return () => clearTimeout(t);
+  }, [summary.scannedAt]);
+
+  const sparks = [
+    { tx: "-74px", ty: "-54px", color: "bg-cyan-400", size: "w-1.5 h-1.5", delay: "0ms" },
+    { tx: "82px", ty: "-48px", color: "bg-emerald-400", size: "w-2 h-2", delay: "30ms" },
+    { tx: "-42px", ty: "-72px", color: "bg-violet-400", size: "w-1.5 h-1.5", delay: "50ms" },
+    { tx: "52px", ty: "-70px", color: "bg-amber-300", size: "w-1.5 h-1.5", delay: "70ms" },
+    { tx: "112px", ty: "-18px", color: "bg-cyan-300", size: "w-1.5 h-1.5", delay: "90ms" },
+    { tx: "-96px", ty: "-14px", color: "bg-emerald-300", size: "w-1.5 h-1.5", delay: "100ms" },
+    { tx: "18px", ty: "-82px", color: "bg-sky-300", size: "w-2 h-2", delay: "20ms" },
+    { tx: "95px", ty: "22px", color: "bg-violet-300", size: "w-1.5 h-1.5", delay: "80ms" },
+  ];
 
   const nonEvmAltUsd =
     summary.starknetLiquidUsd +
@@ -218,8 +236,19 @@ export function TreasureCard({
   const evmDefiCount = summary.evm.reduce((s, e) => s + (e.protocols?.length || 0), 0);
 
   const lockedUsd = Number(summary.lockedUsd || 0);
-  const hiddenLockedUsd = Math.min(hiddenReclaimableUsd, lockedUsd);
+  // Use exact backend Hidden vs Regular locked split so regular EVM DeFi locks NEVER zero out claimable airdrops/rent!
+  const hiddenLockedUsd = Math.min(
+    hiddenReclaimableUsd,
+    typeof summary.lockedHiddenUsd === "number" ? summary.lockedHiddenUsd : 0
+  );
+  const regularLockedUsd = Math.min(
+    regularWalletUsd,
+    typeof summary.lockedRegularUsd === "number"
+      ? summary.lockedRegularUsd
+      : Math.max(0, lockedUsd - hiddenLockedUsd)
+  );
   const hiddenClaimableNowUsd = Math.max(0, hiddenReclaimableUsd - hiddenLockedUsd);
+  const regularLiquidUsd = Math.max(0, regularWalletUsd - regularLockedUsd);
   const withdrawableNowUsd = showHiddenHero
     ? hiddenClaimableNowUsd
     : typeof summary.withdrawableNowUsd === "number"
@@ -317,7 +346,7 @@ export function TreasureCard({
   const safeTotal = Math.max(0.01, summary.totalFoundUsd);
   const pctHiddenReady = Math.min(100, (hiddenClaimableNowUsd / safeTotal) * 100);
   const pctLocked = Math.min(100 - pctHiddenReady, (lockedUsd / safeTotal) * 100);
-  const pctRegular = Math.max(0, 100 - pctHiddenReady - pctLocked);
+  const pctRegular = Math.min(100 - pctHiddenReady - pctLocked, (regularLiquidUsd / safeTotal) * 100);
 
   return (
     <section className="relative dz-surface rounded-2xl overflow-hidden">
@@ -334,9 +363,28 @@ export function TreasureCard({
                   ? " · AI Deep Research"
                   : ""}
             </p>
-            <h2 className="font-display text-4xl sm:text-[46px] font-semibold tracking-[-0.03em] text-white tabular-nums leading-none">
-              {fmtUsd(animatedTotal)}
-            </h2>
+            <div className="relative inline-block">
+              <h2 className="font-display text-4xl sm:text-[46px] font-semibold tracking-[-0.03em] text-white tabular-nums leading-none">
+                {fmtUsd(animatedTotal)}
+              </h2>
+              {showSparks && heroUsd >= 0.5 && (
+                <div aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2">
+                  {sparks.map((sp, i) => (
+                    <span
+                      key={i}
+                      className={`dz-spark absolute rounded-full ${sp.color} ${sp.size} shadow-[0_0_8px_currentColor]`}
+                      style={
+                        {
+                          "--tx": sp.tx,
+                          "--ty": sp.ty,
+                          animationDelay: sp.delay,
+                        } as React.CSSProperties
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Clear Status Pills */}
             <div className="flex flex-wrap items-center gap-2 mt-3.5">
@@ -354,7 +402,7 @@ export function TreasureCard({
                 <button
                   type="button"
                   onClick={onEmptyWallet}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-mono text-zinc-400 hover:text-zinc-200 transition cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-mono text-indigo-100/82 hover:text-white transition cursor-pointer tabular-nums"
                   title="Your regular liquid wallet tokens & DeFi — NOT counted in the Unburied figure above"
                 >
                   <span>Regular wallet: {fmtUsd(regularWalletUsd)} (separate)</span>
@@ -367,7 +415,7 @@ export function TreasureCard({
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleCopy}
-              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               {copied ? (
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -379,7 +427,7 @@ export function TreasureCard({
 
             <button
               onClick={() => exportDiscoveryPng(summary)}
-              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
               title="Download 1200×630 shareable PNG receipt (hides wallet addresses)"
             >
               <ImageDown className="w-3.5 h-3.5" />
@@ -388,7 +436,7 @@ export function TreasureCard({
 
             <button
               onClick={handleDownloadJson}
-              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-zinc-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>JSON</span>
@@ -425,12 +473,12 @@ export function TreasureCard({
               {pctRegular > 0 && (
                 <div
                   style={{ width: `${pctRegular}%` }}
-                  title={`Regular Wallet & DeFi: ${fmtUsd(regularWalletUsd)}`}
-                  className="h-full bg-zinc-500/75 transition-all duration-500"
+                  title={`Liquid Wallet & DeFi: ${fmtUsd(regularLiquidUsd)}`}
+                  className="h-full bg-indigo-400/75 transition-all duration-500"
                 />
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-zinc-500">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-indigo-200/70">
               {hiddenClaimableNowUsd > 0.05 && (
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-400/90" />
@@ -443,10 +491,10 @@ export function TreasureCard({
                   Locked / Staked ({fmtUsd(lockedUsd)})
                 </span>
               )}
-              {regularWalletUsd > 0.05 && (
+              {regularLiquidUsd > 0.05 && (
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-zinc-500/75" />
-                  Wallet &amp; DeFi ({fmtUsd(regularWalletUsd)})
+                  <span className="w-2 h-2 rounded-full bg-indigo-400/75" />
+                  Liquid Wallet &amp; DeFi ({fmtUsd(regularLiquidUsd)})
                 </span>
               )}
             </div>
@@ -458,15 +506,15 @@ export function TreasureCard({
       <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-white/[0.07] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07]">
         {metrics.map((m) => (
           <div key={m.label} className="px-5 py-3.5">
-            <div className="text-[11px] font-mono text-zinc-500">{m.label}</div>
+            <div className="text-[11px] font-mono text-indigo-200/70">{m.label}</div>
             <div
               className={`font-mono text-[15px] font-medium mt-1 tabular-nums ${
-                m.accent ? "text-emerald-400" : "text-zinc-100"
+                m.accent ? "text-emerald-400" : "text-slate-50"
               }`}
             >
               {m.value}
             </div>
-            <div className="text-[11px] text-zinc-600 mt-0.5 truncate">{m.sub}</div>
+            <div className="text-[11px] text-indigo-200/58 mt-0.5 truncate">{m.sub}</div>
           </div>
         ))}
       </div>

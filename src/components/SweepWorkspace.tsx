@@ -34,6 +34,7 @@ import { shortAddr } from "@/lib/address";
 import type {
   EvmAddressScan,
   EvmHiddenFinding,
+  EvmProtocolPosition,
   EvmTokenHolding,
   NftOfferItem,
   SolanaAddressScan,
@@ -47,6 +48,7 @@ import {
   discoverEvmWallets,
   executeEvmCancelStuckNonce,
   executeEvmChainBatchSend,
+  executeEvmDefiWithdraw,
   executeEvmHiddenClaim,
   executeEvmNftInstantSell,
   executeEvmRelaySweep,
@@ -68,6 +70,9 @@ import {
   type StarknetMulticallResult,
 } from "@/lib/wallets/starknet-sweeper";
 import { CornerTicks } from "./BrandMark";
+import { TurnstileGuard } from "./TurnstileGuard";
+
+const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
 type SweepEco = "solana" | "evm" | "starknet";
 
@@ -167,6 +172,12 @@ export function SweepWorkspace({
   const [claimMap, setClaimMap] = useState<
     Record<string, { loading?: boolean; txHash?: string; explorerTxUrl?: string; error?: string }>
   >({});
+  const [defiWithdrawMap, setDefiWithdrawMap] = useState<
+    Record<string, { loading?: boolean; txHash?: string; explorerTxUrl?: string; error?: string }>
+  >({});
+  const [needsTurnstile, setNeedsTurnstile] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
 
   // Starknet
   const [activeSnWallet, setActiveSnWallet] = useState<DiscoveredStarknetWallet | null>(null);
@@ -214,11 +225,21 @@ export function SweepWorkspace({
   const scanAddress = async (address: string): Promise<UnifiedScanSummary> => {
     const res = await fetch("/api/scan", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+      },
       body: JSON.stringify({ addresses: [address], deepHistory: false }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || "Scan failed");
+    if (!res.ok) {
+      if (data?.turnstileRequired && TURNSTILE_SITE_KEY) {
+        setNeedsTurnstile(true);
+        setTurnstileResetNonce((n) => n + 1);
+      }
+      throw new Error(data?.error || "Scan failed");
+    }
+    setNeedsTurnstile(false);
     return data as UnifiedScanSummary;
   };
 
@@ -289,7 +310,13 @@ export function SweepWorkspace({
     if (!solScan) return [];
     return solScan.accounts.filter((a) => {
       if (!solSelected[a.pubkey]) return false;
-      if (a.category === "nft_protected" || a.category === "liquid_token") return false;
+      if (
+        a.category === "nft_protected" ||
+        a.category === "liquid_token" ||
+        a.category === "unpriced_token"
+      ) {
+        return false;
+      }
       if (!proBurnMode && a.category === "dust_burnable") return false;
       return true;
     });
@@ -568,6 +595,36 @@ export function SweepWorkspace({
     }
   };
 
+  const handleWithdrawEvmDefi = async (prot: EvmProtocolPosition) => {
+    if (!activeEvmWallet || !evmAddr || !prot.withdrawAction) return;
+    setDefiWithdrawMap((m) => ({ ...m, [prot.id]: { loading: true } }));
+    try {
+      const res = await executeEvmDefiWithdraw({
+        provider: activeEvmWallet.provider,
+        userAddress: evmAddr,
+        action: prot.withdrawAction,
+      });
+      setDefiWithdrawMap((m) => ({
+        ...m,
+        [prot.id]: { loading: false, txHash: res.txHash, explorerTxUrl: res.explorerTxUrl },
+      }));
+      setTimeout(() => handleRescanEvm(), 4000);
+    } catch (e) {
+      setDefiWithdrawMap((m) => ({
+        ...m,
+        [prot.id]: {
+          loading: false,
+          error: e instanceof Error ? e.message : "Withdrawal rejected",
+        },
+      }));
+    }
+  };
+
+  const withdrawableEvmDefi = useMemo(() => {
+    if (!evmScan) return [];
+    return (evmScan.protocols || []).filter((p) => !p.isLocked && Boolean(p.withdrawAction));
+  }, [evmScan]);
+
   const claimableEvmHidden = useMemo(() => {
     if (!evmScan) return [];
     const fromHidden = (evmScan.hiddenPositions || []).filter((h) => Boolean(h.claimAction));
@@ -651,7 +708,7 @@ export function SweepWorkspace({
           <h2 className="font-display text-2xl font-semibold text-white tracking-tight">
             {isRecoverMode ? "Safe Claim & Reclaim" : "Empty 1 Wallet (Browser)"}
           </h2>
-          <p className="text-xs text-zinc-400 mt-1 max-w-xl">
+          <p className="text-xs text-indigo-100/82 mt-1 max-w-xl">
             {isRecoverMode
               ? "Claim forgotten bridges, airdrops, live NFT bids, and empty Solana rent. Main wallet tokens stay untouched."
               : "Drain and consolidate balances from 100+ chains into one target address via Phantom, Rabby, MetaMask, or Argent X."}
@@ -665,7 +722,7 @@ export function SweepWorkspace({
             if (next) setEco(next);
           }}
           aria-label="Ecosystem"
-          className="relative inline-flex items-center p-1 rounded-lg bg-[#0e0e12] border border-white/[0.08]"
+          className="relative inline-flex items-center p-1 rounded-lg bg-[#0b1026] border border-white/[0.08]"
         >
           <SegmentedControlIndicator className="dz-seg-indicator rounded-md bg-white shadow-sm" />
           {(isRecoverMode
@@ -683,7 +740,7 @@ export function SweepWorkspace({
               key={item.id}
               value={item.id}
               className={`relative z-10 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                eco === item.id ? "text-zinc-950" : "text-zinc-400 hover:text-white"
+                eco === item.id ? "text-slate-950" : "text-indigo-100/82 hover:text-white"
               }`}
             >
               {item.label}
@@ -691,6 +748,23 @@ export function SweepWorkspace({
           ))}
         </SegmentedControl>
       </div>
+
+      {/* Inline Cloudflare Turnstile prompt if user enters Sweep/Claim tab without prior verification */}
+      {needsTurnstile && TURNSTILE_SITE_KEY && (
+        <div className="dz-surface rounded-xl overflow-hidden border border-amber-400/30">
+          <div className="px-4 pt-3 text-xs font-mono text-amber-200">
+            Complete quick human verification once to scan connected wallet balances:
+          </div>
+          <TurnstileGuard
+            siteKey={TURNSTILE_SITE_KEY}
+            resetNonce={turnstileResetNonce}
+            onToken={(tok) => {
+              setTurnstileToken(tok);
+              if (tok) setNeedsTurnstile(false);
+            }}
+          />
+        </div>
+      )}
 
       {/* === SOLANA === */}
       {eco === "solana" && (
@@ -707,7 +781,7 @@ export function SweepWorkspace({
                 <span className="font-medium text-white">
                   {!isRecoverMode && proBurnMode ? "Pro Burn Mode" : "Safe Mode (Airdrop-Safe)"}
                 </span>
-                <span className="ml-2.5 text-zinc-400">
+                <span className="ml-2.5 text-indigo-100/82">
                   {!isRecoverMode && proBurnMode
                     ? "Zero-value spam dust can be burned to unlock rent. NFTs & frozen tokens stay locked."
                     : "Only empty 0-balance accounts can be closed — zero tokens or NFTs can be burned."}
@@ -717,7 +791,7 @@ export function SweepWorkspace({
 
             {!isRecoverMode && (
               <div className="inline-flex items-center gap-2.5 shrink-0">
-                <span className="text-[11px] font-mono text-zinc-500">Pro Burn</span>
+                <span className="text-[11px] font-mono text-indigo-200/70">Pro Burn</span>
                 <Switch
                   checked={proBurnMode}
                   onCheckedChange={(checked) => {
@@ -731,12 +805,12 @@ export function SweepWorkspace({
                   className={`relative w-8 h-4.5 rounded-full p-0.5 transition-colors inline-flex items-center cursor-pointer ${
                     proBurnMode
                       ? "bg-amber-400 justify-end"
-                      : "bg-zinc-800 border border-white/10 justify-start"
+                      : "bg-[#152048] border border-white/10 justify-start"
                   }`}
                 >
                   <SwitchThumb
                     className={`block w-3.5 h-3.5 rounded-full transition-colors ${
-                      proBurnMode ? "bg-zinc-950" : "bg-zinc-400"
+                      proBurnMode ? "bg-[#060a1c]" : "bg-indigo-300/70"
                     }`}
                   />
                 </Switch>
@@ -751,28 +825,28 @@ export function SweepWorkspace({
                 <div className="px-5 py-4 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-medium text-white">Solana Rent Reclaimer</h3>
-                    <p className="text-xs text-zinc-500 mt-0.5">
+                    <p className="text-xs text-indigo-200/70 mt-0.5">
                       Batches up to 8 ATA closes per tx in one wallet approval. NFTs &amp; frozen
                       tokens stay locked.
                     </p>
                   </div>
                   {solAddr ? (
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg">
+                      <span className="font-mono text-xs text-slate-200 bg-[#0d1533] border border-indigo-400/22 px-3 py-1.5 rounded-lg">
                         {activeSolWallet?.name} · {shortAddr(solAddr, 5, 5)}
                       </span>
                       <button
                         onClick={handleRescanSol}
                         disabled={solLoading}
                         title="Refresh balances"
-                        className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white inline-flex items-center justify-center cursor-pointer"
+                        className="h-8 w-8 rounded-lg bg-[#0d1533] hover:bg-[#1a2757] border border-indigo-400/22 text-indigo-100/82 hover:text-white inline-flex items-center justify-center cursor-pointer"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${solLoading ? "animate-spin" : ""}`} />
                       </button>
                       <button
                         onClick={handleDisconnectSol}
                         title="Disconnect wallet"
-                        className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                        className="h-8 w-8 rounded-lg bg-[#0d1533] hover:bg-[#1a2757] border border-indigo-400/22 text-indigo-100/82 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" />
                       </button>
@@ -784,21 +858,21 @@ export function SweepWorkspace({
                           key={w.id}
                           onClick={() => handleConnectSol(w)}
                           disabled={solLoading}
-                          className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-medium transition cursor-pointer"
+                          className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 text-xs font-medium transition cursor-pointer"
                         >
                           {solLoading ? "Connecting…" : `Connect ${w.name}`}
                         </button>
                       ))}
                     </div>
                   ) : (
-                    <span className="text-xs font-mono text-zinc-500">
+                    <span className="text-xs font-mono text-indigo-200/70">
                       No Solana extension detected
                     </span>
                   )}
                 </div>
 
                 {solScan && !solAddr && (
-                  <div className="px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] text-[11px] font-mono text-zinc-400">
+                  <div className="px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] text-[11px] font-mono text-indigo-100/82">
                     Preview from scan ({shortAddr(solScan.address, 6, 5)}) — connect your Solana
                     wallet above to load &amp; sign for your own account.
                   </div>
@@ -816,7 +890,7 @@ export function SweepWorkspace({
                       <div className="flex gap-2 font-mono text-[11px]">
                         <button
                           onClick={() => selectSolPreset("empty")}
-                          className="px-2.5 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-zinc-200 cursor-pointer"
+                          className="px-2.5 py-1 rounded bg-white/[0.05] hover:bg-white/[0.1] text-slate-100 cursor-pointer"
                         >
                           Empty ({solScan.emptyAtaCount})
                         </button>
@@ -830,19 +904,19 @@ export function SweepWorkspace({
                         )}
                         <button
                           onClick={() => selectSolPreset("none")}
-                          className="px-2.5 py-1 rounded text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                          className="px-2.5 py-1 rounded text-indigo-200/70 hover:text-cyan-200 cursor-pointer"
                         >
                           Clear
                         </button>
                       </div>
-                      <span className="text-[11px] font-mono text-zinc-500">
+                      <span className="text-[11px] font-mono text-indigo-200/70">
                         {solScan.protectedNftCount} NFTs/frozen locked
                       </span>
                     </div>
 
                     <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.045]">
                       {visibleSolAccounts.length === 0 ? (
-                        <div className="p-8 text-center text-xs font-mono text-zinc-500">
+                        <div className="p-8 text-center text-xs font-mono text-indigo-200/70">
                           No empty accounts found.
                           {!proBurnMode && solScan.burnableDustCount > 0
                             ? ` (${solScan.burnableDustCount} dust accounts available in Pro Burn Mode.)`
@@ -851,7 +925,9 @@ export function SweepWorkspace({
                       ) : (
                         visibleSolAccounts.map((acc) => {
                           const locked =
-                            acc.category === "nft_protected" || acc.category === "liquid_token";
+                            acc.category === "nft_protected" ||
+                            acc.category === "liquid_token" ||
+                            acc.category === "unpriced_token";
                           const checked = Boolean(solSelected[acc.pubkey]) && !locked;
                           return (
                             <label
@@ -872,14 +948,16 @@ export function SweepWorkspace({
                                   }
                                   className="accent-white"
                                 />
-                                <span className="font-mono text-zinc-200 truncate">
+                                <span className="font-mono text-slate-100 truncate">
                                   {acc.symbol}
                                 </span>
                                 <span
                                   className={`font-mono text-[11px] ${
                                     acc.category === "dust_burnable"
                                       ? "text-amber-400"
-                                      : "text-zinc-500"
+                                      : acc.category === "unpriced_token"
+                                        ? "text-sky-300"
+                                        : "text-indigo-200/70"
                                   }`}
                                 >
                                   {acc.category === "empty_ata"
@@ -888,7 +966,9 @@ export function SweepWorkspace({
                                       ? "burn + close"
                                       : acc.category === "liquid_token"
                                         ? "swap below"
-                                        : "locked"}
+                                        : acc.category === "unpriced_token"
+                                          ? "unpriced (locked)"
+                                          : "locked"}
                                 </span>
                               </div>
                               <span className="font-mono text-emerald-400 tabular-nums shrink-0">
@@ -901,7 +981,7 @@ export function SweepWorkspace({
                     </div>
                   </>
                 ) : (
-                  <div className="p-10 text-center text-xs text-zinc-500">
+                  <div className="p-10 text-center text-xs text-indigo-200/70">
                     Connect Phantom, Solflare, Backpack, or OKX to load reclaimable accounts.
                   </div>
                 )}
@@ -917,7 +997,7 @@ export function SweepWorkspace({
                         Swap Leftover Tokens → SOL (Jupiter)
                       </h4>
                     </div>
-                    <span className="font-mono text-[11px] text-zinc-500">
+                    <span className="font-mono text-[11px] text-indigo-200/70">
                       {swappableSolTokens.length} liquid
                     </span>
                   </div>
@@ -930,8 +1010,8 @@ export function SweepWorkspace({
                           className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02]"
                         >
                           <div>
-                            <span className="font-mono text-zinc-100 font-medium">{tok.symbol}</span>
-                            <span className="ml-2.5 font-mono text-zinc-400 tabular-nums">
+                            <span className="font-mono text-slate-50 font-medium">{tok.symbol}</span>
+                            <span className="ml-2.5 font-mono text-indigo-100/82 tabular-nums">
                               {tok.uiAmount < 0.001
                                 ? tok.uiAmount.toExponential(2)
                                 : tok.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })}
@@ -962,7 +1042,7 @@ export function SweepWorkspace({
                             type="button"
                             onClick={() => handleSwapSolToken(tok)}
                             disabled={!activeSolWallet || st?.loading}
-                            className="h-7 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-zinc-100 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
+                            className="h-7 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-slate-50 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
                           >
                             {st?.loading ? "Swapping…" : "Swap → SOL"}
                           </button>
@@ -977,7 +1057,7 @@ export function SweepWorkspace({
             {/* Clean Payout Summary <-> On-Chain Receipt (zero shader glitch) */}
             <div className="lg:col-span-4">
               {solResult ? (
-                <div className="relative dz-surface rounded-xl bg-[#0e0e12] p-5 h-full flex flex-col justify-between gap-6 border border-emerald-500/25">
+                <div className="relative dz-surface rounded-xl bg-[#0b1026] p-5 h-full flex flex-col justify-between gap-6 border border-emerald-500/25">
                   <CornerTicks />
                   <div className="space-y-4">
                     <div className="flex items-center gap-2 text-emerald-400">
@@ -987,11 +1067,11 @@ export function SweepWorkspace({
                       </span>
                     </div>
                     <div>
-                      <div className="text-[11px] font-mono text-zinc-500">Reclaimed</div>
+                      <div className="text-[11px] font-mono text-indigo-200/70">Reclaimed</div>
                       <div className="font-display text-3xl font-semibold text-white tabular-nums mt-0.5">
                         +{solResult.netUserSol.toFixed(5)} SOL
                       </div>
-                      <div className="text-xs font-mono text-zinc-400 mt-1">
+                      <div className="text-xs font-mono text-indigo-100/82 mt-1">
                         {solResult.accountsClosed} accounts closed
                         {solResult.skippedAccounts > 0
                           ? ` · ${solResult.skippedAccounts} uncloseable skipped`
@@ -1025,30 +1105,30 @@ export function SweepWorkspace({
                   </button>
                 </div>
               ) : (
-                <div className="relative dz-surface rounded-xl bg-[#0e0e12] p-5 flex flex-col justify-between gap-6 h-full">
+                <div className="relative dz-surface rounded-xl bg-[#0b1026] p-5 flex flex-col justify-between gap-6 h-full">
                   <CornerTicks />
                   <div className="space-y-4">
                     <h4 className="text-sm font-medium text-white">Summary</h4>
                     <div className="space-y-2.5 text-xs font-mono">
-                      <div className="flex justify-between text-zinc-400">
+                      <div className="flex justify-between text-indigo-100/82">
                         <span>Accounts</span>
-                        <span className="text-zinc-100 tabular-nums">
+                        <span className="text-slate-50 tabular-nums">
                           {selectedSolAccounts.length}
                         </span>
                       </div>
-                      <div className="flex justify-between text-zinc-400">
+                      <div className="flex justify-between text-indigo-100/82">
                         <span>Transactions</span>
-                        <span className="text-zinc-100 tabular-nums">{solFeePreview.txCount}</span>
+                        <span className="text-slate-50 tabular-nums">{solFeePreview.txCount}</span>
                       </div>
-                      <div className="flex justify-between text-zinc-400">
+                      <div className="flex justify-between text-indigo-100/82">
                         <span>Gross rent</span>
-                        <span className="text-zinc-100 tabular-nums">
+                        <span className="text-slate-50 tabular-nums">
                           +{solFeePreview.grossSol.toFixed(5)} SOL
                         </span>
                       </div>
-                      <div className="flex justify-between text-zinc-400">
+                      <div className="flex justify-between text-indigo-100/82">
                         <span>Rent fee ({(solFeePreview.effectiveBps / 100).toFixed(1)}% of rent)</span>
-                        <span className="text-zinc-400 tabular-nums">
+                        <span className="text-indigo-100/82 tabular-nums">
                           -{solFeePreview.feeSol.toFixed(6)} SOL
                         </span>
                       </div>
@@ -1060,8 +1140,8 @@ export function SweepWorkspace({
                       </div>
                     </div>
                     {!solFeePreview.treasuryActive && (
-                      <p className="text-[11px] font-mono text-zinc-500">
-                        Self-hosted: <code className="text-zinc-300">NEXT_PUBLIC_TREASURY_SOL</code>{" "}
+                      <p className="text-[11px] font-mono text-indigo-200/70">
+                        Self-hosted: <code className="text-slate-200">NEXT_PUBLIC_TREASURY_SOL</code>{" "}
                         unset (0% fee).
                       </p>
                     )}
@@ -1070,7 +1150,7 @@ export function SweepWorkspace({
                   <button
                     onClick={handleRunSolReclaim}
                     disabled={!activeSolWallet || selectedSolAccounts.length === 0 || solSweeping}
-                    className="w-full h-10 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-xs transition inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+                    className="w-full h-10 rounded-lg bg-white hover:bg-cyan-50 disabled:bg-[#152048] disabled:text-indigo-300/45 text-slate-950 font-semibold text-xs transition inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                   >
                     {solSweeping && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     <span>
@@ -1094,7 +1174,7 @@ export function SweepWorkspace({
               <h3 className="text-sm font-medium text-white">
                 {isRecoverMode ? "EVM 1-Click Claims & NFT Bids" : "EVM Relay Consolidator"}
               </h3>
-              <p className="text-xs text-zinc-500 mt-0.5">
+              <p className="text-xs text-indigo-200/70 mt-0.5">
                 {isRecoverMode
                   ? "Claim stuck CCTP/Wormhole bridges, Merkl/Zora/0xSplits/Lido rewards, or accept live OpenSea bids."
                   : "Bridge balances from 100+ EVM networks into one target address via Relay v2 + LI.FI."}
@@ -1102,21 +1182,21 @@ export function SweepWorkspace({
             </div>
             {evmAddr ? (
               <div className="flex items-center gap-2">
-                <span className="font-mono text-xs text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg">
+                <span className="font-mono text-xs text-slate-200 bg-[#0d1533] border border-indigo-400/22 px-3 py-1.5 rounded-lg">
                   {activeEvmWallet?.name} · {shortAddr(evmAddr, 6, 4)}
                 </span>
                 <button
                   onClick={handleRescanEvm}
                   disabled={evmLoading}
                   title="Refresh balances"
-                  className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white inline-flex items-center justify-center cursor-pointer"
+                  className="h-8 w-8 rounded-lg bg-[#0d1533] hover:bg-[#1a2757] border border-indigo-400/22 text-indigo-100/82 hover:text-white inline-flex items-center justify-center cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${evmLoading ? "animate-spin" : ""}`} />
                 </button>
                 <button
                   onClick={handleDisconnectEvm}
                   title="Disconnect wallet"
-                  className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                  className="h-8 w-8 rounded-lg bg-[#0d1533] hover:bg-[#1a2757] border border-indigo-400/22 text-indigo-100/82 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
@@ -1128,19 +1208,19 @@ export function SweepWorkspace({
                     key={w.id}
                     onClick={() => handleConnectEvm(w)}
                     disabled={evmLoading}
-                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-medium cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 text-xs font-medium cursor-pointer"
                   >
                     {evmLoading ? "Connecting…" : `Connect ${w.name}`}
                   </button>
                 ))}
               </div>
             ) : (
-              <span className="text-xs font-mono text-zinc-500">No EVM extension detected</span>
+              <span className="text-xs font-mono text-indigo-200/70">No EVM extension detected</span>
             )}
           </div>
 
           {evmScan && !evmAddr && (
-            <div className="px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] text-[11px] font-mono text-zinc-400">
+            <div className="px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] text-[11px] font-mono text-indigo-100/82">
               Preview from scan ({shortAddr(evmScan.address, 6, 4)}) — connect Rabby or MetaMask
               above to consolidate your own balances.
             </div>
@@ -1185,7 +1265,7 @@ export function SweepWorkspace({
                             ${finding.usdValue.toFixed(2)}
                           </span>
                         </div>
-                        <div className="font-mono text-[11px] text-zinc-400 mt-0.5">
+                        <div className="font-mono text-[11px] text-indigo-100/82 mt-0.5">
                           {finding.details}
                         </div>
                         {st?.error && (
@@ -1220,9 +1300,77 @@ export function SweepWorkspace({
                             ? action.buttonLabel
                             : "Connect Rabby or MetaMask above to claim directly on-chain"
                         }
-                        className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed shrink-0"
+                        className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed shrink-0"
                       >
                         {st?.loading ? "Signing…" : action.buttonLabel}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 1-Click Universal DeFi Withdraw (Rabby withdraw_actions + eth_call preflight!) */}
+          {withdrawableEvmDefi.length > 0 && (
+            <div className="border-b border-sky-400/20 bg-sky-500/[0.04]">
+              <div className="px-5 py-2.5 border-b border-sky-400/15 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="text-sky-300 font-medium">
+                  1-Click Direct DeFi Withdrawals ({withdrawableEvmDefi.length} · Simulated Before Signing)
+                </span>
+                <span className="text-emerald-400 tabular-nums font-semibold">
+                  ${withdrawableEvmDefi.reduce((s, p) => s + p.usdValue, 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="divide-y divide-white/[0.045]">
+                {withdrawableEvmDefi.map((prot) => {
+                  const st = defiWithdrawMap[prot.id];
+                  return (
+                    <div
+                      key={prot.id}
+                      className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-white/[0.02]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-white font-medium">{prot.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 font-mono text-[10px] text-sky-300">
+                            {prot.chainName}
+                          </span>
+                          <span className="font-mono text-emerald-400 tabular-nums font-medium">
+                            ${prot.usdValue.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-indigo-100/75 mt-0.5">
+                          {prot.category} · {prot.withdrawAction?.func}
+                        </div>
+                        {st?.error && (
+                          <div className="text-[11px] font-mono text-rose-400 mt-0.5">{st.error}</div>
+                        )}
+                        {st?.txHash && (
+                          <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                            {st.explorerTxUrl ? (
+                              <a
+                                href={st.explorerTxUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="underline inline-flex items-center gap-0.5"
+                              >
+                                <span>Withdrawn {shortAddr(st.txHash, 8, 6)}</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </a>
+                            ) : (
+                              <span>Withdrawn {shortAddr(st.txHash, 8, 6)}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleWithdrawEvmDefi(prot)}
+                        disabled={!activeEvmWallet || st?.loading}
+                        className="h-7 px-3 rounded-md bg-sky-400 hover:bg-sky-300 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed shrink-0"
+                      >
+                        {st?.loading ? "Simulating…" : "Withdraw 1-Click"}
                       </button>
                     </div>
                   );
@@ -1245,7 +1393,7 @@ export function SweepWorkspace({
                       <span className="text-amber-300 font-medium">
                         Stuck Pending Tx on {stuck.chainName}
                       </span>
-                      <span className="ml-2.5 font-mono text-zinc-400">
+                      <span className="ml-2.5 font-mono text-indigo-100/82">
                         {stuck.stuckCount} pending blocking nonce #{stuck.latestNonce}
                       </span>
                       {st?.error && (
@@ -1273,7 +1421,7 @@ export function SweepWorkspace({
                       type="button"
                       onClick={() => handleCancelStuckNonce(stuck)}
                       disabled={!activeEvmWallet || st?.loading}
-                      className="h-7 px-3 rounded-md bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
+                      className="h-7 px-3 rounded-md bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
                     >
                       {st?.loading ? "Cancelling…" : `Cancel Nonce #${stuck.latestNonce}`}
                     </button>
@@ -1288,7 +1436,7 @@ export function SweepWorkspace({
             evmScan.nftOffers &&
             evmScan.nftOffers.some((o) => o.isLiveOffer && o.orderHash && o.tokenId) && (
               <div className="border-b border-white/[0.07] bg-emerald-500/[0.03]">
-                <div className="px-5 py-2.5 border-b border-white/[0.05] flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                <div className="px-5 py-2.5 border-b border-white/[0.05] flex items-center justify-between text-[11px] font-mono text-indigo-100/82">
                   <span>1-Click Instant-Sell NFT Bids (Verified Funded on OpenSea)</span>
                   <span className="text-emerald-400 tabular-nums">
                     ${evmScan.nftOffersUsd.toFixed(2)}
@@ -1306,13 +1454,13 @@ export function SweepWorkspace({
                         >
                           <div>
                             <span className="text-white font-medium">{offer.collectionName}</span>
-                            <span className="ml-2 font-mono text-zinc-500">{offer.chainName}</span>
+                            <span className="ml-2 font-mono text-indigo-200/70">{offer.chainName}</span>
                             <span className="ml-2.5 font-mono text-emerald-400 tabular-nums">
                               +{offer.unitOfferNative.toFixed(4)} {offer.nativeSymbol} ($
                               {(offer.totalUsd / Math.max(1, offer.sellableCount)).toFixed(2)})
                             </span>
                             {typeof offer.feePercent === "number" && (
-                              <span className="ml-2 font-mono text-[11px] text-zinc-500">
+                              <span className="ml-2 font-mono text-[11px] text-indigo-200/70">
                                 {offer.feePercent}% fee · buyer funded
                               </span>
                             )}
@@ -1343,7 +1491,7 @@ export function SweepWorkspace({
                             type="button"
                             onClick={() => handleSellEvmNft(offer)}
                             disabled={!activeEvmWallet || st?.loading}
-                            className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
+                            className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-35 text-slate-950 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
                           >
                             {st?.loading ? "Signing…" : `Instant Sell #${offer.tokenId}`}
                           </button>
@@ -1360,7 +1508,7 @@ export function SweepWorkspace({
                 <select
                   value={evmDestChain}
                   onChange={(e) => setEvmDestChain(Number(e.target.value))}
-                  className="h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-200 focus:outline-none focus:border-white/30"
+                  className="h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-100 focus:outline-none focus:border-white/30"
                 >
                   {DEST_EVM_CHAINS.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -1373,17 +1521,17 @@ export function SweepWorkspace({
                   value={evmDestAddr}
                   onChange={(e) => setEvmDestAddr(e.target.value)}
                   placeholder="Recipient 0x... (defaults to connected wallet)"
-                  className="h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/30"
+                  className="h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-100 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
                 />
               </div>
 
               {/* EIP-5792 1-Signature Same-Chain Batch Strip (when sending multiple tokens to another 0x address) */}
               {batchableEvmChains.length > 0 && (
                 <div className="px-5 py-3 border-b border-white/[0.07] bg-white/[0.015] space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-indigo-100/82">
                     <span>EIP-5792 1-Popup Chain Batch (send all tokens on a chain to Recipient 0x...)</span>
                     {(!evmDestAddr.trim() || evmDestAddr.trim().toLowerCase() === evmAddr.toLowerCase()) && (
-                      <span className="text-zinc-500">Enter a different Recipient 0x above to enable</span>
+                      <span className="text-indigo-200/70">Enter a different Recipient 0x above to enable</span>
                     )}
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1399,7 +1547,7 @@ export function SweepWorkspace({
                             type="button"
                             disabled={!canBatch || st?.loading}
                             onClick={() => handleBatchSendEvmChain(c.chainId, c.holdings)}
-                            className="h-7 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-[11px] font-mono text-zinc-200 transition cursor-pointer disabled:cursor-not-allowed"
+                            className="h-7 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.14] disabled:opacity-35 text-[11px] font-mono text-slate-100 transition cursor-pointer disabled:cursor-not-allowed"
                           >
                             {st?.loading
                               ? "Batching…"
@@ -1434,8 +1582,8 @@ export function SweepWorkspace({
                         className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.02]"
                       >
                         <div className="text-xs">
-                          <span className="text-zinc-100 font-medium">{h.chainName}</span>
-                          <span className="ml-2.5 font-mono text-zinc-400">
+                          <span className="text-slate-50 font-medium">{h.chainName}</span>
+                          <span className="ml-2.5 font-mono text-indigo-100/82">
                             {h.balance < 0.0001 ? h.balance.toExponential(2) : h.balance.toFixed(5)}{" "}
                             {h.symbol}
                           </span>
@@ -1464,23 +1612,23 @@ export function SweepWorkspace({
                             </div>
                           )}
                         </div>
-                        {isSyntheticRow || (h.chainId !== evmDestChain && !h.relaySupported) ? (
+                        {isSyntheticRow || (h.chainId !== evmDestChain && !h.relaySupported && !h.isNative) ? (
                           <a
                             href={h.explorerAddr}
                             target="_blank"
                             rel="noreferrer"
-                            className="text-xs font-mono text-zinc-500 hover:text-zinc-200 inline-flex items-center gap-1"
+                            className="text-xs font-mono text-indigo-200/70 hover:text-white inline-flex items-center gap-1"
                           >
                             Explorer
                             <ArrowUpRight className="w-3 h-3" />
                           </a>
                         ) : isAlreadyOnTarget ? (
-                          <span className="text-[11px] font-mono text-zinc-600">On target</span>
+                          <span className="text-[11px] font-mono text-indigo-200/58">On target</span>
                         ) : (
                           <button
                             onClick={() => handleSweepSingleEvm(h)}
                             disabled={!activeEvmWallet || !destValid || st?.loading || h.usdValue < 0.2}
-                            className="h-7 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.16] disabled:opacity-35 text-zinc-100 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
+                            className="h-7 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.16] disabled:opacity-35 text-slate-50 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
                           >
                             {st?.loading
                               ? "Signing…"
@@ -1494,7 +1642,7 @@ export function SweepWorkspace({
                   })}
                 </div>
               ) : (
-                <div className="p-10 text-center text-xs text-zinc-500">
+                <div className="p-10 text-center text-xs text-indigo-200/70">
                   Connect Rabby or MetaMask to consolidate balances across 100+ EVM chains.
                 </div>
               )}
@@ -1503,13 +1651,14 @@ export function SweepWorkspace({
 
           {isRecoverMode &&
             claimableEvmHidden.length === 0 &&
+            withdrawableEvmDefi.length === 0 &&
             !(evmScan?.stuckNonces && evmScan.stuckNonces.length > 0) &&
             !(
               evmScan?.nftOffers &&
               evmScan.nftOffers.some((o) => o.isLiveOffer && o.orderHash && o.tokenId)
             ) && (
               <div className="p-8 text-center space-y-3">
-                <p className="text-xs font-mono text-zinc-400">
+                <p className="text-xs font-mono text-indigo-100/82">
                   {evmScan
                     ? "No 1-click on-chain claims pending on this EVM address."
                     : "Connect Rabby or MetaMask above to check 1-click EVM claims."}
@@ -1518,7 +1667,7 @@ export function SweepWorkspace({
                   <button
                     type="button"
                     onClick={onSwitchToEmpty}
-                    className="h-8 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 transition cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-slate-100 transition cursor-pointer"
                   >
                     Want to bridge or drain regular wallet tokens? Switch to Empty Wallet →
                   </button>
@@ -1534,20 +1683,20 @@ export function SweepWorkspace({
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
             <div>
               <h3 className="text-sm font-medium text-white">Starknet 1-Click Multicall</h3>
-              <p className="text-xs text-zinc-500 mt-0.5">
+              <p className="text-xs text-indigo-200/70 mt-0.5">
                 Removes JediSwap LP, swaps tokens to USDC via AVNU, and optionally bridges via
                 Layerswap in one wallet approval.
               </p>
             </div>
             {snAddr ? (
               <div className="flex items-center gap-2">
-                <span className="font-mono text-xs text-zinc-300 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-lg">
+                <span className="font-mono text-xs text-slate-200 bg-[#0d1533] border border-indigo-400/22 px-3 py-1.5 rounded-lg">
                   {activeSnWallet?.name} · {shortAddr(snAddr, 8, 6)}
                 </span>
                 <button
                   onClick={handleDisconnectSn}
                   title="Disconnect wallet"
-                  className="h-8 w-8 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                  className="h-8 w-8 rounded-lg bg-[#0d1533] hover:bg-[#1a2757] border border-indigo-400/22 text-indigo-100/82 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
@@ -1559,20 +1708,20 @@ export function SweepWorkspace({
                     key={w.id}
                     onClick={() => handleConnectSn(w)}
                     disabled={snLoading}
-                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-xs font-medium cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 text-xs font-medium cursor-pointer"
                   >
                     {snLoading ? "Connecting…" : `Connect ${w.name}`}
                   </button>
                 ))}
               </div>
             ) : (
-              <span className="text-xs font-mono text-zinc-500">No Starknet wallet detected</span>
+              <span className="text-xs font-mono text-indigo-200/70">No Starknet wallet detected</span>
             )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
             <div className="space-y-3">
-              <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={snIncludeBridge}
@@ -1587,20 +1736,20 @@ export function SweepWorkspace({
                   value={snBridgeDest}
                   onChange={(e) => setSnBridgeDest(e.target.value)}
                   placeholder="Destination Arbitrum 0x..."
-                  className="w-full h-9 px-3 rounded-lg bg-[#070709] border border-white/[0.1] text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/30"
+                  className="w-full h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-100 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
                 />
               )}
             </div>
 
             <div className="flex items-center justify-between gap-4">
-              <div className="text-xs font-mono text-zinc-400">
+              <div className="text-xs font-mono text-indigo-100/82">
                 <div>Liquid ${(snScan?.totalLiquidUsd || 0).toFixed(2)}</div>
                 <div>LP ${(snScan?.totalLpUsd || 0).toFixed(2)}</div>
               </div>
               <button
                 onClick={handleRunSnSweep}
                 disabled={!activeSnWallet || !snScan || snSweeping || snScan.totalUsd < 0.1}
-                className="h-9 px-4 rounded-lg bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-medium text-xs cursor-pointer disabled:cursor-not-allowed"
+                className="h-9 px-4 rounded-lg bg-white hover:bg-cyan-50 disabled:bg-[#152048] disabled:text-indigo-300/45 text-slate-950 font-medium text-xs cursor-pointer disabled:cursor-not-allowed"
               >
                 {snSweeping ? "Building…" : "Execute Multicall"}
               </button>
@@ -1634,7 +1783,7 @@ export function SweepWorkspace({
 
       {/* Safety & Rent Recovery FAQ (Sol Incinerator-style trust cues) */}
       <div className="dz-surface rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-white/[0.06] text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+        <div className="px-5 py-3 border-b border-white/[0.06] text-[11px] font-mono uppercase tracking-wider text-indigo-200/70">
           Safety &amp; Rent FAQ
         </div>
         <div className="divide-y divide-white/[0.05]">
@@ -1645,17 +1794,17 @@ export function SweepWorkspace({
                 <button
                   type="button"
                   onClick={() => setOpenFaq(isOpen ? null : i)}
-                  className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left text-xs text-zinc-200 hover:bg-white/[0.02] transition cursor-pointer"
+                  className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left text-xs text-slate-100 hover:bg-white/[0.02] transition cursor-pointer"
                 >
                   <span className="font-medium">{item.q}</span>
                   <ChevronDown
-                    className={`w-3.5 h-3.5 text-zinc-500 transition-transform shrink-0 ${
+                    className={`w-3.5 h-3.5 text-indigo-200/70 transition-transform shrink-0 ${
                       isOpen ? "rotate-180" : ""
                     }`}
                   />
                 </button>
                 {isOpen && (
-                  <div className="px-5 pb-3.5 text-xs text-zinc-400 leading-relaxed">{item.a}</div>
+                  <div className="px-5 pb-3.5 text-xs text-indigo-100/82 leading-relaxed">{item.a}</div>
                 )}
               </div>
             );
@@ -1667,7 +1816,7 @@ export function SweepWorkspace({
       <Dialog open={proWarningOpen} onOpenChange={setProWarningOpen}>
         <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
         <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0e0e12] border border-amber-500/30 p-6 space-y-4 text-zinc-100 focus:outline-none">
+          <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0b1026] border border-amber-500/30 p-6 space-y-4 text-slate-50 focus:outline-none">
             <CornerTicks />
             <div className="flex items-center gap-2.5 text-amber-400">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -1675,18 +1824,18 @@ export function SweepWorkspace({
                 Enable Pro Burn Mode?
               </DialogTitle>
             </div>
-            <DialogDescription className="text-xs text-zinc-400 leading-relaxed space-y-2">
+            <DialogDescription className="text-xs text-indigo-100/82 leading-relaxed space-y-2">
               <span className="block">
                 Pro Burn Mode unlocks burning low-value spam tokens (&lt;$0.25) so their token
                 accounts can be closed to recover ~0.00204 SOL rent each.
               </span>
-              <span className="block text-zinc-300">
+              <span className="block text-slate-200">
                 Burning is permanent and irreversible. NFTs, collectibles, liquid tokens (&ge;$0.25),
                 and frozen tokens remain strictly locked.
               </span>
             </DialogDescription>
             <div className="flex items-center justify-end gap-2 pt-2">
-              <DialogClose className="h-8 px-3 rounded-lg text-xs text-zinc-400 hover:text-white cursor-pointer">
+              <DialogClose className="h-8 px-3 rounded-lg text-xs text-indigo-100/82 hover:text-white cursor-pointer">
                 Stay in Safe Mode
               </DialogClose>
               <button
@@ -1695,7 +1844,7 @@ export function SweepWorkspace({
                   setProBurnMode(true);
                   setProWarningOpen(false);
                 }}
-                className="h-8 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs cursor-pointer"
+                className="h-8 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs cursor-pointer"
               >
                 Enable Pro Burn
               </button>

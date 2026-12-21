@@ -113,20 +113,57 @@ export function detectAddress(rawInput: string): ParsedAddress | null {
 
 /**
  * Parse arbitrary pasted text into validated public addresses across all 7 ecosystems.
- * Blocks accidental 12/24-word seed phrase pastes!
+ * Strictly blocks accidental seed phrases, raw EVM/Solana/BTC private keys, JSON keypair arrays, and xprv keys!
  */
 export function parsePublicAddressList(text: string): {
   addresses: ParsedAddress[];
   rejectedCount: number;
   seedWarning: boolean;
 } {
+  const trimmed = text.trim();
+  // Detect Solana CLI JSON keypair byte array e.g. [12, 234, 56, ...] (32..64 byte ints)
+  const jsonKeypairArray = /\[\s*(?:\d{1,3}\s*,\s*){31,127}\d{1,3}\s*\]/.test(trimmed);
+
   const tokens = text
     .split(/[\s,;|\t\r\n]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
   const wordCount = tokens.filter((t) => /^[a-z]{3,10}$/.test(t)).length;
-  const seedWarning = wordCount >= 11;
+  let secretKeyDetected = jsonKeypairArray;
+
+  if (!secretKeyDetected) {
+    for (const tok of tokens) {
+      // Raw 64-hex EVM/Move private key WITHOUT 0x prefix (never a valid public address!)
+      if (/^[a-fA-F0-9]{64}$/.test(tok)) {
+        secretKeyDetected = true;
+        break;
+      }
+      // Extended private keys / Nostr private keys
+      if (/^(xprv|yprv|zprv|tprv|Lprv|nsec1)[a-zA-Z0-9]{20,}$/.test(tok)) {
+        secretKeyDetected = true;
+        break;
+      }
+      // 64-byte Base58 Solana private key (~85-90 chars) or Bitcoin WIF private key (0x80 prefix)
+      if (/^[1-9A-HJ-NP-Za-km-z]{50,96}$/.test(tok)) {
+        try {
+          const decoded = bs58.decode(tok);
+          if (decoded.length === 64) {
+            secretKeyDetected = true;
+            break;
+          }
+          if ((decoded.length === 37 || decoded.length === 38) && decoded[0] === 0x80) {
+            secretKeyDetected = true;
+            break;
+          }
+        } catch {
+          // ignore non-base58 token
+        }
+      }
+    }
+  }
+
+  const seedWarning = wordCount >= 11 || secretKeyDetected;
 
   const seen = new Set<string>();
   const addresses: ParsedAddress[] = [];

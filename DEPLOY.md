@@ -19,11 +19,13 @@ Import your GitHub repo on [vercel.com/new](https://vercel.com/new) (Framework P
 
 | Variable | Value / Notes | Scope |
 | :--- | :--- | :--- |
-| `UPSTASH_REDIS_REST_URL` | From Upstash console | Server only |
+| `UPSTASH_REDIS_REST_URL` | From Upstash console (passes, rate limits, spend caps) | Server only |
 | `UPSTASH_REDIS_REST_TOKEN` | From Upstash console | Server only |
 | `PRO_PASS_SECRET` | 64-char random hex (`openssl rand -hex 32`) | Server only |
 | `ALCHEMY_API_KEY` | Your Alchemy API key | Server only |
 | `OPENSEA_API_KEY` | Free OpenSea v2 developer key | Server only |
+| `DEEPSEEK_API_KEY` | DeepSeek API key for paid AI On-Chain Detective (`~$0.0013/audit`) | Server only |
+| `MAX_DAILY_AI_AUDITS` | `300` *(Redis daily cap so LLM spend stays `<$0.40/day`)* | Server only |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | From Cloudflare Turnstile | Public |
 | `TURNSTILE_SECRET_KEY` | From Cloudflare Turnstile | Server only |
 | `DEEP_HISTORY_DAILY_LIMIT_PER_IP` | `0` *(strictly paid/BYOK Deep Research)* | Server only |

@@ -407,7 +407,7 @@ async function scanWormholePortalUnclaimed(
   }>(
     `https://api.wormholescan.io/api/v1/operations?address=${encodeURIComponent(address)}&pageSize=50`,
     8500,
-    { headers: { accept: "application/json", "user-agent": "DustZero/1.0" } }
+    { headers: { accept: "application/json", "user-agent": "Unbury/6.1" } }
   );
 
   if (!res || !Array.isArray(res.operations)) {
