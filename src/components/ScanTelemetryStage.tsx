@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, LoaderCircle, Radio } from "lucide-react";
+import { Check, LoaderCircle, Radar } from "lucide-react";
 
 export interface TelemetryJob {
   key: string;
@@ -35,17 +35,26 @@ export function ScanTelemetryStage({
   }, [startedAt]);
 
   const finished = jobs.filter((j) => j.status === "done").length;
+  const active = jobs.find((j) => j.status === "probing")?.key || "signal";
   return (
     <section className="scanner progress-panel" aria-label="Scan progress">
       <div className="progress-heading">
-        <Radio size={20} />
+        <span className="signal-radar" aria-hidden="true">
+          <i />
+          <b />
+          <Radar size={20} />
+        </span>
         <strong>
-          {deepResearch ? "Deep scan" : "Scanning"} · {totalAddresses}{" "}
+          {deepResearch ? "Deep signal sweep" : "Signal sweep"} · {totalAddresses}{" "}
           {totalAddresses === 1 ? "wallet" : "wallets"}
         </strong>
         <time>
           {String(Math.floor(elapsed / 60)).padStart(2, "0")}:{String(elapsed % 60).padStart(2, "0")}
         </time>
+      </div>
+      <div className="signal-status" aria-live="polite">
+        <span className="signal-pip" /> Listening across {jobs.length || 1} network signals
+        <code>{active.toUpperCase()}</code>
       </div>
       <div
         className="progress-track"

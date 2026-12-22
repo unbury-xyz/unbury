@@ -148,14 +148,14 @@ export function ScannerIntro() {
   return (
     <div className="scanner-intro">
       <div className="eyebrow">
-        <ScanLine size={16} strokeWidth={2} /> Multichain scanner
+        <ScanLine size={16} strokeWidth={2} /> On-chain signal observatory
       </div>
       <h1>
         Find forgotten
         <br />
         crypto<span>.</span>
       </h1>
-      <p>Scan for unclaimed rewards, stuck transfers and hidden balances across 100+ chains.</p>
+      <p>Tune into unclaimed rewards, stuck transfers and hidden balances across 100+ chains.</p>
     </div>
   );
 }

@@ -546,6 +546,9 @@ export function DustZeroApp() {
               {!summary && (
                 <div className="observatory" aria-hidden="true">
                   <img src="/observatory.webp" width={1760} height={1240} fetchPriority="high" alt="" />
+                  <span className="observatory-caption">
+                    <i /> FIG. 01 / SIGNAL ARRAY
+                  </span>
                 </div>
               )}
             </section>
