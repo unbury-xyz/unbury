@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowLeft, ArrowRight, ShieldCheck, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  Github,
+  PencilLine,
+  Plus,
+  ShieldCheck,
+} from "lucide-react";
 import { parsePublicAddressList } from "@/lib/address";
 import {
   buildByokHeaders,
@@ -11,18 +19,8 @@ import {
   type ByokRpcConfig,
 } from "@/lib/byok";
 import type { UnifiedScanSummary } from "@/lib/types";
-import { CornerTicks, RadarBackdrop } from "./BrandMark";
-import { CyberSpiderScroll } from "./CyberSpiderScroll";
-import { ProtocolTicker } from "./ProtocolTicker";
-import {
-  AptosIcon,
-  BtcIcon,
-  CosmosIcon,
-  EthIcon,
-  SolIcon,
-  StarknetIcon,
-  SuiIcon,
-} from "./ChainIcons";
+import { Scanner, ScannerIntro } from "./Scanner";
+import { AptosIcon, BtcIcon, CosmosIcon, EthIcon, SolIcon, StarknetIcon, SuiIcon } from "./ChainIcons";
 import { FeeTransparencyModal } from "./FeeTransparencyModal";
 import { HeaderNav, type AppTab } from "./HeaderNav";
 import { LocalFarmSection } from "./LocalFarmSection";
@@ -37,9 +35,9 @@ import { SweepWorkspace } from "./SweepWorkspace";
 import { TreasureCard } from "./TreasureCard";
 import { TurnstileGuard } from "./TurnstileGuard";
 
-import {mergeSummaries} from "@/lib/recovery";
-import {persistJob,restoreJob,retryJob,type ScanJob} from "@/lib/scan-session";
-import {Coverage} from "./Coverage";
+import { mergeSummaries } from "@/lib/recovery";
+import { persistJob, restoreJob, retryJob, type ScanJob } from "@/lib/scan-session";
+import { Coverage } from "./Coverage";
 
 const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
@@ -52,17 +50,19 @@ const PUBLIC_DEMO_ADDRESSES = [
 export function DustZeroApp() {
   const [activeTab, setActiveTab] = useState<AppTab>("recover");
   const [recoverView, setRecoverView] = useState<"scan" | "claim">("scan");
-  const [emptySubMode, setEmptySubMode] = useState<"single" | "batch" | "cash">("single");
+  const [emptySubMode, setEmptySubMode] = useState<"single" | "batch">("single");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [preferredSweepEco, setPreferredSweepEco] = useState<"solana" | "evm" | "starknet">("evm");
   const [inputText, setInputText] = useState("");
   const [deepHistory, setDeepHistory] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanCount, setScanCount] = useState(0);
   const [scanStartedAt, setScanStartedAt] = useState(0);
   const [telemetryJobs, setTelemetryJobs] = useState<TelemetryJob[]>([]);
   const [scanError, setScanError] = useState("");
   const [scanNeedsUpgrade, setScanNeedsUpgrade] = useState(false);
-  const [pending,setPending]=useState<ScanJob|null>(null);
-  const [lastJob,setLastJob]=useState<ScanJob|null>(null);
+  const [pending, setPending] = useState<ScanJob | null>(null);
+  const [lastJob, setLastJob] = useState<ScanJob | null>(null);
   const [summary, setSummary] = useState<UnifiedScanSummary | null>(null);
   const [byok, setByok] = useState<ByokRpcConfig>({
     alchemyKey: "",
@@ -109,10 +109,7 @@ export function DustZeroApp() {
   const totalCount = liveParsed.addresses.length;
   const byokActive = hasByokRpc(byok);
   const archiveByokActive = hasArchiveByok(byok);
-  const needsTurnstile =
-    Boolean(TURNSTILE_SITE_KEY) &&
-    !humanVerified &&
-    !proStatus?.active;
+  const needsTurnstile = Boolean(TURNSTILE_SITE_KEY) && !humanVerified && !proStatus?.active;
 
   const detectedCounts = useMemo(() => {
     const counts = {
@@ -136,64 +133,15 @@ export function DustZeroApp() {
     return counts;
   }, [liveParsed]);
 
-  const chainDock = [
-    {
-      key: "evm" as const,
-      label: "EVM",
-      Icon: EthIcon,
-      count: detectedCounts.evm,
-      glow: "hover:border-indigo-400/55 hover:bg-indigo-500/15 hover:shadow-[0_0_16px_rgba(129,140,248,0.28)]",
-      activeCls: "border-indigo-400/70 bg-indigo-500/20 text-white shadow-[0_0_16px_rgba(129,140,248,0.3)]",
-    },
-    {
-      key: "solana" as const,
-      label: "Solana",
-      Icon: SolIcon,
-      count: detectedCounts.solana,
-      glow: "hover:border-emerald-400/55 hover:bg-emerald-500/15 hover:shadow-[0_0_16px_rgba(52,211,153,0.28)]",
-      activeCls: "border-emerald-400/70 bg-emerald-500/20 text-white shadow-[0_0_16px_rgba(52,211,153,0.3)]",
-    },
-    {
-      key: "bitcoin" as const,
-      label: "Bitcoin",
-      Icon: BtcIcon,
-      count: detectedCounts.bitcoin,
-      glow: "hover:border-amber-400/55 hover:bg-amber-500/15 hover:shadow-[0_0_16px_rgba(251,191,36,0.28)]",
-      activeCls: "border-amber-400/70 bg-amber-500/20 text-white shadow-[0_0_16px_rgba(251,191,36,0.3)]",
-    },
-    {
-      key: "starknet" as const,
-      label: "Starknet",
-      Icon: StarknetIcon,
-      count: detectedCounts.starknet,
-      glow: "hover:border-fuchsia-400/55 hover:bg-fuchsia-500/15 hover:shadow-[0_0_16px_rgba(232,121,249,0.28)]",
-      activeCls: "border-fuchsia-400/70 bg-fuchsia-500/20 text-white shadow-[0_0_16px_rgba(232,121,249,0.3)]",
-    },
-    {
-      key: "sui" as const,
-      label: "Sui",
-      Icon: SuiIcon,
-      count: detectedCounts.sui,
-      glow: "hover:border-sky-400/55 hover:bg-sky-500/15 hover:shadow-[0_0_16px_rgba(56,189,248,0.28)]",
-      activeCls: "border-sky-400/70 bg-sky-500/20 text-white shadow-[0_0_16px_rgba(56,189,248,0.3)]",
-    },
-    {
-      key: "aptos" as const,
-      label: "Aptos",
-      Icon: AptosIcon,
-      count: detectedCounts.aptos,
-      glow: "hover:border-teal-400/55 hover:bg-teal-500/15 hover:shadow-[0_0_16px_rgba(45,212,191,0.28)]",
-      activeCls: "border-teal-400/70 bg-teal-500/20 text-white shadow-[0_0_16px_rgba(45,212,191,0.3)]",
-    },
-    {
-      key: "cosmos" as const,
-      label: "Cosmos",
-      Icon: CosmosIcon,
-      count: detectedCounts.cosmos,
-      glow: "hover:border-violet-400/55 hover:bg-violet-500/15 hover:shadow-[0_0_16px_rgba(167,139,250,0.28)]",
-      activeCls: "border-violet-400/70 bg-violet-500/20 text-white shadow-[0_0_16px_rgba(167,139,250,0.3)]",
-    },
-  ];
+  const networks = [
+    { key: "evm", label: "EVM", Icon: EthIcon },
+    { key: "solana", label: "Solana", Icon: SolIcon },
+    { key: "bitcoin", label: "Bitcoin", Icon: BtcIcon },
+    { key: "starknet", label: "Starknet", Icon: StarknetIcon },
+    { key: "sui", label: "Sui", Icon: SuiIcon },
+    { key: "aptos", label: "Aptos", Icon: AptosIcon },
+    { key: "cosmos", label: "Cosmos", Icon: CosmosIcon },
+  ] as const;
 
   const runScan = async (overrideText?: string, overrideDeep?: boolean, resume?: ScanJob) => {
     const payloadText = overrideText ?? inputText;
@@ -214,18 +162,34 @@ export function DustZeroApp() {
       return;
     }
 
-    if (!proStatus?.active && check.addresses.length>(proStatus?.plan.freeMaxWallets||5)) {
-      setScanError("This list exceeds the free wallet limit. Select fewer wallets or restore your pass.");setScanNeedsUpgrade(true);return;
+    if (!proStatus?.active && check.addresses.length > (proStatus?.plan.freeMaxWallets || 5)) {
+      setScanError(
+        "This list exceeds the free wallet limit. Select fewer wallets or restore your pass.",
+      );
+      setScanNeedsUpgrade(true);
+      return;
     }
     if (!resume && check.addresses.length > (proStatus?.plan.proMaxWallets || 50)) {
-      setScanError("Split this list into batches of at most 50 public addresses."); return;
+      setScanError("Split this list into batches of at most 50 public addresses.");
+      return;
     }
-    const billable=check.addresses.filter(a=>a.ecosystem==="evm" || a.ecosystem==="solana").length;
-    if (!resume && useDeep && proStatus?.active && !archiveByokActive && billable > (proStatus.pass?.creditsRemaining||0)) {
-      setScanError(`This list needs up to ${billable} credits. Select fewer archive addresses.`); return;
+    const billable = check.addresses.filter(
+      (a) => a.ecosystem === "evm" || a.ecosystem === "solana",
+    ).length;
+    if (
+      !resume &&
+      useDeep &&
+      proStatus?.active &&
+      !archiveByokActive &&
+      billable > (proStatus.pass?.creditsRemaining || 0)
+    ) {
+      setScanError(`This list needs up to ${billable} credits. Select fewer archive addresses.`);
+      return;
     }
-    if (resume && Date.now()-resume.created>=86400000) { setScanError("Resume window expired. Start a new scan.");return; }
-    // Seed initial live probe rows immediately so radar opens at frame 0 with zero dead delay
+    if (resume && Date.now() - resume.created >= 86400000) {
+      setScanError("Resume window expired. Start a new scan.");
+      return;
+    }
     const initialJobs: TelemetryJob[] = [];
     const evmC = check.addresses.filter((a) => a.ecosystem === "evm").length;
     const solC = check.addresses.filter((a) => a.ecosystem === "solana").length;
@@ -236,9 +200,12 @@ export function DustZeroApp() {
     const aptC = check.addresses.filter((a) => a.ecosystem === "aptos").length + hexC;
     const cosC = check.addresses.filter((a) => a.ecosystem === "cosmos").length;
     if (evmC) initialJobs.push({ key: "evm", label: "EVM 100+ & DeFi", count: evmC, status: "probing" });
-    if (solC) initialJobs.push({ key: "solana", label: "Solana Rent & PDAs", count: solC, status: "probing" });
-    if (btcC) initialJobs.push({ key: "bitcoin", label: "Bitcoin UTXOs", count: btcC, status: "probing" });
-    if (snC) initialJobs.push({ key: "starknet", label: "Starknet DeFi", count: snC, status: "probing" });
+    if (solC)
+      initialJobs.push({ key: "solana", label: "Solana Rent & PDAs", count: solC, status: "probing" });
+    if (btcC)
+      initialJobs.push({ key: "bitcoin", label: "Bitcoin UTXOs", count: btcC, status: "probing" });
+    if (snC)
+      initialJobs.push({ key: "starknet", label: "Starknet DeFi", count: snC, status: "probing" });
     if (suiC) initialJobs.push({ key: "sui", label: "Sui GraphQL", count: suiC, status: "probing" });
     if (aptC) initialJobs.push({ key: "aptos", label: "Aptos Coins", count: aptC, status: "probing" });
     if (cosC) initialJobs.push({ key: "cosmos", label: "Cosmos IBC", count: cosC, status: "probing" });
@@ -247,31 +214,44 @@ export function DustZeroApp() {
     setScanNeedsUpgrade(false);
     setRecoverView("scan");
     setTelemetryJobs(initialJobs);
+    setScanCount(check.addresses.length);
     setScanStartedAt(Date.now());
     setScanning(true);
 
-    const addrStrings=check.addresses.map(a=>a.raw);
-    const job:ScanJob=resume||{id:crypto.randomUUID(),created:Date.now(),inputs:addrStrings,
-      remaining:addrStrings,deep:useDeep,results:[]};
+    const addrStrings = check.addresses.map((a) => a.raw);
+    const job: ScanJob = resume || {
+      id: crypto.randomUUID(),
+      created: Date.now(),
+      inputs: addrStrings,
+      remaining: addrStrings,
+      deep: useDeep,
+      results: [],
+    };
     setSummary(null);
     setLastJob(null);
-    const waveSummaries=job.results.slice();
-    const checkpoint=(remaining:string[])=>{
-      const next=remaining.length?{...job,remaining,results:waveSummaries.slice()}:null;
+    const waveSummaries = job.results.slice();
+    const checkpoint = (remaining: string[]) => {
+      const next = remaining.length ? { ...job, remaining, results: waveSummaries.slice() } : null;
       setPending(next);
-      if (!persistJob(next) && next) setScanError("Tab storage is full. Resume in this window before reloading.");
+      if (!persistJob(next) && next)
+        setScanError("Tab storage is full. Resume in this window before reloading.");
     };
     checkpoint(addrStrings);
     try {
-      const size=proStatus?.active ? (useDeep ? 8 : 10) : Math.min(useDeep?5:10,proStatus?.plan.freeMaxWallets||5);
-      const waves:string[]=[];
-      for(let i=0;i<addrStrings.length;i+=size) waves.push(addrStrings.slice(i,i+size).join("\n"));
+      const size = proStatus?.active
+        ? useDeep
+          ? 8
+          : 10
+        : Math.min(useDeep ? 5 : 10, proStatus?.plan.freeMaxWallets || 5);
+      const waves: string[] = [];
+      for (let i = 0; i < addrStrings.length; i += size)
+        waves.push(addrStrings.slice(i, i + size).join("\n"));
       for (let wIdx = 0; wIdx < waves.length; wIdx++) {
         const res = await fetch("/api/scan/stream", {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "x-scan-id":job.id,
+            "x-scan-id": job.id,
             ...buildByokHeaders(byok, useDeep),
             ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
           },
@@ -308,9 +288,7 @@ export function DustZeroApp() {
           buffer = frames.pop() || "";
 
           for (const frame of frames) {
-            const line = frame
-              .split("\n")
-              .find((l) => l.startsWith("data: "));
+            const line = frame.split("\n").find((l) => l.startsWith("data: "));
             if (!line) continue;
             try {
               const evt = JSON.parse(line.slice(6)) as {
@@ -325,9 +303,7 @@ export function DustZeroApp() {
               };
 
               if (evt.type === "start" && Array.isArray(evt.jobs) && waves.length === 1) {
-                setTelemetryJobs(
-                  evt.jobs.map((j) => ({ ...j, status: "probing" as const }))
-                );
+                setTelemetryJobs(evt.jobs.map((j) => ({ ...j, status: "probing" as const })));
               } else if (evt.type === "progress" && evt.key) {
                 const isLastWave = wIdx === waves.length - 1;
                 setTelemetryJobs((prev) =>
@@ -346,8 +322,8 @@ export function DustZeroApp() {
                               : `Batch ${wIdx + 1}/${waves.length} · ${evt.detail || "synced"}`,
                           elapsedMs: evt.elapsedMs,
                         }
-                      : j
-                  )
+                      : j,
+                  ),
                 );
               } else if (evt.type === "complete" && evt.summary) {
                 waveSummary = evt.summary;
@@ -362,14 +338,13 @@ export function DustZeroApp() {
 
         if (waveSummary) {
           waveSummaries.push(waveSummary);
-          checkpoint(addrStrings.slice((wIdx+1)*size));
-          if(wIdx===waves.length-1) setLastJob({...job,remaining:[],results:[]});
+          checkpoint(addrStrings.slice((wIdx + 1) * size));
+          if (wIdx === waves.length - 1) setLastJob({ ...job, remaining: [], results: [] });
         } else {
-          setScanError(prev=>prev||"Connection interrupted. Resume the remaining addresses.");
+          setScanError((prev) => prev || "Connection interrupted. Resume the remaining addresses.");
           break;
         }
       }
-
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Network error");
     } finally {
@@ -382,8 +357,7 @@ export function DustZeroApp() {
   const handleDeepResearchClick = () => {
     if (liveParsed.seedWarning) return;
     const canRunDeep =
-      Boolean(proStatus?.active && (proStatus.pass?.creditsRemaining ?? 0) > 0) ||
-      archiveByokActive;
+      Boolean(proStatus?.active && (proStatus.pass?.creditsRemaining ?? 0) > 0) || archiveByokActive;
     if (!canRunDeep) {
       setProModalOpen(true);
       return;
@@ -401,398 +375,319 @@ export function DustZeroApp() {
     runScan(PUBLIC_DEMO_ADDRESSES, false);
   };
 
+  const updateInput = (text: string) => {
+    setInputText(text);
+    setSummary(null);
+    setLastJob(null);
+    setScanError("");
+    setScanNeedsUpgrade(false);
+  };
+
+  const startEditing = (text: string) => {
+    updateInput(text);
+    requestAnimationFrame(() => document.getElementById("dz-addr-input")?.focus());
+  };
+
+  const verification = needsTurnstile && (
+    <TurnstileGuard
+      siteKey={TURNSTILE_SITE_KEY}
+      resetNonce={turnstileResetNonce}
+      onToken={(tok) => {
+        setTurnstileToken(tok);
+        if (tok && scanError) setScanError("");
+      }}
+    />
+  );
+  const isScanner = activeTab === "recover" && recoverView === "scan";
+  const selectTab = (tab: AppTab) => {
+    setActiveTab(tab);
+    if (tab === "recover") setRecoverView("scan");
+    window.scrollTo(0, 0);
+  };
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#050714] text-slate-100 dz-stage relative overflow-x-clip">
-      {/* Sleek Web3 On-Chain Orbital Radar Backdrop behind hero */}
-      {activeTab === "recover" && recoverView === "scan" && !summary && <RadarBackdrop />}
-
-      {/* Stylish Cyber-Spider rappelling along a glowing neon silk thread as you scroll */}
-      <CyberSpiderScroll scanning={scanning} foundUsd={summary?.totalFoundUsd || 0} />
-
+    <div className="app">
       <HeaderNav
         activeTab={activeTab}
-        onTabChange={(next) => {
-          setActiveTab(next);
-          if (next === "recover") setRecoverView("scan");
-        }}
-        onOpenLocalBatch={() => {
-          setActiveTab("empty");
-          setEmptySubMode("batch");
-        }}
+        onTabChange={selectTab}
+        onHistory={() => setHistoryOpen(true)}
         hasByok={byokActive}
         onOpenRpcModal={() => setRpcModalOpen(true)}
         proStatus={proStatus}
         onOpenProModal={() => setProModalOpen(true)}
       />
 
-      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-5 py-7 sm:py-10 space-y-7">
-        {/* === MODE 1: FIND HIDDEN (SAFE FOR MAIN WALLETS) === */}
-        {activeTab === "recover" && recoverView === "scan" && (
+      <main className="wrap app-main">
+        {isScanner && (
           <>
-            {/* Minimalist Hero — understood in 2 seconds */}
-            <section
-              className={`max-w-2xl mx-auto text-center space-y-3.5 ${summary ? "" : "pt-2"}`}
-            >
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-sky-400/25 bg-sky-400/[0.07] text-[11px] font-mono text-sky-200/90">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Read-only · 0 keys · Safe for main wallets</span>
-              </div>
-
-              <h1 className="font-display text-4xl sm:text-[52px] font-semibold tracking-[-0.04em] text-white leading-[1.06]">
-                Find{" "}
-                <span className="dz-title-etched">forgotten crypto.</span>
-              </h1>
-
-              <p className="text-[14px] text-indigo-100/82 max-w-lg mx-auto">
-                Scan 100+ EVM chains &amp; 6 ecosystems for unclaimed airdrops, stuck bridges, Safes, stakes, live NFT bids &amp; Solana rent.
-              </p>
-
-              {/* Vibrant Neon-Accented 7-Ecosystem Dock */}
-              <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
-                {chainDock.map(({ key, label, Icon, count, glow, activeCls }) => {
-                  const active = count > 0;
-                  return (
-                    <span
-                      key={key}
-                      className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11px] font-medium transition-all duration-200 cursor-default ${
-                        active
-                          ? activeCls
-                          : `border-indigo-400/20 bg-[#0d1430]/90 text-slate-200 ${glow}`
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span>{label}</span>
-                      {active && (
-                        <span className="font-mono text-[10px] text-emerald-300 tabular-nums">
-                          {count}
-                        </span>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Primary Scan Input (clean CSS — zero shader flash) */}
-            <section className="max-w-2xl mx-auto space-y-3">
-              {scanning ? (
-                <ScanTelemetryStage
-                  jobs={telemetryJobs}
-                  totalAddresses={telemetryJobs.reduce((s, j) => s + j.count, 0) || totalCount}
-                  deepResearch={deepHistory}
-                  startedAt={scanStartedAt}
-                />
-              ) : (
-                <div
-                  onMouseMove={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    e.currentTarget.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-                    e.currentTarget.style.setProperty("--my", `${e.clientY - rect.top}px`);
-                  }}
-                  className={`relative rounded-2xl overflow-hidden transition-all ${
-                    liveParsed.seedWarning
-                      ? "bg-[#150c1d] border border-rose-500/80"
-                      : "dz-shell"
-                  }`}
-                >
-                  <CornerTicks />
-                  {!liveParsed.seedWarning && <div className="dz-beam-line" />}
-
-                  <textarea
-                    id="dz-addr-input"
-                    rows={3}
-                    value={inputText}
-                    onChange={(e) => {
-                      setInputText(e.target.value);
-                      setSummary(null);setLastJob(null);
-                      if (scanError) setScanError("");
-                    }}
-                    placeholder="Paste public address..."
-                    className="w-full bg-transparent px-4 pt-4 pb-2.5 font-mono text-[13px] text-slate-50 placeholder:text-indigo-300/50 focus:outline-none resize-y"
-                  />
-
-                  {needsTurnstile && (
-                    <TurnstileGuard
-                      siteKey={TURNSTILE_SITE_KEY}
-                      resetNonce={turnstileResetNonce}
-                      onToken={(tok) => {
-                        setTurnstileToken(tok);
-                        if (tok && scanError) setScanError("");
-                      }}
-                    />
-                  )}
-
-                  <div className="px-4 py-3 border-t border-sky-400/[0.08] flex flex-wrap items-center justify-between gap-3 bg-[#070b18]/85">
-                    <div className="flex flex-wrap items-center gap-3 text-xs">
-                      <button
-                        type="button"
-                        onClick={handleLoadDemo}
-                        disabled={scanning}
-                        className="text-indigo-100/82 hover:text-white transition cursor-pointer disabled:opacity-40"
-                      >
-                        Try demo
-                      </button>
-
-                      {totalCount > 0 && (
-                        <span
-                          className={`text-[11px] font-mono tabular-nums ${
-                            totalCount > (proStatus?.active ? proStatus.pass?.maxWallets || 50 : proStatus?.plan.freeMaxWallets || 5)
-                              ? "text-amber-400"
-                              : "text-indigo-200/70"
-                          }`}
-                        >
-                          {totalCount} /{" "}
-                          {proStatus?.active
-                            ? `${proStatus.pass?.maxWallets || 50} Pro`
-                            : `${proStatus?.plan.freeMaxWallets || 5} free`}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {totalCount > (proStatus?.plan.freeMaxWallets || 5) && !proStatus?.active ? (
+            <section className={summary ? "hero hero-compact" : "hero"}>
+              <div className="hero-content">
+                {!summary && <ScannerIntro />}
+                {summary ? (
+                  <>
+                    <div className="workspace-heading">
+                      <h1 className="workspace-title">Scan results</h1>
+                      <div className="result-actions">
                         <button
                           type="button"
-                          onClick={() => setProModalOpen(true)}
-                          className="h-8 px-4 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer"
+                          className="deep-btn"
+                          onClick={() => startEditing(inputText)}
                         >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Unlock 50 Wallets · ${proStatus?.plan.priceUsd ?? 3}</span>
+                          <PencilLine size={15} /> Edit addresses
                         </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => runScan(undefined, false)}
-                            disabled={
-                              scanning ||
-                              liveParsed.seedWarning ||
-                              totalCount === 0 ||
-                              (needsTurnstile && !turnstileToken)
-                            }
-                            className="h-8 px-4 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 hover:from-sky-300 hover:to-emerald-300 disabled:from-slate-800 disabled:to-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shadow-[0_0_20px_rgba(56,189,248,0.2)] disabled:shadow-none"
-                          >
-                            <span>{totalCount > 0 ? `Scan (${totalCount})` : "Scan Wallet"}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleDeepResearchClick}
-                            disabled={
-                              scanning ||
-                              liveParsed.seedWarning ||
-                              ((Boolean(proStatus?.active) || archiveByokActive) &&
-                                totalCount === 0)
-                            }
-                            title="EVM and Solana archive checks · Up to 50 wallets"
-                            className={`h-8 px-3.5 rounded-lg font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                              proStatus?.active || archiveByokActive
-                                ? "bg-indigo-400 hover:bg-indigo-300 text-slate-950"
-                                : "bg-sky-400/12 hover:bg-sky-400/22 border border-sky-400/40 text-sky-300"
-                            }`}
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>
-                              {proStatus?.active
-                                ? `Deep (${proStatus.pass?.creditsRemaining ?? 0})`
-                                : archiveByokActive
-                                  ? "Deep Scan"
-                                  : `Deep · $${proStatus?.plan.priceUsd ?? 3}`}
-                            </span>
-                          </button>
-                        </>
-                      )}
+                        <button type="button" className="primary-btn" onClick={() => startEditing("")}>
+                          <Plus size={16} /> New scan
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                    {verification}
+                  </>
+                ) : scanning ? (
+                  <ScanTelemetryStage
+                    jobs={telemetryJobs}
+                    totalAddresses={scanCount}
+                    deepResearch={deepHistory}
+                    startedAt={scanStartedAt}
+                  />
+                ) : (
+                  <Scanner
+                    value={inputText}
+                    count={totalCount}
+                    limit={
+                      proStatus?.active
+                        ? proStatus.pass?.maxWallets || 50
+                        : proStatus?.plan.freeMaxWallets || 5
+                    }
+                    passActive={Boolean(proStatus?.active)}
+                    credits={proStatus?.pass?.creditsRemaining}
+                    archiveByok={archiveByokActive}
+                    price={proStatus?.plan.priceUsd ?? 3}
+                    error={Boolean(scanError || liveParsed.seedWarning)}
+                    blocked={liveParsed.seedWarning || (needsTurnstile && !turnstileToken)}
+                    onChange={updateInput}
+                    onError={setScanError}
+                    onStandard={() => runScan(undefined, false)}
+                    onDeep={handleDeepResearchClick}
+                    onUpgrade={() => setProModalOpen(true)}
+                    onDemo={handleLoadDemo}
+                  >
+                    {verification}
+                  </Scanner>
+                )}
 
-              {liveParsed.seedWarning && (
-                <div className="flex items-center gap-2 text-xs text-rose-400 font-mono px-1">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Seed phrase or private key blocked — never paste recovery words, raw hex/Base58 keys, or JSON keypairs into any website.
-                  </span>
-                </div>
-              )}
-
-              {scanError && !liveParsed.seedWarning && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rose-400 font-mono px-1">
-                  <div className="flex items-center gap-2">
+                {liveParsed.seedWarning && (
+                  <div role="alert" className="scan-message">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{scanError}</span>
+                    <span>
+                      Seed phrase or private key blocked — never paste recovery words, raw hex/Base58
+                      keys, or JSON keypairs into any website.
+                    </span>
                   </div>
-                  {scanNeedsUpgrade && (
+                )}
+
+                {scanError && !liveParsed.seedWarning && (
+                  <div role="alert" className="scan-message">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{scanError}</span>
+                    </div>
+                    {scanNeedsUpgrade && (
+                      <button
+                        type="button"
+                        onClick={() => setProModalOpen(true)}
+                        className="h-7 px-3 rounded-md bg-action hover:bg-action-hover text-slate-950 font-sans font-semibold text-xs cursor-pointer"
+                      >
+                        Unlock Deep ($3)
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {!scanning && pending && (
+                  <div className="p-3 rounded-lg border border-amber-300/25 text-amber-200 text-xs flex flex-wrap gap-3">
+                    <span>
+                      Incomplete · {pending.remaining.length} addresses left · progress saved in this tab
+                      for up to 24h
+                    </span>
+                    <button
+                      className="underline"
+                      onClick={() => {
+                        setInputText(pending.inputs.join("\n"));
+                        runScan(pending.remaining.join("\n"), pending.deep, pending);
+                      }}
+                    >
+                      Resume scan
+                    </button>
+                    <button
+                      className="text-slate-300"
+                      onClick={() => {
+                        persistJob(null);
+                        setPending(null);
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                {proJustActivated && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/12 border border-emerald-500/30 px-3.5 py-2 text-xs font-mono text-emerald-300">
+                    <span>Deep Research Pass activated · 50 archive credits · 30 days</span>
                     <button
                       type="button"
-                      onClick={() => setProModalOpen(true)}
-                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-sans font-semibold text-xs cursor-pointer"
+                      onClick={() => setProJustActivated(false)}
+                      className="text-emerald-200/70 hover:text-white cursor-pointer"
                     >
-                      Unlock Deep ($3)
+                      ✕
                     </button>
-                  )}
-                </div>
-              )}
-
-              {!scanning && pending && <div className="p-3 rounded-lg border border-amber-300/25 text-amber-200 text-xs flex flex-wrap gap-3">
-                <span>Incomplete · {pending.remaining.length} addresses left · progress saved in this tab for up to 24h</span>
-                <button className="underline" onClick={()=>{
-                  setInputText(pending.inputs.join("\n"));
-                  runScan(pending.remaining.join("\n"),pending.deep,pending);
-                }}>Resume scan</button>
-                <button className="text-slate-300" onClick={()=>{persistJob(null);setPending(null)}}>Dismiss</button>
-              </div>}
-
-              {proJustActivated && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/12 border border-emerald-500/30 px-3.5 py-2 text-xs font-mono text-emerald-300">
-                  <span>
-                    Deep Research Pass activated · 50 archive credits · 30 days
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setProJustActivated(false)}
-                    className="text-emerald-200/70 hover:text-white cursor-pointer"
-                  >
-                    ✕
-                  </button>
+                  </div>
+                )}
+              </div>
+              {!summary && (
+                <div className="observatory" aria-hidden="true">
+                  <img src="/observatory.webp" width={1760} height={1240} fetchPriority="high" alt="" />
                 </div>
               )}
             </section>
 
-            <ScanHistory job={lastJob} summary={summary} busy={scanning||!!pending}
-              canWatch={!needsTurnstile && !scanError && !liveParsed.seedWarning &&
-                (!lastJob || lastJob.inputs.join("\n")===liveParsed.addresses.map(a=>a.raw).join("\n"))}
-              onScan={addresses=>{const text=addresses.join("\n");setInputText(text);runScan(text,false)}}/>
-
-            {/* Crystal-Clear 2-Mode Clarity Cards + Live Protocol Marquee (when idle) */}
-            {!summary && !scanning && (
-              <div className="space-y-5">
-                <section className="max-w-2xl mx-auto pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="dz-surface rounded-xl px-4 py-3.5 border border-cyan-400/35 bg-cyan-400/[0.06] space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-white">Recover</span>
-                      <span className="font-mono text-[10px] text-cyan-300 uppercase">Active</span>
-                    </div>
-                    <p className="text-[11px] text-indigo-100/75 leading-relaxed">
-                      Safe for main wallets. Find airdrops, stuck bridges, Safes, Blur/ME/Tensor escrows, stakes, rent &amp; a recovery plan.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("empty")}
-                    className="text-left dz-surface rounded-xl px-4 py-3.5 hover:border-violet-400/45 transition-all space-y-1 cursor-pointer group hover:shadow-[0_0_24px_rgba(167,139,250,0.16)]"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-100 group-hover:text-white">
-                        Empty Wallet
-                      </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-indigo-300 group-hover:text-cyan-300 transition-transform group-hover:translate-x-0.5" />
-                    </div>
-                    <p className="text-[11px] text-indigo-100/70 leading-relaxed">
-                      For old or burner wallets. Consolidate all tokens into 1 address (Browser or 2–50 Local Batch).
-                    </p>
-                  </button>
-                </section>
-
-                <ProtocolTicker />
-              </div>
-            )}
-
-            {/* Live Scan Results */}
-            {summary && !scanning && (
-              <div className="space-y-7 pt-1 dz-fade-up">
-                {summary.deepHistoryNote && (
-                  <div className="rounded-xl bg-[#0b1026] border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <span className="text-indigo-100/82">{summary.deepHistoryNote}</span>
-                    <div className="flex items-center gap-3 shrink-0">
-                      {!proStatus?.active && (
-                        <button
-                          type="button"
-                          onClick={() => setProModalOpen(true)}
-                          className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs cursor-pointer"
-                        >
-                          Unlock Deep ($3)
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setRpcModalOpen(true)}
-                        className="font-mono text-slate-200 hover:text-white underline underline-offset-4 cursor-pointer"
-                      >
-                        Own RPC
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <Coverage s={summary} retry={lastJob?()=>{
-                  const job=retryJob(lastJob,summary);
-                  if(job.remaining.length) runScan(job.remaining.join("\n"),job.deep,job);
-                }:undefined}/>
-                <TreasureCard
-                  summary={summary}
-                  onClaimHidden={() => {
-                    const hasEvmClaim =
-                      summary.evm.some(
-                        (e) =>
-                          (e.hiddenPositions || []).some((h) => Boolean(h.claimAction)) ||
-                          (e.airdrops || []).some((a) => Boolean(a.claimAction)) ||
-                          (e.protocols || []).some((p) => !p.isLocked && Boolean(p.withdrawAction)) ||
-                          (e.nftOffers || []).some((o) => o.isLiveOffer && o.orderHash)
-                      );
-                    if (hasEvmClaim) {
-                      setPreferredSweepEco("evm");
-                    } else if (summary.solana.length > 0) {
-                      setPreferredSweepEco("solana");
-                    } else {
-                      setPreferredSweepEco("evm");
-                    }
-                    setRecoverView("claim");
-                  }}
-                  onEmptyWallet={() => {
-                    if (summary.solana.length > 0 && summary.evm.length === 0) {
-                      setPreferredSweepEco("solana");
-                    } else if (summary.evm.length > 0) {
-                      setPreferredSweepEco("evm");
-                    } else if (summary.starknet.length > 0) {
-                      setPreferredSweepEco("starknet");
-                    }
-                    setEmptySubMode("single");
-                    setActiveTab("empty");
-                  }}
-                />
-                {summary.recoveryReport && (
-                  <RecoveryAdvisorCard
-                    report={summary.recoveryReport}
-                    isProActive={Boolean(proStatus?.active)}
-                    onOpenProModal={() => setProModalOpen(true)}
-                  />
-                )}
-                <ScanResultsView
-                  summary={summary}
-                  onOpenRpcModal={() => setRpcModalOpen(true)}
-                  onClaimEcosystem={(eco) => {
-                    setPreferredSweepEco(eco);
-                    setRecoverView("claim");
-                  }}
-                  onEmptyWallet={(eco) => {
-                    setPreferredSweepEco(eco);
-                    setEmptySubMode("single");
-                    setActiveTab("empty");
-                  }}
-                />
-              </div>
+            {!summary && (
+              <section className="networks" aria-label="Supported ecosystems">
+                <h2>Ecosystems</h2>
+                <ul>
+                  {networks.map(({ key, label, Icon }) => (
+                    <li key={key} data-detected={detectedCounts[key] > 0 || undefined}>
+                      <Icon />
+                      {label}
+                      {detectedCounts[key] > 0 && <span>{detectedCounts[key]}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
           </>
         )}
 
-        {/* === MODE 1 SUBVIEW: SAFE CLAIM & RECLAIM (NEVER TOUCHES MAIN TOKENS) === */}
+        <ScanHistory
+          open={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          onOpen={() => setHistoryOpen(true)}
+          job={lastJob}
+          summary={summary}
+          busy={scanning || !!pending}
+          visible={isScanner}
+          canWatch={
+            isScanner &&
+            !needsTurnstile &&
+            !scanError &&
+            !liveParsed.seedWarning &&
+            lastJob?.inputs.join("\n") === liveParsed.addresses.map((a) => a.raw).join("\n")
+          }
+          onScan={(addresses) => {
+            if (!isScanner) selectTab("recover");
+            const text = addresses.join("\n");
+            setInputText(text);
+            runScan(text, false);
+          }}
+        />
+
+        {isScanner && summary && !scanning && (
+          <div className="workspace results space-y-7 dz-fade-up">
+            {summary.deepHistoryNote && (
+              <div className="rounded-xl bg-panel border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="text-indigo-100/82">{summary.deepHistoryNote}</span>
+                <div className="flex items-center gap-3 shrink-0">
+                  {!proStatus?.active && (
+                    <button
+                      type="button"
+                      onClick={() => setProModalOpen(true)}
+                      className="h-7 px-3 rounded-md bg-action hover:bg-action-hover text-slate-950 font-semibold text-xs cursor-pointer"
+                    >
+                      Unlock Deep ($3)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setRpcModalOpen(true)}
+                    className="font-mono text-slate-200 hover:text-white underline underline-offset-4 cursor-pointer"
+                  >
+                    Own RPC
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <Coverage
+              s={summary}
+              retry={
+                lastJob
+                  ? () => {
+                      const job = retryJob(lastJob, summary);
+                      if (job.remaining.length) runScan(job.remaining.join("\n"), job.deep, job);
+                    }
+                  : undefined
+              }
+            />
+            <TreasureCard
+              summary={summary}
+              onClaimHidden={() => {
+                const hasEvmClaim = summary.evm.some(
+                  (e) =>
+                    (e.hiddenPositions || []).some((h) => Boolean(h.claimAction)) ||
+                    (e.airdrops || []).some((a) => Boolean(a.claimAction)) ||
+                    (e.protocols || []).some((p) => !p.isLocked && Boolean(p.withdrawAction)) ||
+                    (e.nftOffers || []).some((o) => o.isLiveOffer && o.orderHash),
+                );
+                if (hasEvmClaim) {
+                  setPreferredSweepEco("evm");
+                } else if (summary.solana.length > 0) {
+                  setPreferredSweepEco("solana");
+                } else {
+                  setPreferredSweepEco("evm");
+                }
+                setRecoverView("claim");
+                window.scrollTo(0, 0);
+              }}
+              onEmptyWallet={() => {
+                if (summary.solana.length > 0 && summary.evm.length === 0) {
+                  setPreferredSweepEco("solana");
+                } else if (summary.evm.length > 0) {
+                  setPreferredSweepEco("evm");
+                } else if (summary.starknet.length > 0) {
+                  setPreferredSweepEco("starknet");
+                }
+                setEmptySubMode("single");
+                selectTab("empty");
+              }}
+            />
+            {summary.recoveryReport && (
+              <RecoveryAdvisorCard
+                report={summary.recoveryReport}
+                isProActive={Boolean(proStatus?.active)}
+                onOpenProModal={() => setProModalOpen(true)}
+              />
+            )}
+            <ScanResultsView
+              summary={summary}
+              onOpenRpcModal={() => setRpcModalOpen(true)}
+              onClaimEcosystem={(eco) => {
+                setPreferredSweepEco(eco);
+                setRecoverView("claim");
+                window.scrollTo(0, 0);
+              }}
+              onEmptyWallet={(eco) => {
+                setPreferredSweepEco(eco);
+                setEmptySubMode("single");
+                selectTab("empty");
+              }}
+            />
+          </div>
+        )}
+
         {activeTab === "recover" && recoverView === "claim" && (
-          <div className="space-y-5">
+          <div className="workspace space-y-5">
             <button
               type="button"
-              onClick={() => setRecoverView("scan")}
+              onClick={() => selectTab("recover")}
               className="inline-flex items-center gap-1.5 text-xs font-mono text-indigo-100/82 hover:text-white transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -804,78 +699,91 @@ export function DustZeroApp() {
               initialEco={preferredSweepEco}
               onSwitchToEmpty={() => {
                 setEmptySubMode("single");
-                setActiveTab("empty");
+                selectTab("empty");
               }}
             />
           </div>
         )}
 
-        {/* === MODE 2: EMPTY WALLET (1 WALLET BROWSER OR 2–50 LOCAL BATCH) === */}
         {activeTab === "empty" && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-white/[0.03] border border-white/[0.07]">
+          <div className="workspace space-y-8">
+            <div className="workspace-heading">
+              <h1 className="workspace-title">Empty wallet</h1>
+              <div className="tool-nav" role="group" aria-label="Wallet source">
                 <button
                   type="button"
+                  aria-pressed={emptySubMode === "single"}
                   onClick={() => setEmptySubMode("single")}
-                  className={`h-7 px-3.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                    emptySubMode === "single"
-                      ? "bg-white text-slate-950 shadow-sm"
-                      : "text-indigo-100/82 hover:text-white"
-                  }`}
                 >
-                  1 Wallet (Browser)
+                  Browser wallet
                 </button>
                 <button
                   type="button"
+                  aria-pressed={emptySubMode === "batch"}
                   onClick={() => setEmptySubMode("batch")}
-                  className={`h-7 px-3.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                    emptySubMode === "batch"
-                      ? "bg-white text-slate-950 shadow-sm"
-                      : "text-indigo-100/82 hover:text-white"
-                  }`}
                 >
-                  Batch 2–50 (Local)
-                </button>
-                <button type="button" onClick={()=>setEmptySubMode("cash")}
-                  className={`h-7 px-3.5 rounded-md text-xs font-medium transition cursor-pointer ${emptySubMode==="cash"?"bg-white text-slate-950 shadow-sm":"text-indigo-100/82 hover:text-white"}`}>
-                  Cash Out
+                  Local batch · 2–50
                 </button>
               </div>
-              <span className="text-[11px] font-mono text-indigo-200/70">
-                {emptySubMode === "single"
-                  ? "Non-custodial · Sign in Phantom, Rabby, MetaMask or Argent X"
-                  : emptySubMode==="cash" ? "Direct EVM deposit · Check the minimum before signing" : "Runs 100% locally on 127.0.0.1 · Keys never leave your machine"}
-              </span>
             </div>
-
-            {emptySubMode === "cash" ? <CashOut/> : emptySubMode === "single" ? (
-              <SweepWorkspace
-                mode="empty"
-                initialSummary={summary}
-                initialEco={preferredSweepEco}
-              />
+            {emptySubMode === "single" ? (
+              <SweepWorkspace mode="empty" initialSummary={summary} initialEco={preferredSweepEco} />
             ) : (
               <LocalFarmSection />
             )}
           </div>
         )}
+
+        {activeTab === "cash" && (
+          <div className="workspace cash-out dz-fade-up">
+            <h1 className="workspace-title">Cash out</h1>
+            <CashOut />
+          </div>
+        )}
       </main>
 
-      <footer className="border-t border-white/[0.06] py-5">
-        <div className="max-w-5xl mx-auto px-5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-indigo-200/58">
-          <div className="flex items-center gap-4">
-            <span>Unbury · MIT Open Source</span>
-            <button
-              type="button"
-              onClick={() => setFeeModalOpen(true)}
-              className="text-indigo-200/58 hover:text-cyan-200 transition cursor-pointer"
-            >
-              Fee schedule
-            </button>
-          </div>
-          <span>Non-custodial · Verify transactions in your wallet before signing</span>
+      <footer className="wrap site-footer">
+        <div className="footer-links">
+          <a
+            href={process.env.NEXT_PUBLIC_GITHUB_URL || "https://github.com/unbury-xyz/unbury"}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Github size={16} /> GitHub
+          </a>
+          <button type="button" onClick={() => setFeeModalOpen(true)}>
+            Fee schedule
+          </button>
+          <details
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") e.currentTarget.open = false;
+            }}
+          >
+            <summary>
+              What we scan <ChevronDown size={14} />
+            </summary>
+            <div className="protocols">
+              <p>
+                <strong>Balances &amp; positions</strong>Tokens, staking, Safes, Hyperliquid, Lido and
+                EigenLayer.
+              </p>
+              <p>
+                <strong>Claims &amp; transfers</strong>Merkl rewards, Streamflow, Circle CCTP and
+                Wormhole transfers, Uniswap v3 fees and Solana rent.
+              </p>
+              <p>
+                <strong>NFTs &amp; bids</strong>OpenSea offers, Blur bidding pools and Magic Eden
+                escrows.
+              </p>
+            </div>
+          </details>
         </div>
+        <span>
+          <ShieldCheck size={15} /> Non-custodial · Verify before signing
+        </span>
       </footer>
 
       <ProPassModal
@@ -899,10 +807,7 @@ export function DustZeroApp() {
         serverQuotaPerDay={serverQuotaPerDay}
       />
 
-      <FeeTransparencyModal
-        open={feeModalOpen}
-        onClose={() => setFeeModalOpen(false)}
-      />
+      <FeeTransparencyModal open={feeModalOpen} onClose={() => setFeeModalOpen(false)} />
     </div>
   );
 }

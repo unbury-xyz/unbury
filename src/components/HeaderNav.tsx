@@ -1,20 +1,19 @@
 "use client";
 
-import {
-  SegmentedControl,
-  SegmentedControlIndicator,
-  SegmentedControlItem,
-} from "@ui-sdk/react/segmented-control";
-import { Github, SlidersHorizontal, Sparkles } from "lucide-react";
-import { UnburyLogo } from "./BrandMark";
+import { ArrowUpRight, History, Layers3, SlidersHorizontal } from "lucide-react";
 import type { ProStatusData } from "./ProPassModal";
 
-export type AppTab = "recover" | "empty";
+export type AppTab = "recover" | "empty" | "cash";
+const tabs = [
+  { id: "recover", label: "Scanner" },
+  { id: "empty", label: "Empty wallet" },
+  { id: "cash", label: "Cash out", icon: true },
+] as const;
 
 interface HeaderNavProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
-  onOpenLocalBatch?: () => void;
+  onHistory: () => void;
   hasByok: boolean;
   onOpenRpcModal: () => void;
   proStatus: ProStatusData | null;
@@ -24,104 +23,62 @@ interface HeaderNavProps {
 export function HeaderNav({
   activeTab,
   onTabChange,
-  onOpenLocalBatch,
+  onHistory,
   hasByok,
   onOpenRpcModal,
   proStatus,
   onOpenProModal,
 }: HeaderNavProps) {
-  const tabs: Array<{ id: AppTab; label: string }> = [
-    { id: "recover", label: "Recover" },
-    { id: "empty", label: "Empty Wallet" },
-  ];
-
   return (
-    <header className="sticky top-0 z-40 h-14 border-b border-sky-400/[0.08] bg-[#050714]/88 backdrop-blur-md">
-      <div className="max-w-5xl mx-auto px-5 h-full grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-        {/* Bespoke Brand Identity (left column) */}
-        <div className="flex items-center justify-start">
-          <button
-            onClick={() => onTabChange("recover")}
-            className="flex items-center gap-2.5 text-left cursor-pointer shrink-0 group"
-          >
-            <UnburyLogo className="w-7 h-7 transition-transform duration-300 group-hover:scale-105" />
-            <span className="font-display font-semibold tracking-tight text-[15px] text-white">
-              Unbury
-            </span>
-          </button>
-        </div>
-
-        {/* Exact Pixel-Centered 2-Mode Switcher */}
-        <SegmentedControl<AppTab>
-          value={activeTab}
-          onValueChange={(next) => {
-            if (next) onTabChange(next);
-          }}
-          aria-label="Primary mode"
-          className="relative inline-flex items-center justify-self-center p-1 rounded-lg bg-white/[0.03] border border-white/[0.07]"
+    <header className="masthead">
+      <div className="wrap masthead-inner">
+        <button
+          type="button"
+          className="wordmark"
+          onClick={() => onTabChange("recover")}
+          aria-label="Unbury home"
         >
-          <SegmentedControlIndicator className="dz-seg-indicator rounded-md bg-white/[0.12] border border-white/[0.15] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]" />
-          {tabs.map((t) => (
-            <SegmentedControlItem
-              key={t.id}
-              value={t.id}
-              className={`relative z-10 h-7 px-3.5 rounded-md inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                activeTab === t.id ? "text-white" : "text-indigo-200/70 hover:text-white"
-              }`}
+          <img src="/unbury.svg" width="36" height="36" alt="" />
+          Unbury
+        </button>
+        <nav aria-label="Wallet tools">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              onClick={() => onTabChange(tab.id)}
             >
-              <span>{t.label}</span>
-            </SegmentedControlItem>
+              {tab.label} {"icon" in tab && <ArrowUpRight size={15} aria-hidden="true" />}
+            </button>
           ))}
-        </SegmentedControl>
-
-        {/* Quiet Right Utilities (right column) */}
-        <div className="flex items-center justify-end gap-2 shrink-0 text-[12px]">
+        </nav>
+        <div className="user-tools">
           <button
-            onClick={onOpenProModal}
-            className={`h-7 px-2.5 rounded-md border inline-flex items-center gap-1.5 font-mono text-[11px] transition cursor-pointer whitespace-nowrap ${
-              proStatus?.active
-                ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-sky-400/30 bg-sky-400/10 hover:bg-sky-400/20 text-sky-200 hover:text-white"
-            }`}
-            title={
-              proStatus?.active
-                ? `Deep Research active (${proStatus.pass?.creditsRemaining} credits left)`
-                : `Unlock Deep Research (EVM and Solana archives · $${proStatus?.plan.priceUsd ?? 3})`
-            }
+            className="icon-btn"
+            type="button"
+            onClick={onHistory}
+            title="Scan history"
+            aria-label="Scan history"
+            aria-haspopup="dialog"
           >
-            <Sparkles className="w-3 h-3 text-sky-400" />
-            <span>
-              {proStatus?.active
-                ? `Deep · ${proStatus.pass?.creditsRemaining ?? 0}`
-                : `Deep · $${proStatus?.plan.priceUsd ?? 3}`}
-            </span>
+            <History size={19} strokeWidth={1.75} />
           </button>
-
           <button
+            className="icon-btn"
+            type="button"
+            aria-label="RPC settings"
+            aria-haspopup="dialog"
+            title={hasByok ? "Custom RPC active" : "RPC settings"}
             onClick={onOpenRpcModal}
-            className="h-7 px-2.5 rounded-md border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.07] text-slate-200 hover:text-white inline-flex items-center gap-1.5 font-mono text-[11px] transition cursor-pointer whitespace-nowrap"
-            title={
-              hasByok
-                ? "Custom BYOK RPC active"
-                : "Running on free public RPCs — click to add BYOK key"
-            }
           >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                hasByok ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" : "bg-indigo-400/60"
-              }`}
-            />
-            <SlidersHorizontal className="w-3 h-3 text-indigo-100/82" />
-            <span className="hidden sm:inline">{hasByok ? "BYOK" : "RPC"}</span>
+            <SlidersHorizontal size={18} strokeWidth={1.75} />
+            {hasByok && <i className="custom-dot" />}
           </button>
-
-          <button
-            onClick={() => (onOpenLocalBatch ? onOpenLocalBatch() : onTabChange("empty"))}
-            className="text-indigo-100/82 hover:text-white transition-colors cursor-pointer"
-            aria-label="Open source & local batch tool"
-            title="MIT Open Source · Local Batch"
-          >
-            <Github className="w-4 h-4" />
+          <button type="button" className="pass-btn" onClick={onOpenProModal} aria-haspopup="dialog">
+            <Layers3 size={16} strokeWidth={1.9} aria-hidden="true" />
+            Deep Pass
+            {proStatus?.active && <span>{proStatus.pass?.creditsRemaining ?? 0}</span>}
           </button>
         </div>
       </div>

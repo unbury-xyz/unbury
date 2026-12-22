@@ -12,7 +12,6 @@ import {
 } from "@ui-sdk/react/dialog";
 import { ArrowUpRight, Check, KeyRound, Trash2, X } from "lucide-react";
 import { saveByokRpc, type ByokRpcConfig } from "@/lib/byok";
-import { CornerTicks } from "./BrandMark";
 
 interface RpcSettingsModalProps {
   open: boolean;
@@ -73,8 +72,7 @@ export function RpcSettingsModal({
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
-        <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0b1026] border border-white/[0.12] shadow-2xl overflow-hidden text-slate-50 focus:outline-none">
-          <CornerTicks />
+        <DialogContent className="relative w-full max-w-md rounded-xl bg-panel border border-white/[0.12] shadow-2xl overflow-hidden text-slate-50 focus:outline-none">
           <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-indigo-100/82" />
@@ -129,7 +127,7 @@ export function RpcSettingsModal({
                 onChange={(e) => setAlchemyKey(e.target.value)}
                 placeholder="alch_..."
                 autoComplete="off"
-                className="w-full h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
+                className="w-full h-9 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
               />
             </div>
 
@@ -156,7 +154,7 @@ export function RpcSettingsModal({
                 onChange={(e) => setSolanaRpcUrl(e.target.value)}
                 placeholder="https://mainnet.helius-rpc.com/?api-key=..."
                 autoComplete="off"
-                className="w-full h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
+                className="w-full h-9 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
               />
             </div>
 
@@ -183,7 +181,7 @@ export function RpcSettingsModal({
                 onChange={(e) => setOpenseaApiKey(e.target.value)}
                 placeholder="os_..."
                 autoComplete="off"
-                className="w-full h-9 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
+                className="w-full h-9 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50 focus:outline-none focus:border-white/30"
               />
             </div>
 
@@ -192,7 +190,7 @@ export function RpcSettingsModal({
             </p>
           </div>
 
-          <div className="px-5 py-3.5 border-t border-white/[0.07] flex items-center justify-between gap-2 bg-[#080d22]">
+          <div className="px-5 py-3.5 border-t border-white/[0.07] flex items-center justify-between gap-2 bg-canvas">
             <button
               type="button"
               onClick={handleClear}

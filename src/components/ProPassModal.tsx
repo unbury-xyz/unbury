@@ -29,7 +29,6 @@ import {
   discoverSolanaWallets,
   type DiscoveredSolanaWallet,
 } from "@/lib/wallets/solana-sweeper";
-import { CornerTicks } from "./BrandMark";
 
 export interface ProStatusData {
   aiAvailable?: boolean;
@@ -368,8 +367,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
-        <DialogContent className="relative w-full max-w-md rounded-xl bg-[#0c1222] border border-sky-400/20 shadow-2xl overflow-hidden text-slate-100 focus:outline-none">
-          <CornerTicks />
+        <DialogContent className="relative w-full max-w-md rounded-xl bg-panel border border-sky-400/20 shadow-2xl overflow-hidden text-slate-100 focus:outline-none">
 
           <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -485,7 +483,7 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                     onActivated(true);
                     onClose();
                   }}
-                  className="w-full h-9 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-sans font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="w-full h-9 rounded-lg bg-action hover:bg-action-hover text-slate-950 font-sans font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   <span>Start Deep Research</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -596,14 +594,14 @@ export function ProPassModal({ open, onClose, status, onActivated }: ProPassModa
                         value={restoreInput}
                         onChange={(e) => setRestoreInput(e.target.value)}
                         placeholder="Pass recovery key (dzpro_...)"
-                        className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
+                        className="w-full h-8 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
                       />
                       <input
                         type="text"
                         value={manualTx}
                         onChange={(e) => setManualTx(e.target.value)}
                         placeholder="Or paste payment txHash (0x... / Solana sig)"
-                        className="w-full h-8 px-3 rounded-lg bg-[#050714] border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
+                        className="w-full h-8 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
                       />
                       <button
                         type="button"

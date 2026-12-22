@@ -58,7 +58,7 @@ export function TurnstileGuard({ siteKey, resetNonce, onToken }: TurnstileGuardP
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: siteKey,
         theme: "dark",
-        size: "normal",
+        size: "flexible",
         appearance: "always",
         callback: (token: string) => {
           setVerified(true);
@@ -137,7 +137,7 @@ export function TurnstileGuard({ siteKey, resetNonce, onToken }: TurnstileGuardP
   }, [resetNonce]);
 
   return (
-    <div className="px-4 py-2.5 border-t border-white/[0.06] bg-[#070c1f] flex flex-wrap items-center justify-between gap-3">
+    <div className="px-4 py-2.5 border-t border-white/[0.06] bg-canvas flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-2 text-[11px] font-mono text-indigo-100/82">
         <ShieldCheck
           className={`w-3.5 h-3.5 shrink-0 ${
@@ -148,7 +148,7 @@ export function TurnstileGuard({ siteKey, resetNonce, onToken }: TurnstileGuardP
           {verified ? "Browser verified" : "Verifying your browser (anti-bot protection)"}
         </span>
       </div>
-      <div ref={containerRef} className="min-h-[65px] flex items-center" />
+      <div ref={containerRef} className="min-h-[65px] w-full max-w-[300px] flex items-center" />
     </div>
   );
 }

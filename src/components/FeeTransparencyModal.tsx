@@ -19,7 +19,6 @@ import { Connection, PublicKey, Transaction } from "@solana/web3.js";
 import { CheckCircle2, Loader2, X } from "lucide-react";
 import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
 import { connectSolanaWallet, discoverSolanaWallets } from "@/lib/wallets/solana-sweeper";
-import { CornerTicks } from "./BrandMark";
 
 interface FeeTransparencyModalProps {
   open: boolean;
@@ -96,8 +95,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
-        <DialogContent className="relative rounded-xl bg-[#0b1026] border border-white/[0.12] max-w-md w-full p-6 space-y-5 text-slate-50 focus:outline-none">
-          <CornerTicks />
+        <DialogContent className="relative rounded-xl bg-panel border border-white/[0.12] max-w-md w-full p-6 space-y-5 text-slate-50 focus:outline-none">
           <DialogClose
             className="absolute top-4 right-4 p-1 text-indigo-200/70 hover:text-white cursor-pointer"
             aria-label="Close"
@@ -177,7 +175,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
                   type="button"
                   onClick={handleInitWsolFeeAccount}
                   disabled={initBusy}
-                  className="w-full h-8 rounded-md bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full h-8 rounded-md bg-action hover:bg-action-hover disabled:opacity-50 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {initBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{initBusy ? "Confirm in Phantom…" : "Init wSOL Fee ATA (1 click · 0.002 SOL)"}</span>

@@ -10,9 +10,9 @@ import {
 } from "@/lib/wallets/evm-connector";
 
 const field =
-  "w-full mt-1 bg-[#080c1c] text-white rounded-lg px-3 py-2.5 border border-white/15 focus:border-sky-300";
+  "w-full mt-1 bg-canvas text-white rounded-lg px-3 py-2.5 border border-white/15 focus:border-sky-300";
 const button =
-  "rounded-lg bg-white px-4 py-2.5 font-semibold text-slate-950 disabled:opacity-40 hover:bg-sky-100";
+  "rounded-lg bg-action px-4 py-2.5 font-semibold text-slate-950 disabled:opacity-40 hover:bg-action-hover";
 export function CashOut() {
   const [wallets, setWallets] = useState<DiscoveredEvmWallet[]>([]);
   const [wallet, setWallet] = useState<DiscoveredEvmWallet>();
@@ -64,9 +64,9 @@ export function CashOut() {
     }
   }
   return (
-    <section className="max-w-2xl mx-auto p-5 sm:p-7 rounded-2xl bg-[#080c1c]/80 border border-white/10 text-sm text-slate-200 space-y-5">
+    <section className="max-w-2xl mx-auto p-5 sm:p-7 rounded-2xl bg-panel border border-white/10 text-sm text-slate-200 space-y-5">
       <div>
-        <h2 className="text-lg font-semibold text-white">Cash Out · Exchange deposit</h2>
+        <h2 className="text-lg font-semibold text-white">Exchange deposit</h2>
         <p className="mt-1 text-slate-400">
           Consolidate funds in your own wallet first. Send one asset directly on the same network. No
           bridge, swap or memo.
@@ -114,7 +114,7 @@ export function CashOut() {
       <fieldset
         disabled={busy || !!hash}
         onChange={invalidate}
-        className="grid grid-cols-2 gap-4 text-xs text-indigo-100"
+        className="grid grid-cols-2 gap-4 text-sm text-indigo-100"
       >
         <label>
           Exchange
@@ -165,12 +165,11 @@ export function CashOut() {
             ))}
           </select>
         </label>
-        <div className="self-center text-slate-400 break-all">
+        <div className="self-center text-xs leading-relaxed text-slate-400 break-all">
           {asset.address ? (
             <>
               Token contract
-              <br />
-              {asset.address}
+              <code className="block mt-1 text-slate-300">{asset.address}</code>
             </>
           ) : (
             "Native currency"
@@ -203,13 +202,14 @@ export function CashOut() {
             value={minimum}
             inputMode="decimal"
             onChange={(e) => setMinimum(e.target.value)}
-            placeholder="From the deposit page"
+            placeholder="Minimum"
           />
         </label>
       </fieldset>
       <p className="text-xs text-amber-200/90">
-        Check the current minimum and exact network on the exchange. This list shows wallet capabilities.
-        Exchange support, deposit status and address ownership are not verified automatically.
+        Copy the minimum and verify the exact network on the exchange’s deposit page. This list shows
+        wallet capabilities. Exchange support, deposit status and address ownership are not verified
+        automatically.
       </p>
       {hash ? (
         <div className="space-y-3">

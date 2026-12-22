@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { shortAddr } from "@/lib/address";
 import type { AiDetectiveReport, RecoveryActionPriority } from "@/lib/types";
-import { CornerTicks } from "./BrandMark";
 
 interface RecoveryAdvisorCardProps {
   report: AiDetectiveReport;
@@ -145,9 +144,8 @@ export function RecoveryAdvisorCard({
     <div className="space-y-3">
       {/* === 1. SMART RECOVERY PLAN / DEEPSEEK AI DETECTIVE === */}
       <div className="relative dz-surface rounded-2xl overflow-hidden">
-        <CornerTicks />
 
-        <div className="px-5 py-4 border-b border-sky-400/[0.1] flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-sky-500/[0.06] via-transparent to-emerald-500/[0.05]">
+        <div className="px-5 py-4 border-b border-sky-400/[0.1] flex flex-wrap items-center justify-between gap-3 bg-white/[0.025]">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               {report.mode === "deepseek_ai" ? (
@@ -258,7 +256,7 @@ export function RecoveryAdvisorCard({
 
         {/* AI Contract Triage (Genesis-2026 Unknown Contracts) */}
         {report.contractVerdicts.length > 0 && (
-          <div className="border-t border-sky-400/[0.12] bg-[#080d1b]/80 px-5 py-4 space-y-2.5">
+          <div className="border-t border-sky-400/[0.12] bg-canvas/80 px-5 py-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-sky-200">
                 <Bot className="w-3.5 h-3.5 text-sky-400" />

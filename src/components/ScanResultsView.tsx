@@ -62,7 +62,7 @@ function NftThumb({ src, name }: { src?: string; name: string }) {
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="w-12 h-12 rounded-lg object-cover bg-[#0d1533] border border-white/[0.09] shrink-0"
+      className="w-12 h-12 rounded-lg object-cover bg-panel border border-white/[0.09] shrink-0"
     />
   );
 }
@@ -312,7 +312,7 @@ export function ScanResultsView({
                     <button
                       type="button"
                       onClick={() => onClaimEcosystem("evm")}
-                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition cursor-pointer inline-flex items-center gap-1"
+                      className="h-7 px-3 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-semibold transition cursor-pointer inline-flex items-center gap-1"
                     >
                       <span>Claim {a.usdValue > 0 ? fmtUsd(a.usdValue) : "now"} →</span>
                     </button>
@@ -321,7 +321,7 @@ export function ScanResultsView({
                       href={a.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="h-7 px-3 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition inline-flex items-center gap-1 tabular-nums"
+                      className="h-7 px-3 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-semibold transition inline-flex items-center gap-1 tabular-nums"
                     >
                       <span>Claim {a.usdValue > 0 ? fmtUsd(a.usdValue) : ""}</span>
                       <ArrowUpRight className="w-3 h-3" />
@@ -398,7 +398,7 @@ export function ScanResultsView({
               return (
                 <div
                   key={`${o.walletAddress}:${o.id}`}
-                  className="rounded-xl bg-[#0b1126] border border-indigo-400/18 hover:border-cyan-400/35 p-3 flex items-center gap-3 transition"
+                  className="rounded-xl bg-panel border border-indigo-400/18 hover:border-cyan-400/35 p-3 flex items-center gap-3 transition"
                 >
                   <NftThumb src={o.imageUrl} name={o.collectionName} />
                   <div className="min-w-0 flex-1 space-y-1">
@@ -427,7 +427,7 @@ export function ScanResultsView({
                         <button
                           type="button"
                           onClick={() => onClaimEcosystem?.("evm")}
-                          className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold cursor-pointer transition"
+                          className="h-6 px-2.5 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-semibold cursor-pointer transition"
                         >
                           Sell in Unbury →
                         </button>
@@ -463,7 +463,7 @@ export function ScanResultsView({
             .map((s) => {
               const arch = s.activityArchaeology!;
               return (
-                <div key={`arch-sol-${s.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 overflow-hidden">
+                <div key={`arch-sol-${s.address}`} className="rounded-xl bg-panel border border-indigo-400/22 overflow-hidden">
                   <div className="px-5 py-3.5 border-b border-indigo-400/20 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-medium text-white">Solana Activity</span>
@@ -484,7 +484,7 @@ export function ScanResultsView({
                   ) : (
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
+                        <thead className="sticky top-0 bg-panel border-b border-indigo-400/20 text-indigo-200/70">
                           <tr>
                             <th className="py-2.5 px-5 font-medium">Program</th>
                             <th className="py-2.5 px-4 font-medium">Address</th>
@@ -548,7 +548,7 @@ export function ScanResultsView({
             .map((e) => {
               const arch = e.activityArchaeology!;
               return (
-                <div key={`arch-evm-${e.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 overflow-hidden">
+                <div key={`arch-evm-${e.address}`} className="rounded-xl bg-panel border border-indigo-400/22 overflow-hidden">
                   <div className="px-5 py-3.5 border-b border-indigo-400/20 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-medium text-white">EVM Contract Outflows</span>
@@ -567,7 +567,7 @@ export function ScanResultsView({
                   ) : (
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
+                        <thead className="sticky top-0 bg-panel border-b border-indigo-400/20 text-indigo-200/70">
                           <tr>
                             <th className="py-2.5 px-5 font-medium">Contract</th>
                             <th className="py-2.5 px-4 font-medium">Chain</th>
@@ -643,7 +643,7 @@ export function ScanResultsView({
                       onClick={() => onEmptyWallet("evm")}
                       className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-slate-50 text-[11px] font-sans font-medium cursor-pointer transition"
                     >
-                      Empty Wallet →
+                      Empty wallet →
                     </button>
                   )}
                 </div>
@@ -729,7 +729,7 @@ export function ScanResultsView({
                               Claimable on-chain
                             </span>
                           ) : h.category === "stuck_bridge" && h.usdValue === 0 && h.details.includes("expired") ? (
-                            <span className="px-1.5 py-0.5 rounded bg-[#152048] border border-white/10 font-mono text-[10px] text-indigo-100/82">
+                            <span className="px-1.5 py-0.5 rounded bg-raised border border-white/10 font-mono text-[10px] text-indigo-100/82">
                               Expired VAA · Re-observe
                             </span>
                           ) : h.category === "stuck_bridge" ? (
@@ -752,7 +752,7 @@ export function ScanResultsView({
                             <button
                               type="button"
                               onClick={() => onClaimEcosystem("evm")}
-                              className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition cursor-pointer"
+                              className="h-6 px-2.5 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-semibold transition cursor-pointer"
                             >
                               Claim →
                             </button>
@@ -808,7 +808,7 @@ export function ScanResultsView({
                             <button
                               type="button"
                               onClick={() => onClaimEcosystem("evm")}
-                              className="h-6 px-2.5 rounded-md bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-semibold transition cursor-pointer"
+                              className="h-6 px-2.5 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-semibold transition cursor-pointer"
                             >
                               Withdraw →
                             </button>
@@ -878,14 +878,14 @@ export function ScanResultsView({
                             onClick={() => onEmptyWallet("evm")}
                             className="text-[11px] font-mono text-indigo-100/82 hover:text-white transition cursor-pointer"
                           >
-                            Drain all in Empty Wallet →
+                            Open Empty wallet →
                           </button>
                         )}
                       </div>
                       {isExpanded && (
                         <div className="overflow-x-auto max-h-80 overflow-y-auto border-t border-white/[0.05]">
                           <table className="w-full text-left text-xs">
-                            <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
+                            <thead className="sticky top-0 bg-panel border-b border-indigo-400/20 text-indigo-200/70">
                               <tr>
                                 <th className="py-2.5 px-5 font-medium">Chain</th>
                                 <th className="py-2.5 px-4 font-medium">Asset</th>
@@ -939,7 +939,7 @@ export function ScanResultsView({
         <div className="space-y-4">
           {summary.solana.map((res) => {
             return (
-              <div key={res.address} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 overflow-hidden">
+              <div key={res.address} className="rounded-xl bg-panel border border-indigo-400/22 overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-indigo-400/20 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-3">
                     <span className="text-xs font-medium text-white">Solana</span>
@@ -964,7 +964,7 @@ export function ScanResultsView({
                       <button
                         type="button"
                         onClick={() => onClaimEcosystem("solana")}
-                        className="h-6 px-2.5 rounded-md bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-sans font-semibold cursor-pointer transition"
+                        className="h-6 px-2.5 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-sans font-semibold cursor-pointer transition"
                       >
                         Reclaim Rent →
                       </button>
@@ -975,7 +975,7 @@ export function ScanResultsView({
                         onClick={() => onEmptyWallet("solana")}
                         className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-slate-50 text-[11px] font-sans font-medium cursor-pointer transition"
                       >
-                        Empty Wallet →
+                        Empty wallet →
                       </button>
                     )}
                   </div>
@@ -1065,7 +1065,7 @@ export function ScanResultsView({
                                 onClick={() => handleInlineSolStake(res.address, pos.stakeAction!)}
                                 className={`h-6 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-45 ${
                                   pos.stakeAction.kind === "withdraw"
-                                    ? "bg-emerald-400 hover:bg-emerald-300 text-slate-950"
+                                    ? "bg-action hover:bg-action-hover text-slate-950"
                                     : "bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200"
                                 }`}
                               >
@@ -1150,7 +1150,7 @@ export function ScanResultsView({
                                 onClick={() => setSolFilter(f.id)}
                                 className={`px-2 py-0.5 rounded font-mono transition cursor-pointer ${
                                   effectiveFilter === f.id
-                                    ? "bg-[#152048] text-white"
+                                    ? "bg-raised text-white"
                                     : "text-indigo-200/70 hover:text-cyan-200"
                                 }`}
                               >
@@ -1169,7 +1169,7 @@ export function ScanResultsView({
                         ) : (
                           <div className="overflow-x-auto max-h-72 overflow-y-auto">
                             <table className="w-full text-left text-xs">
-                              <thead className="sticky top-0 bg-[#0c122a] border-b border-indigo-400/20 text-indigo-200/70">
+                              <thead className="sticky top-0 bg-panel border-b border-indigo-400/20 text-indigo-200/70">
                                 <tr>
                                   <th className="py-2.5 px-5 font-medium">Token</th>
                                   <th className="py-2.5 px-4 font-medium">Type</th>
@@ -1257,7 +1257,7 @@ export function ScanResultsView({
                       onClick={() => onEmptyWallet("starknet")}
                       className="h-6 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-slate-50 text-[11px] font-sans font-medium cursor-pointer transition"
                     >
-                      Empty Wallet →
+                      Empty wallet →
                     </button>
                   )}
                 </div>
@@ -1307,7 +1307,7 @@ export function ScanResultsView({
       {showBtc && (
         <div className="space-y-4">
           {summary.bitcoin.map((b) => (
-            <div key={b.address} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div key={b.address} className="rounded-xl bg-panel border border-indigo-400/22 p-5 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-3 text-xs">
                   <span className="text-white font-medium">Bitcoin ({b.addressType})</span>
@@ -1377,7 +1377,7 @@ export function ScanResultsView({
       {showAlt && (
         <div className="space-y-3">
           {summary.sui.map((s) => (
-            <div key={`sui-${s.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 px-5 py-4 space-y-2 text-xs font-mono">
+            <div key={`sui-${s.address}`} className="rounded-xl bg-panel border border-indigo-400/22 px-5 py-4 space-y-2 text-xs font-mono">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="text-white font-sans font-medium mr-3">Sui</span>
@@ -1415,7 +1415,7 @@ export function ScanResultsView({
             </div>
           ))}
           {summary.aptos.map((a) => (
-            <div key={`apt-${a.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 px-5 py-4 space-y-2 text-xs font-mono">
+            <div key={`apt-${a.address}`} className="rounded-xl bg-panel border border-indigo-400/22 px-5 py-4 space-y-2 text-xs font-mono">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="text-white font-sans font-medium mr-3">Aptos</span>
@@ -1448,7 +1448,7 @@ export function ScanResultsView({
             </div>
           ))}
           {summary.cosmos.map((c) => (
-            <div key={`cos-${c.address}`} className="rounded-xl bg-[#0c122a] border border-indigo-400/22 px-5 py-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div key={`cos-${c.address}`} className="rounded-xl bg-panel border border-indigo-400/22 px-5 py-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
               <div>
                 <span className="text-white font-sans font-medium mr-3">{c.chainName}</span>
                 <span className="text-indigo-100/82">{c.address}</span>

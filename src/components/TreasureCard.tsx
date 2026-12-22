@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Check, Copy, Download, ImageDown, Lock, Unlock } from "lucide-react";
 import type { UnifiedScanSummary } from "@/lib/types";
 import {scanIssues} from "@/lib/recovery";
-import { CornerTicks } from "./BrandMark";
 
 interface TreasureCardProps {
   summary: UnifiedScanSummary;
@@ -23,6 +22,10 @@ function fmtUsd(n: number): string {
 function useCountUp(target: number, durationMs = 680): number {
   const [val, setVal] = useState(0);
   useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setVal(target);
+      return;
+    }
     let raf = 0;
     const start = performance.now();
     const step = (now: number) => {
@@ -54,56 +57,20 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
     img.src = "/unbury-logo.png";
   });
 
-  // Sleek Web3 midnight navy-obsidian canvas + electric cyan-emerald glow
-  ctx.fillStyle = "#060913";
-  ctx.fillRect(0, 0, W, H);
-
-  const glow = ctx.createRadialGradient(W * 0.5, -40, 20, W * 0.5, 100, 620);
-  glow.addColorStop(0, "rgba(56,189,248,0.16)");
-  glow.addColorStop(0.45, "rgba(52,211,153,0.06)");
-  glow.addColorStop(1, "rgba(6,9,19,0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, W, H);
-
-  // Subtle concentric Web3 orbital radar rings
-  ctx.strokeStyle = "rgba(56,189,248,0.09)";
-  ctx.lineWidth = 1.25;
-  for (const r of [140, 240, 350]) {
-    ctx.beginPath();
-    ctx.arc(W - 180, 180, r, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  // Outer card frame
   const pad = 48;
-  ctx.fillStyle = "#0b1121";
-  ctx.strokeStyle = "rgba(56,189,248,0.22)";
-  ctx.lineWidth = 1.5;
+  ctx.fillStyle = "#101112";
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#444441";
   ctx.beginPath();
   ctx.roundRect(pad, pad, W - pad * 2, H - pad * 2, 20);
-  ctx.fill();
   ctx.stroke();
+  if (logoImg) ctx.drawImage(logoImg, pad + 34, pad + 34, 38, 38);
 
-  // Brand mark (Web3 Prism Radar PNG)
-  if (logoImg) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(pad + 34, pad + 34, 38, 38, 9);
-    ctx.clip();
-    ctx.drawImage(logoImg, pad + 34, pad + 34, 38, 38);
-    ctx.restore();
-    ctx.strokeStyle = "rgba(56,189,248,0.4)";
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.roundRect(pad + 34, pad + 34, 38, 38, 9);
-    ctx.stroke();
-  }
-
-  ctx.fillStyle = "#f8fafc";
+  ctx.fillStyle = "#f5f1e9";
   ctx.font = "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
   ctx.fillText("Unbury", pad + 82, pad + 62);
 
-  ctx.fillStyle = "#64748b";
+  ctx.fillStyle = "#b8b6af";
   ctx.font = "500 16px ui-monospace, SFMono-Regular, monospace";
   ctx.textAlign = "right";
   ctx.fillText(
@@ -114,7 +81,7 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
   ctx.textAlign = "left";
 
   // Headline Total USD
-  ctx.fillStyle = "#38bdf8";
+  ctx.fillStyle = "#ff7749";
   ctx.font = "500 18px ui-monospace, SFMono-Regular, monospace";
   ctx.fillText(scanIssues(summary).length ? "PARTIAL SCAN · KNOWN VALUE ONLY" : "ESTIMATED PORTFOLIO VALUE", pad + 36, pad + 150);
 
@@ -136,9 +103,9 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
 
   const cols = [
     ["EVM & DEFI", fmtUsd(evmPlusHlUsd), "#fafafa"],
-    ["SOLANA RENT", `+${summary.solanaRentSol.toFixed(4)} SOL`, "#34d399"],
+    ["SOLANA RENT", `+${summary.solanaRentSol.toFixed(4)} SOL`, "#87d7b0"],
     summary.nftOffersUsd > 0.05
-      ? ["LIVE NFT BIDS", fmtUsd(summary.nftOffersUsd), "#34d399"]
+      ? ["LIVE NFT BIDS", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
       : ["STAKING & LOCKS", fmtUsd(solStakingUsd), "#fafafa"],
     ["BTC & ALT CHAINS", fmtUsd(altUsd), "#fafafa"],
   ];
@@ -159,7 +126,7 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
       ctx.lineTo(pad + i * colW, H - pad);
       ctx.stroke();
     }
-    ctx.fillStyle = "#71717a";
+    ctx.fillStyle = "#aaa9a4";
     ctx.font = "500 14px ui-monospace, SFMono-Regular, monospace";
     ctx.fillText(label, cx, stripY + 46);
 
@@ -180,25 +147,6 @@ export function TreasureCard({
   onEmptyWallet,
 }: TreasureCardProps) {
   const [copied, setCopied] = useState(false);
-  const [showSparks, setShowSparks] = useState(true);
-
-  useEffect(() => {
-    setShowSparks(true);
-    const t = setTimeout(() => setShowSparks(false), 1300);
-    return () => clearTimeout(t);
-  }, [summary.scannedAt]);
-
-  const sparks = [
-    { tx: "-74px", ty: "-54px", color: "bg-cyan-400", size: "w-1.5 h-1.5", delay: "0ms" },
-    { tx: "82px", ty: "-48px", color: "bg-emerald-400", size: "w-2 h-2", delay: "30ms" },
-    { tx: "-42px", ty: "-72px", color: "bg-violet-400", size: "w-1.5 h-1.5", delay: "50ms" },
-    { tx: "52px", ty: "-70px", color: "bg-amber-300", size: "w-1.5 h-1.5", delay: "70ms" },
-    { tx: "112px", ty: "-18px", color: "bg-cyan-300", size: "w-1.5 h-1.5", delay: "90ms" },
-    { tx: "-96px", ty: "-14px", color: "bg-emerald-300", size: "w-1.5 h-1.5", delay: "100ms" },
-    { tx: "18px", ty: "-82px", color: "bg-sky-300", size: "w-2 h-2", delay: "20ms" },
-    { tx: "95px", ty: "22px", color: "bg-violet-300", size: "w-1.5 h-1.5", delay: "80ms" },
-  ];
-
   const nonEvmAltUsd =
     summary.starknetLiquidUsd +
     summary.starknetLpUsd +
@@ -332,7 +280,6 @@ export function TreasureCard({
 
   return (
     <section className="relative dz-surface rounded-2xl overflow-hidden">
-      <CornerTicks />
       <div className="p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-5">
           <div>
@@ -350,23 +297,6 @@ export function TreasureCard({
               <h2 className="font-display text-4xl sm:text-[46px] font-semibold tracking-[-0.03em] text-white tabular-nums leading-none">
                 {partial && !summary.totalFoundUsd?"Unknown":fmtUsd(animatedTotal)}
               </h2>
-              {showSparks && heroUsd >= 0.5 && (
-                <div aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2">
-                  {sparks.map((sp, i) => (
-                    <span
-                      key={i}
-                      className={`dz-spark absolute rounded-full ${sp.color} ${sp.size} shadow-[0_0_8px_currentColor]`}
-                      style={
-                        {
-                          "--tx": sp.tx,
-                          "--ty": sp.ty,
-                          animationDelay: sp.delay,
-                        } as React.CSSProperties
-                      }
-                    />
-                  ))}
-                </div>
-              )}
             </div>
 
             {/* Clear Status Pills */}
@@ -428,7 +358,7 @@ export function TreasureCard({
 
             <button
               onClick={onClaimHidden}
-              className="h-9 px-4 rounded-lg bg-gradient-to-r from-sky-400 to-emerald-400 hover:from-sky-300 hover:to-emerald-300 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shadow-[0_0_20px_rgba(56,189,248,0.2)]"
+              className="h-9 px-4 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               <span>Claim &amp; Reclaim</span>
               <ArrowRight className="w-3.5 h-3.5" />
