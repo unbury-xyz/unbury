@@ -84,7 +84,15 @@ button, a, summary {
   font-size: 27px;
   font-weight: 670;
 }
-.wordmark img { width: 34px; height: 34px; }
+.wordmark-radar { position: relative; display: inline-block; width: 42px; height: 42px; flex: 0 0 42px; }
+.wordmark-core { position: absolute; inset: 4px; display: block; animation: radar-spin 9s linear infinite; }
+.wordmark-core img { display: block; width: 34px; height: 34px; }
+.wordmark-orbit { position: absolute; inset: 0; display: block; animation: radar-orbit 11s linear infinite; }
+.wordmark-crypto { position: absolute; width: 12px; height: 12px; display: grid; place-items: center; padding: 1px; border: 1px solid #464749; border-radius: 50%; background: #151617; opacity: 0; box-shadow: 0 2px 7px #0008; animation: crypto-signal 5.4s ease-in-out infinite; }
+.wordmark-crypto svg { width: 9px; height: 9px; }
+.wordmark-crypto-eth { left: 1px; top: 7px; animation-delay: -1.6s; }
+.wordmark-crypto-sol { right: 0; top: 4px; animation-delay: -.3s; }
+.wordmark-crypto-btc { right: 5px; bottom: 0; animation-delay: -3s; }
 .masthead nav { align-self: stretch; gap: clamp(22px, 3vw, 44px); }
 .masthead nav button {
   height: 100%;
@@ -283,6 +291,9 @@ button, a, summary {
 .signal-pip { width: 6px; height: 6px; background: var(--color-action); border-radius: 99px; box-shadow: 0 0 0 3px #ff68381c; animation: signal-blink 1.4s ease-in-out infinite; }
 @keyframes signal-pulse { 0% { transform: scale(.72); opacity: .65; } 80%, 100% { transform: scale(1.3); opacity: 0; } }
 @keyframes signal-blink { 50% { opacity: .35; } }
+@keyframes radar-spin { to { transform: rotate(360deg); } }
+@keyframes radar-orbit { to { transform: rotate(-360deg); } }
+@keyframes crypto-signal { 0%, 13% { opacity: 0; transform: scale(.45); } 25%, 66% { opacity: 1; transform: scale(1); } 78%, 100% { opacity: 0; transform: scale(.55); } }
 
 .networks, .networks ul, .networks li, .site-footer, .footer-links, .site-footer > span, .footer-links a, .footer-links summary {
   display: flex;
@@ -404,7 +415,9 @@ button, a, summary {
   .masthead nav { gap: 20px; }
   .masthead nav button { font-size: 13px; }
   .wordmark { font-size: 24px; gap: 7px; }
-  .wordmark img { width: 30px; height: 30px; }
+  .wordmark-radar { width: 37px; height: 37px; flex-basis: 37px; }
+  .wordmark-core { inset: 3.5px; }
+  .wordmark-core img { width: 30px; height: 30px; }
   .hero-content { width: 55%; min-width: 405px; }
   .hero:not(.hero-compact) { padding-block: 50px; }
   .hero-compact .hero-content { min-width: 0; }
@@ -481,7 +494,9 @@ button, a, summary {
 @media (max-width: 390px) {
   .wrap { width: calc(100% - 32px); }
   .wordmark { font-size: 22px; }
-  .wordmark img { width: 27px; }
+  .wordmark-radar { width: 34px; height: 34px; flex-basis: 34px; }
+  .wordmark-core { inset: 3.5px; }
+  .wordmark-core img { width: 27px; height: 27px; }
   .pass-btn { padding-inline: 8px; margin-left: 2px; }
   .scan-actions { padding: 9px; }
   .scan-actions .demo-btn svg { display: none; }
@@ -510,4 +525,6 @@ button, a, summary {
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
+  .wordmark-core, .wordmark-orbit { animation: none; }
+  .wordmark-crypto { opacity: 1; }
 }

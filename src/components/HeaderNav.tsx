@@ -2,6 +2,7 @@
 
 import { ArrowUpRight, History, Layers3, SlidersHorizontal } from "lucide-react";
 import type { ProStatusData } from "./ProPassModal";
+import { BtcIcon, EthIcon, SolIcon } from "./ChainIcons";
 
 export type AppTab = "recover" | "empty" | "cash";
 const tabs = [
@@ -9,6 +10,27 @@ const tabs = [
   { id: "empty", label: "Empty wallet" },
   { id: "cash", label: "Cash out", icon: true },
 ] as const;
+
+function RadarMark() {
+  return (
+    <span className="wordmark-radar" aria-hidden="true">
+      <span className="wordmark-core">
+        <img src="/unbury.svg" width="36" height="36" alt="" />
+      </span>
+      <span className="wordmark-orbit">
+        <span className="wordmark-crypto wordmark-crypto-eth">
+          <EthIcon />
+        </span>
+        <span className="wordmark-crypto wordmark-crypto-sol">
+          <SolIcon />
+        </span>
+        <span className="wordmark-crypto wordmark-crypto-btc">
+          <BtcIcon />
+        </span>
+      </span>
+    </span>
+  );
+}
 
 interface HeaderNavProps {
   activeTab: AppTab;
@@ -38,7 +60,7 @@ export function HeaderNav({
           onClick={() => onTabChange("recover")}
           aria-label="Unbury home"
         >
-          <img src="/unbury.svg" width="36" height="36" alt="" />
+          <RadarMark />
           Unbury
         </button>
         <nav aria-label="Wallet tools">
