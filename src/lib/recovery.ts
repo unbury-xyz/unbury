@@ -1,4 +1,4 @@
-import { buildSummary, marginAvailable } from "./summary";
+import { buildSummary, hiddenAmounts, indicativeBids, marginAvailable } from "./summary";
 import type {
   AiContractVerdict,
   AiDetectiveReport,
@@ -52,13 +52,13 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
         id: `drop-${drop.id}`,
         priority: drop.claimAction && !drop.feeWarning ? "claim_now" : "investigate",
         ecosystem: drop.chainName,
-        title: `Claim ${drop.project} (${drop.tokenSymbol})`,
+        title: `${drop.claimAction && !drop.feeWarning ? "Claim" : "Review"} ${drop.project} (${drop.tokenSymbol})`,
         usdValue: drop.usdValue,
-        guidance: drop.claimAction
-          ? `Verified unclaimed reward ready for 1-click on-chain claim. ${drop.details}`
+        guidance: drop.claimAction && !drop.feeWarning
+          ? `${drop.details} Verify the claim in your wallet.`
           : `${drop.details} Open official claim portal and verify the contract before signing.`,
         url: drop.url,
-        ctaLabel: drop.claimAction ? drop.claimAction.buttonLabel : "Claim",
+        ctaLabel: drop.claimAction && !drop.feeWarning ? drop.claimAction.buttonLabel : "Review",
       });
     } else if (drop.status === "vesting" && drop.usdValue >= 0.05) {
       actions.push({
@@ -77,18 +77,27 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
   // 3. Hidden EVM findings (CCTP, Wormhole, Safes, Blur, Lido, Zora, 0xSplits, Polymarket)
   for (const e of summary.evm) {
     for (const h of e.hiddenPositions || []) {
-      actions.push({
-        id: `hidden-${e.address}-${h.id}`,
-        priority: Boolean(h.claimAction) ? "claim_now" : "investigate",
-        ecosystem: "EVM",
-        title: `${h.protocol}`,
-        usdValue: h.usdValue,
-        guidance: h.claimAction
-          ? `${h.details} Ready for direct 1-click withdrawal right here.`
-          : `${h.details} Review position on official protocol interface.`,
-        url: h.url,
-        ctaLabel: h.claimAction ? h.claimAction.buttonLabel : "Open",
-      });
+      const { ready, locked, review } = hiddenAmounts(h);
+      const base = { ecosystem: "EVM", url: h.url, title: h.protocol };
+      const id = `hidden-${e.address}-${h.id}`;
+      if (h.claimAction && (ready > 0 || h.readyUsd === undefined && h.usdValue === 0)) {
+        actions.push({
+          ...base, id, priority: "claim_now", usdValue: ready,
+          guidance: h.details, ctaLabel: h.claimAction.buttonLabel,
+        });
+      }
+      if (locked > 0) {
+        actions.push({
+          ...base, id: id + "-locked", priority: "locked", usdValue: locked,
+          title: `${h.protocol} · pending`, guidance: h.details, ctaLabel: "Track status",
+        });
+      }
+      if (review > 0 || (!h.claimAction && !locked)) {
+        actions.push({
+          ...base, id: id + "-review", priority: "investigate", usdValue: review,
+          guidance: h.details, ctaLabel: "Review",
+        });
+      }
     }
     if (e.hyperliquid && e.hyperliquid.totalUsd >= 1.5) {
       const available = marginAvailable(e.hyperliquid);
@@ -183,19 +192,16 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
     }
   }
 
-  // 5. Verified Live NFT Instant-Sell Bids
-  const liveNftBids = [
-    ...summary.evm.flatMap((e) => (e.nftOffers || []).filter((o) => o.isLiveOffer)),
-    ...summary.solana.flatMap((s) => (s.nftOffers || []).filter((o) => o.isLiveOffer)),
-  ];
+  // 5. Optional NFT sales, excluded from wallet balances.
+  const liveNftBids = indicativeBids([...summary.evm, ...summary.solana].flatMap((r) => r.nftOffers || []));
   if (liveNftBids.length > 0 && summary.nftOffersUsd >= 0.1) {
     actions.push({
       id: "nft-live-bids",
       priority: "investigate",
       ecosystem: "NFTs",
-      title: `Instant-sell ${liveNftBids.length} NFT collection${liveNftBids.length === 1 ? "" : "s"} with live bids`,
+      title: `Review ${liveNftBids.length} NFT collection${liveNftBids.length === 1 ? "" : "s"} with live bids`,
       usdValue: summary.nftOffersUsd,
-      guidance: `Live funded OpenSea / Magic Eden bids verified on-chain. Only sell collections you no longer want to keep.`,
+      guidance: `Indicative bids only. The estimate uses the best wallet quote per collection. Check fees and current liquidity before selling.`,
       ctaLabel: "View NFT bids",
     });
   }
@@ -358,11 +364,18 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
 }
 
 export const networks = ["evm", "solana", "starknet", "sui", "aptos", "bitcoin", "cosmos"] as const;
+export function unpricedCount(s: UnifiedScanSummary) {
+  return s.solana.reduce((n, r) => n + (r.unpricedTokenCount || 0), 0) +
+    [...s.sui, ...s.aptos].reduce((n, r) => n + (r.tokens || []).filter((t) => !t.usdValue).length, 0) +
+    s.cosmos.reduce((n, r) => n + (r.otherBalances?.length || 0), 0);
+}
+
 export function scanIssues(s: UnifiedScanSummary) {
   return networks.flatMap((network) =>
     s[network].flatMap((row) => {
       const arch = "activityArchaeology" in row ? row.activityArchaeology : null;
-      const details = [...(row.errors || []), ...(arch?.issues || [])];
+      const extra = "coverageIssues" in row ? row.coverageIssues : undefined;
+      const details = [...new Set([...(row.errors || []), ...(extra || []), ...(arch?.issues || [])])];
       const prefix =
         network === "starknet"
           ? "strk:"

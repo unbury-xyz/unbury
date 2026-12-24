@@ -105,7 +105,7 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
     ["EVM & DEFI", fmtUsd(evmPlusHlUsd), "#fafafa"],
     ["SOLANA RENT", `+${summary.solanaRentSol.toFixed(4)} SOL`, "#87d7b0"],
     summary.nftOffersUsd > 0.05
-      ? ["LIVE NFT BIDS", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
+      ? ["NFT QUOTES (EXCLUDED)", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
       : ["STAKING & LOCKS", fmtUsd(solStakingUsd), "#fafafa"],
     ["BTC & ALT CHAINS", fmtUsd(altUsd), "#fafafa"],
   ];
@@ -197,7 +197,7 @@ export function TreasureCard({
       solStakingUsd > 0.01 ? `Solana stakes & locks: ${fmtUsd(solStakingUsd)}` : null,
       summary.hyperliquidUsd > 0.01 ? `Hyperliquid: ${fmtUsd(summary.hyperliquidUsd)}` : null,
       (summary.nftOffersUsd || 0) > 0.01
-        ? `Live NFT instant-sell bids: ${fmtUsd(summary.nftOffersUsd)}`
+        ? `NFT bid estimates (excluded from total): ${fmtUsd(summary.nftOffersUsd)}`
         : null,
       nonEvmAltUsd > 0.01 ? `BTC / Starknet / Sui / Aptos / Cosmos: ${fmtUsd(nonEvmAltUsd)}` : null,
     ]
@@ -224,7 +224,6 @@ export function TreasureCard({
 
   const airdropsAndHiddenUsd = (summary.airdropsUsd || 0) + (summary.evmHiddenUsd || 0);
   const solHiddenUsd = (summary.solanaRentUsd || 0) + solStakingUsd;
-  const hlAndNftUsd = (summary.hyperliquidUsd || 0) + (summary.nftOffersUsd || 0);
 
   const metrics: Array<{ label: string; value: string; sub: string; accent?: boolean }> = [
     {
@@ -251,15 +250,15 @@ export function TreasureCard({
       accent: solHiddenUsd > 0.05,
     },
     {
-      label: "Hyperliquid & NFT Bids",
-      value: fmtUsd(hlAndNftUsd),
+      label: "Hyperliquid",
+      value: fmtUsd(summary.hyperliquidUsd),
       sub:
         liveNftOfferCount > 0
-          ? `${liveNftOfferCount} live bid${liveNftOfferCount === 1 ? "" : "s"} · HL ${fmtUsd(summary.hyperliquidUsd)}`
+          ? `NFTs separate · ${fmtUsd(summary.nftOffersUsd)} in bids`
           : summary.hyperliquidUsd > 0
             ? "Perp, Spot, Vaults"
-            : "OpenSea, Magic Eden, HL",
-      accent: hlAndNftUsd > 0.05,
+            : "Perp, spot and vaults",
+      accent: summary.hyperliquidUsd > 0.05,
     },
     {
       label: "Wallet & DeFi",

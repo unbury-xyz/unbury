@@ -1,5 +1,5 @@
 import { parsePublicAddressList } from "./address";
-import { scanIssues } from "./recovery";
+import { scanIssues, unpricedCount } from "./recovery";
 import type { UnifiedScanSummary } from "./types";
 import type { ScanJob } from "./scan-session";
 
@@ -93,7 +93,7 @@ export function snapshot(job: ScanJob, s: UnifiedScanSummary): Snapshot | null {
     deep: job.deep,
     partial:
       !!scanIssues(s).length ||
-      s.solana.some((w) => !!w.unpricedTokenCount) ||
+      unpricedCount(s) > 0 ||
       (job.deep &&
         [...s.evm, ...s.solana].some(
           (w) => !w.activityArchaeology?.enabled || w.activityArchaeology.partial,

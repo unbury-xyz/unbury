@@ -8,7 +8,7 @@ import {
   toHex,
 } from "viem";
 import { SOLANA_CONSTANTS, resolvePublicSolanaRpcs } from "@/config/chains";
-import { getCorePrices, getSolanaMintPrices } from "@/lib/prices";
+import { BONK_MINT, ME_MINT, getCorePrices, getSolanaMintPrices } from "@/lib/prices";
 import { scanSolanaAirdrops } from "@/lib/scanners/airdrops-solana";
 import { runSolanaActivityArchaeology } from "@/lib/scanners/archaeology";
 import { scanSolanaNftLiveOffers } from "@/lib/scanners/nft-offers";
@@ -665,6 +665,7 @@ export async function scanSolanaAddress(
   const bonkPriceUsd = prices.bonk || 0.0000018;
   const mePriceUsd = prices["magic-eden"] || 0.03;
   const errors: string[] = [];
+  const coverageIssues: string[] = [];
 
   const tokenProg = new PublicKey(SOLANA_CONSTANTS.TOKEN_PROGRAM_ID);
   const token2022Prog = new PublicKey(SOLANA_CONSTANTS.TOKEN_2022_PROGRAM_ID);
@@ -771,8 +772,8 @@ export async function scanSolanaAddress(
   ] = await Promise.all([
     fetchSolanaHoldingsViaJupiter(address),
     fetchPdaAccountsFree(pdaBatch, archiveRpc).catch(()=>{errors.push("Solana escrow account data unavailable");return pdaBatch.map(()=>null)}),
-    scanSolanaNftLiveOffers(address, solPriceUsd),
-    scanSolanaAirdrops(address, solPriceUsd),
+    scanSolanaNftLiveOffers(address, solPriceUsd, coverageIssues),
+    scanSolanaAirdrops(address, solPriceUsd, coverageIssues),
     fetchNativeSolStakeAccounts(address, solPriceUsd, archiveRpc).catch(()=>{errors.push("Native stake data unavailable");return []}),
     // Free Magic Eden official escrow balance endpoint
     fetch(`https://api-mainnet.magiceden.dev/v2/wallets/${address}/escrow_balance`, {
@@ -957,7 +958,8 @@ export async function scanSolanaAddress(
           let ataRentSol = 0;
           for (const v of vaults.value) {
             const inf = (v.account.data as { parsed?: { info?: ParsedTokenInfo } })?.parsed?.info;
-            meAmt += inf?.tokenAmount?.uiAmount || 0;
+            if (inf?.mint !== ME_MINT) continue;
+            meAmt += inf.tokenAmount?.uiAmount || 0;
             ataRentSol += (v.account.lamports || 0) / LAMPORTS_PER_SOL;
           }
           meStakes.push({
@@ -1201,6 +1203,7 @@ export async function scanSolanaAddress(
     const vsrHoldings = await fetchSolanaHoldingsViaJupiter(bonkVsrVoter.toBase58());
     if(!vsrHoldings) errors.push("BONK staking vault unavailable");
     for (const v of vsrHoldings?.accounts || []) {
+      if (v.mint !== BONK_MINT) continue;
       bonkVsrVaultBonk += v.uiAmount || 0;
       bonkVsrAtaRent += (v.rentLamports || 0) / LAMPORTS_PER_SOL;
     }
@@ -1575,7 +1578,6 @@ export async function scanSolanaAddress(
     reclaimableRentUsd +
     liquidTokensUsd +
     protocolPositionsUsd +
-    nftOffersUsd +
     airdropsClaimableUsd +
     airdropsVestingUsd +
     (jupLock?.usdValue || 0);
@@ -1599,6 +1601,7 @@ export async function scanSolanaAddress(
     protocolPositionsUsd,
     nftOffers,
     nftOffersUsd,
+    coverageIssues: [...new Set(coverageIssues)],
     airdrops,
     airdropsClaimableUsd,
     airdropsVestingUsd,

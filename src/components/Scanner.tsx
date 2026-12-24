@@ -117,7 +117,7 @@ export function Scanner({
                 type="button"
                 className="deep-btn"
                 onClick={onDeep}
-                disabled={blocked}
+                disabled={blocked && (passActive || archiveByok)}
                 title="Check archived EVM and Solana activity"
               >
                 <Layers3 size={16} aria-hidden="true" />
@@ -148,14 +148,14 @@ export function ScannerIntro() {
   return (
     <div className="scanner-intro">
       <div className="eyebrow">
-        <ScanLine size={16} strokeWidth={2} /> On-chain signal observatory
+        <ScanLine size={16} strokeWidth={2} /> On-chain radar
       </div>
       <h1>
         Find forgotten
         <br />
         crypto<span>.</span>
       </h1>
-      <p>Tune into unclaimed rewards, stuck transfers and hidden balances across 100+ chains.</p>
+      <p>Scan 100+ chains for unclaimed rewards, stuck transfers and hidden balances.</p>
     </div>
   );
 }

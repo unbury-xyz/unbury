@@ -637,6 +637,7 @@ export async function scanEvmAddress(
   const cctpAlchemyKey =
     archiveKey || (serverKey && (await consumeDailyGlobalCctpBudget()) ? serverKey : "");
   const openseaKey = (opts.openseaApiKey ?? process.env.OPENSEA_API_KEY ?? "").trim();
+  const coverageIssues: string[] = [];
   const runDeep = Boolean(opts.deepHistory && archiveKey);
 
   // Run Rabby token/DeFi first, then NFT collections sequentially on Rabby to avoid 429 bursts,
@@ -655,13 +656,13 @@ export async function scanEvmAddress(
       // Brief 350ms breather so Rabby's 1s burst limiter resets after token_list calls
       await new Promise((r) => setTimeout(r, 350));
       const prices = await getCorePrices();
-      const nftOffers = await scanEvmNftLiveOffers(address, prices, openseaKey);
+      const nftOffers = await scanEvmNftLiveOffers(address, prices, openseaKey, coverageIssues);
       return { rabbyRes, nftOffers };
     })(),
     scanHyperliquidForEvm(address),
-    scanEvmHiddenPositions(address),
-    getCorePrices().then((prices) => scanStuckBridgesAndRewards(address, prices, cctpAlchemyKey)),
-    scanEvmAirdrops(address),
+    scanEvmHiddenPositions(address, coverageIssues),
+    getCorePrices().then((prices) => scanStuckBridgesAndRewards(address, prices, cctpAlchemyKey, coverageIssues)),
+    scanEvmAirdrops(address, coverageIssues),
     scanEvmStuckNonces(address),
     runDeep ? runEvmActivityArchaeology(address, archiveKey) : Promise.resolve(null),
   ]);
@@ -782,6 +783,8 @@ export async function scanEvmAddress(
         ...h,
         details: `${h.details} (already included in DeFi total)`,
         usdValue: 0,
+        readyUsd: 0,
+        lockedUsd: 0,
       };
     }
     return h;
@@ -811,7 +814,7 @@ export async function scanEvmAddress(
   const protocolsUsd = protocols.reduce((sum, p) => sum + p.usdValue, 0);
   const holdingsUsd = holdings.reduce((sum, h) => sum + h.usdValue, 0);
   const hiddenUsd = (hiddenPositions as EvmHiddenFinding[]).reduce((sum, h) => sum + h.usdValue, 0);
-  // Only count VERIFIED LIVE non-expired bids into guaranteed USD total (never unverified floors!)
+  // Quotes require a sale and never contribute to the balance.
   const nftOffersUsd = nftOffers.filter((o) => o.isLiveOffer).reduce((sum, o) => sum + o.totalUsd, 0);
   const airdropsClaimableUsd = airdrops
     .filter((a) => a.status === "claimable")
@@ -824,7 +827,6 @@ export async function scanEvmAddress(
     protocolsUsd +
     hiddenUsd +
     (hyperliquid?.totalUsd || 0) +
-    nftOffersUsd +
     airdropsClaimableUsd +
     airdropsVestingUsd;
 
@@ -849,6 +851,7 @@ export async function scanEvmAddress(
     activityArchaeology,
     dataSource,
     usedAlchemy: Boolean(activityArchaeology?.enabled),
+    coverageIssues: [...new Set(coverageIssues)],
     errors,
   };
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { hiddenAmounts } from "@/lib/summary";
+
 import { useEffect, useMemo, useState } from "react";
 import {
   Dialog,
@@ -634,7 +636,9 @@ export function SweepWorkspace({
 
   const claimableEvmHidden = useMemo(() => {
     if (!evmScan) return [];
-    const fromHidden = (evmScan.hiddenPositions || []).filter((h) => Boolean(h.claimAction));
+    const fromHidden = (evmScan.hiddenPositions || [])
+      .filter((h) => h.claimAction && (h.readyUsd === undefined || hiddenAmounts(h).ready > 0))
+      .map((h) => ({ ...h, usdValue: hiddenAmounts(h).ready }));
     const fromAirdrops: EvmHiddenFinding[] = (evmScan.airdrops || [])
       .filter((a) => a.status==="claimable" && !a.feeWarning && Boolean(a.claimAction))
       .map((a) => ({

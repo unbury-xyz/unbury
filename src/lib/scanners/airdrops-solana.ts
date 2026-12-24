@@ -188,7 +188,8 @@ async function getMultipleAccountsRaw(
  */
 async function scanStreamflowAirdrops(
   address: string,
-  solPriceUsd: number
+  solPriceUsd: number,
+  issues: string[]
 ): Promise<AirdropItem[]> {
   const elig = await fetchJsonSafe<StreamflowEligibilityItem[]>(
     "https://api-public.streamflow.finance/v2/api/airdrops/check-eligibility",
@@ -199,7 +200,10 @@ async function scanStreamflowAirdrops(
       body: JSON.stringify({ claimantAddresses: [address] }),
     }
   );
-  if (!Array.isArray(elig) || elig.length === 0) return [];
+  if (!Array.isArray(elig)) {
+    issues.push("Streamflow eligibility unavailable.");
+    return [];
+  }
 
   const open = elig
     .filter((x) => {
@@ -211,8 +215,11 @@ async function scanStreamflowAirdrops(
       } catch {
         return false;
       }
-    })
-    .slice(0, 50);
+    });
+  if (open.length > 50) {
+    issues.push(`Streamflow checked 50 of ${open.length} open distributions.`);
+    open.length = 50;
+  }
 
   if (open.length === 0) return [];
 
@@ -262,6 +269,7 @@ async function scanStreamflowAirdrops(
   const candidates: Array<{ item: StreamflowEligibilityItem; meta: StreamflowDistMeta }> = [];
   for (const item of open) {
     const meta = sfMetaCache.get(item.distributorAddress!);
+    if (!meta) issues.push("Some Streamflow distributor details are unavailable.");
     if (!meta || !meta.isActive || meta.clawbackDt) continue;
     candidates.push({ item, meta });
   }
@@ -346,6 +354,21 @@ async function scanStreamflowAirdrops(
           ? `Distributor fee ~0.01 SOL ($${feeUsd.toFixed(2)})`
           : undefined,
     });
+    if (isClaimableNow && remainingRaw > claimableRaw) {
+      const pending = Number(remainingRaw - claimableRaw) / 10 ** decimals;
+      items.push({
+        id: `sf:${distAddr}:vesting`,
+        ecosystem: "solana",
+        project: `Streamflow · ${meta.name}`,
+        tokenSymbol: symbol,
+        chainName: "Solana",
+        amount: pending,
+        usdValue: pending * priceUsd,
+        status: "vesting",
+        details: `${pending.toPrecision(5)} ${symbol} still vesting on Streamflow`,
+        url: `https://app.streamflow.finance/airdrops/solana/mainnet/${distAddr}`,
+      });
+    }
   }
 
   return items;
@@ -571,15 +594,17 @@ async function scanSolsticeAndPumpVault(
  */
 export async function scanSolanaAirdrops(
   address: string,
-  solPriceUsd: number
+  solPriceUsd: number,
+  issues: string[] = []
 ): Promise<AirdropItem[]> {
   const hit = solAirdropCache.get(address);
   if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
     return hit.items;
   }
 
+  const warnings: string[] = [];
   const [streamflow, jupiter, extra] = await Promise.all([
-    scanStreamflowAirdrops(address, solPriceUsd),
+    scanStreamflowAirdrops(address, solPriceUsd, warnings),
     scanJupiterAirdrops(address),
     scanSolsticeAndPumpVault(address, solPriceUsd),
   ]);
@@ -596,6 +621,7 @@ export async function scanSolanaAirdrops(
     return b.usdValue - a.usdValue;
   });
 
-  solAirdropCache.set(address, { ts: Date.now(), items });
+  if (warnings.length) issues.push(...new Set(warnings));
+  else solAirdropCache.set(address, { ts: Date.now(), items });
   return items;
 }

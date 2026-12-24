@@ -3,6 +3,8 @@ import type {
   BitcoinAddressScan,
   CosmosAddressScan,
   EvmAddressScan,
+  EvmHiddenFinding,
+  NftOfferItem,
   HyperliquidSummary,
   SolanaAddressScan,
   StarknetAddressScan,
@@ -12,6 +14,27 @@ import type {
 
 export function marginAvailable(h: HyperliquidSummary) {
   return Math.max(0, Math.min(h.totalUsd, h.perpAccountUsd, h.perpWithdrawableUsd));
+}
+
+export function hiddenAmounts(h: EvmHiddenFinding) {
+  const total = Math.max(0, h.usdValue);
+  const locked = Math.max(0, Math.min(total, h.lockedUsd ?? 0));
+  const ready = h.claimAction ? Math.max(0, Math.min(total - locked, h.readyUsd ?? total)) : 0;
+  return { ready, locked, review: total - locked - ready };
+}
+
+// Multiple wallets can compete for the same pool or order. Keep the largest
+// executable quote observed for each collection, never add it to wallet funds.
+export function indicativeBids(offers: NftOfferItem[]) {
+  const best = new Map<string, NftOfferItem>();
+  for (const offer of offers) {
+    if (!offer.isLiveOffer || !Number.isFinite(offer.totalUsd) || offer.totalUsd <= 0) continue;
+    const key = offer.ecosystem === "evm"
+      ? `evm:${offer.chainId}:${(offer.contractAddress || offer.id).toLowerCase()}`
+      : offer.id;
+    if (offer.totalUsd > (best.get(key)?.totalUsd || 0)) best.set(key, offer);
+  }
+  return [...best.values()];
 }
 
 export function buildSummary(params: {
@@ -44,9 +67,8 @@ export function buildSummary(params: {
   const hyperliquidUsd = evm.reduce((s, r) => s + (r.hyperliquid?.totalUsd || 0), 0);
   const evmProtocolsUsd = evm.reduce((s, r) => s + (r.protocolsUsd || 0), 0);
   const evmHiddenUsd = evm.reduce((s, r) => s + (r.hiddenUsd || 0), 0);
-  const evmNftOffersUsd = evm.reduce((s, r) => s + (r.nftOffersUsd || 0), 0);
-  const solanaNftOffersUsd = solana.reduce((s, r) => s + (r.nftOffersUsd || 0), 0);
-  const nftOffersUsd = evmNftOffersUsd + solanaNftOffersUsd;
+  const nftOffersUsd = indicativeBids([...evm, ...solana].flatMap((r) => r.nftOffers || []))
+    .reduce((sum, offer) => sum + offer.totalUsd, 0);
   const evmAirdropsUsd = evm.reduce(
     (s, r) => s + (r.airdropsClaimableUsd || 0) + (r.airdropsVestingUsd || 0),
     0,
@@ -56,10 +78,9 @@ export function buildSummary(params: {
     0,
   );
   const airdropsUsd = evmAirdropsUsd + solanaAirdropsUsd;
-  const evmUsd = Math.max(
-    0,
-    evm.reduce((s, r) => s + r.totalUsd, 0) - hyperliquidUsd - evmNftOffersUsd - evmAirdropsUsd,
-  );
+  // Build from positions, including when resuming old scans whose totals included bids.
+  const evmUsd = evmProtocolsUsd + evmHiddenUsd +
+    evm.reduce((sum, r) => sum + r.holdings.reduce((n, h) => n + h.usdValue, 0), 0);
   const solanaLiquidUsd = solana.reduce((s, r) => s + r.solUsdValue + r.liquidTokensUsd, 0);
   const solanaRentUsd = solana.reduce((s, r) => s + r.reclaimableRentUsd, 0);
   const solanaRentSol = solana.reduce((s, r) => s + r.reclaimableRentSol, 0);
@@ -86,7 +107,6 @@ export function buildSummary(params: {
     solanaRentUsd +
     solanaJupLockedUsd +
     solanaProtocolsUsd +
-    nftOffersUsd +
     airdropsUsd +
     starknetLiquidUsd +
     starknetLpUsd +
@@ -118,7 +138,9 @@ export function buildSummary(params: {
         .reduce((a, p) => a + p.totalUsd, 0),
     0,
   );
-  const lockedHiddenUsd = evmVestingLockedUsd + hlLockedUsd + solHiddenLockedUsd;
+  const evmHiddenLockedUsd = evm.reduce((sum, r) =>
+    sum + (r.hiddenPositions || []).reduce((n, h) => n + hiddenAmounts(h).locked, 0), 0);
+  const lockedHiddenUsd = evmHiddenLockedUsd + evmVestingLockedUsd + hlLockedUsd + solHiddenLockedUsd;
 
   const evmDefiLockedUsd = evm.reduce(
     (s, r) => s + r.protocols.reduce((a, p) => a + (p.lockedUsd ?? (p.isLocked ? p.usdValue : 0)), 0),
@@ -138,14 +160,13 @@ export function buildSummary(params: {
     hyperliquidUsd +
     solanaRentUsd +
     solanaJupLockedUsd +
-    solanaProtocolsUsd +
-    nftOffersUsd;
+    solanaProtocolsUsd;
   // Offers require selling an asset. External protocol hints, unverified collateral and
   // synthetic balances are kept in the portfolio but never counted as available cash.
   const directHidden = evm.reduce(
     (sum, r) =>
       sum +
-      (r.hiddenPositions || []).reduce((n, h) => n + (h.claimAction ? h.usdValue : 0), 0) +
+      (r.hiddenPositions || []).reduce((n, h) => n + hiddenAmounts(h).ready, 0) +
       (r.hyperliquid ? marginAvailable(r.hyperliquid) : 0),
     0,
   );

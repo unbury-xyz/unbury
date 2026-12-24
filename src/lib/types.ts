@@ -102,6 +102,8 @@ export interface EvmHiddenFinding {
   details: string;
   usdValue: number;
   url: string;
+  readyUsd?: number;
+  lockedUsd?: number;
   proxyAddress?: string;
   claimAction?: EvmHiddenClaimAction;
 }
@@ -213,6 +215,7 @@ export interface EvmAddressScan {
   } | null;
   dataSource: "rabby" | "rpc";
   usedAlchemy: boolean;
+  coverageIssues?: string[];
   errors: string[];
 }
 
@@ -319,6 +322,7 @@ export interface SolanaAddressScan {
   } | null;
   totalRecoverableUsd: number;
   accounts: SolanaTokenAccountItem[];
+  coverageIssues?: string[];
   errors: string[];
 }
 
@@ -391,13 +395,22 @@ export interface BitcoinAddressScan {
   errors: string[];
 }
 
+export interface MoveToken {
+  symbol: string;
+  coinType: string;
+  balance: number;
+  rawBalance?: string;
+  decimals?: number;
+  usdValue: number;
+}
+
 export interface SuiAddressScan {
   address: string;
   suiBalance: number;
   stakedSui: number;
   stakedUsd?: number;
   kioskProfitsSui?: number;
-  tokens: Array<{ symbol: string; coinType: string; balance: number; usdValue: number }>;
+  tokens: MoveToken[];
   protocolObjects?: Array<{ type: string; count: number }>;
   totalUsd: number;
   errors: string[];
@@ -406,7 +419,7 @@ export interface SuiAddressScan {
 export interface AptosAddressScan {
   address: string;
   aptBalance: number;
-  tokens: Array<{ symbol: string; coinType: string; balance: number; usdValue: number }>;
+  tokens: MoveToken[];
   protocolResources?: string[];
   totalUsd: number;
   errors: string[];
@@ -425,6 +438,7 @@ export interface CosmosAddressScan {
   priceUsd: number;
   totalUsd: number;
   needsGasToClaim: boolean;
+  otherBalances?: { denom: string; amount: string }[];
   errors: string[];
 }
 

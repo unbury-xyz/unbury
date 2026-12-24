@@ -112,10 +112,34 @@ export async function scanCosmosAddress(
   const errors: string[] = [];
 
   const [balRes, delRes, rewRes, unbRes] = await Promise.all([
-    fetchLcd<{ balances?: Array<{ denom: string; amount: string }> }>(
-      cfg.lcdUrls,
-      `/cosmos/bank/v1beta1/balances/${address}`
-    ),
+    (async () => {
+      type BankPage = {
+        balances?: { denom: string; amount: string }[];
+        pagination?: { next_key?: string | null };
+      };
+      const balances = new Map<string, { denom: string; amount: string }>();
+      let key = "";
+      for (let page = 0; page < 5; page++) {
+        const cursor = key ? `&pagination.key=${encodeURIComponent(key)}` : "";
+        const result = await fetchLcd<BankPage>(cfg.lcdUrls,
+          `/cosmos/bank/v1beta1/balances/${address}?pagination.limit=100${cursor}`);
+        if (!Array.isArray(result?.balances)) {
+          if (!page) return null;
+          break;
+        }
+        for (const entry of result.balances) {
+          if (entry.denom && /^\d+$/.test(entry.amount) && BigInt(entry.amount) > 0n) {
+            balances.set(entry.denom, entry);
+          }
+        }
+        const next = result.pagination?.next_key;
+        if (!next) return { balances: [...balances.values()] };
+        if (next === key) break;
+        key = next;
+      }
+      errors.push("Bank balance list incomplete.");
+      return { balances: [...balances.values()] };
+    })(),
     fetchLcd<{ delegation_responses?: Array<{ balance?: { amount?: string } }> }>(
       cfg.lcdUrls,
       `/cosmos/staking/v1beta1/delegations/${address}`
@@ -182,6 +206,7 @@ export async function scanCosmosAddress(
     priceUsd,
     totalUsd,
     needsGasToClaim,
+    otherBalances: balRes?.balances.filter((b) => b.denom !== cfg.denom) || [],
     errors,
   };
 }

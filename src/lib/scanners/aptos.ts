@@ -1,95 +1,173 @@
+import { pairedFaMetadataAddress } from "@aptos-labs/ts-sdk";
 import { getCorePrices } from "@/lib/prices";
 import type { AptosAddressScan } from "@/lib/types";
+import { APT_TYPE, normalizeMoveType, priceMoveBalances, type MoveBalance } from "./move-pricing";
 
 const APTOS_API = "https://api.mainnet.aptoslabs.com/v1";
+const PAGE_LIMIT = 5;
 
 interface AptosResource {
   type: string;
-  data?: { coin?: { value?: string } };
+  data?: { coin?: { value?: string }; frozen?: boolean };
+}
+
+interface IndexedBalance {
+  storage_id: string;
+  owner_address: string;
+  asset_type: string;
+  amount: number | string;
+  is_frozen?: boolean;
+  metadata?: { decimals?: number; symbol?: string };
+}
+
+async function getResources(address: string, errors: string[]) {
+  const resources: AptosResource[] = [];
+  let cursor = "";
+  for (let page = 0; page < PAGE_LIMIT; page++) {
+    try {
+      const suffix = cursor ? `?start=${encodeURIComponent(cursor)}` : "";
+      const res = await fetch(`${APTOS_API}/accounts/${encodeURIComponent(address)}/resources${suffix}`, {
+        signal: AbortSignal.timeout(5000), cache: "no-store",
+      });
+      if (res.status === 404 && !page) break;
+      const json = res.ok ? await res.json() : null;
+      if (!Array.isArray(json)) throw new Error();
+      resources.push(...json);
+      const next = res.headers.get("x-aptos-cursor");
+      if (!next) break;
+      if (next === cursor || page + 1 === PAGE_LIMIT) {
+        errors.push("Aptos resource list truncated");
+        break;
+      }
+      cursor = next;
+    } catch {
+      errors.push("Aptos resource list unavailable or incomplete");
+      break;
+    }
+  }
+  return resources;
+}
+
+// The unified index includes legacy CoinStores as well as FA stores. Sum distinct
+// stores once and reconcile the REST representation below, never add both totals.
+async function getIndexedBalances(address: string, errors: string[]) {
+  const indexed = new Map<string, MoveBalance>();
+  const stores = new Set<string>();
+  const query = `query Balances($owner: String!, $offset: Int!) {
+    current_fungible_asset_balances(
+      where: {owner_address: {_eq: $owner}, amount: {_gt: "0"}}
+      order_by: [{storage_id: asc}]
+      limit: 100 offset: $offset
+    ) {
+      storage_id owner_address asset_type amount is_frozen metadata { decimals symbol }
+    }
+  }`;
+  let invalid = false;
+  for (let page = 0; page < PAGE_LIMIT; page++) {
+    try {
+      const res = await fetch(`${APTOS_API}/graphql`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query, variables: { owner: address, offset: page * 100 } }),
+        signal: AbortSignal.timeout(5000), cache: "no-store",
+      });
+      const json = res.ok ? await res.json() : null;
+      const rows: IndexedBalance[] = json?.data?.current_fungible_asset_balances;
+      if (!Array.isArray(rows)) throw new Error();
+      if (json?.errors?.length) invalid = true;
+      for (const row of rows) {
+        if (
+          !row?.storage_id || typeof row.asset_type !== "string" || !row.asset_type ||
+          typeof row.owner_address !== "string" ||
+          normalizeMoveType(row.owner_address) !== normalizeMoveType(address) ||
+          (typeof row.amount !== "string" && !Number.isSafeInteger(row.amount)) ||
+          !/^\d{1,39}$/.test(String(row.amount))
+        ) {
+          invalid = true;
+          continue;
+        }
+        if (stores.has(row.storage_id)) {
+          invalid = true;
+          continue;
+        }
+        stores.add(row.storage_id);
+        const coinType = normalizeMoveType(row.asset_type);
+        const prev = indexed.get(coinType);
+        indexed.set(coinType, {
+          coinType,
+          rawBalance: (BigInt(prev?.rawBalance || 0) + BigInt(row.amount)).toString(),
+          symbol: typeof row.metadata?.symbol === "string" ? row.metadata.symbol : undefined,
+          decimals: row.metadata?.decimals,
+          frozen: prev?.frozen || row.is_frozen,
+        });
+      }
+      if (rows.length < 100) break;
+      if (page + 1 === PAGE_LIMIT) errors.push("Aptos fungible assets limited to 500 stores");
+    } catch {
+      errors.push("Aptos fungible asset index unavailable or incomplete. CoinStore checks retained.");
+      break;
+    }
+  }
+  if (invalid) errors.push("Aptos fungible asset data incomplete or inconsistent");
+  return indexed;
 }
 
 export async function scanAptosAddress(address: string): Promise<AptosAddressScan> {
-  const prices = await getCorePrices();
-  const aptPrice = prices.aptos || 3.0;
-  const ethPrice = prices.ethereum || 1400;
   const errors: string[] = [];
-
-  let resources: AptosResource[] = [];
-  try {
-    const res = await fetch(`${APTOS_API}/accounts/${encodeURIComponent(address)}/resources`, {
-      signal: AbortSignal.timeout(5000),
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json)) resources = json as AptosResource[];
-      else errors.push("Aptos resource response incomplete");
-      if (res.headers.get("x-aptos-cursor")) errors.push("Aptos resource list truncated");
-    } else if (res.status !== 404) {
-      errors.push(`Aptos resource service returned ${res.status}`);
+  const [prices, resources, indexed] = await Promise.all([
+    getCorePrices(), getResources(address, errors), getIndexedBalances(address, errors),
+  ]);
+  const protocolSet = new Set<string>();
+  const balances = new Map<string, MoveBalance>();
+  const aliases = new Map<string, string>([["0xa", APT_TYPE]]);
+  function registerCoin(type: string) {
+    if (!/^0x[0-9a-f]{1,64}::\w+::\w+/.test(type)) return;
+    try {
+      const metadata = pairedFaMetadataAddress(type as `0x${string}::${string}::${string}`);
+      aliases.set(normalizeMoveType(metadata.toStringLong()), type);
+    } catch {
+      errors.push("Aptos paired asset identifier unavailable");
     }
-  } catch (e) {
-    errors.push(e instanceof Error ? e.message : "Aptos API timeout");
   }
 
-  let aptBalance = 0;
-  const tokens: AptosAddressScan["tokens"] = [];
-  const protocolSet = new Set<string>();
-
   for (const r of resources) {
-    const t = r.type || "";
+    const t = typeof r?.type === "string" ? normalizeMoveType(r.type) : "";
     const m = t.match(/^0x1::coin::CoinStore<(.+)>$/);
     if (!m) {
-      if (
-        t &&
-        !t.startsWith("0x1::account::") &&
-        !t.startsWith("0x1::coin::") &&
-        !t.startsWith("0x1::guid::") &&
-        !t.startsWith("0x3::token::")
-      ) {
-        const base = t.split("<")[0];
-        const parts = base.split("::");
-        if (parts.length >= 3) {
-          protocolSet.add(`${parts[1]}::${parts[2]}`);
-        }
+      if (t && !/^0x1::(account|coin|guid)::|^0x3::token::/.test(t)) {
+        const parts = t.split("<")[0].split("::");
+        if (parts.length >= 3) protocolSet.add(`${parts[1]}::${parts[2]}`);
       }
       continue;
     }
-    const coinType = m[1];
-    const raw = BigInt(r.data?.coin?.value || "0");
-    if (raw <= 0n) continue;
-
-    if (coinType === "0x1::aptos_coin::AptosCoin") {
-      aptBalance = Number(raw) / 1e8;
-      const usd = aptBalance * aptPrice;
-      if (usd >= 0.005) {
-        tokens.push({ symbol: "APT", coinType, balance: aptBalance, usdValue: usd });
-      }
-    } else if (/::(?:usdc|usdt|weth|eth)$/i.test(coinType)) {
-      // Decimals belong to the asset, never infer them from the wallet's USD value.
-      const issuer = coinType.split("::")[0];
-      const info = await fetch(`${APTOS_API}/accounts/${issuer}/resource/${encodeURIComponent(`0x1::coin::CoinInfo<${coinType}>`)}`,
-        {signal: AbortSignal.timeout(3500), cache: "no-store"}).then(r => r.ok ? r.json() : null).catch(()=>null);
-      const decimals = info?.data?.decimals;
-      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 30) {
-        errors.push("Token metadata unavailable. Amount excluded.");
-        continue;
-      }
-      const symbol = coinType.split("::").pop()!.toUpperCase();
-      const balance = Number(raw) / 10 ** decimals;
-      const usdValue = balance * (symbol.endsWith("ETH") ? ethPrice : 1);
-      if (usdValue >= 0.01) tokens.push({symbol, coinType, balance, usdValue});
+    const coinType = normalizeMoveType(m[1]);
+    const rawBalance = r.data?.coin?.value;
+    if (!rawBalance || !/^\d{1,39}$/.test(rawBalance)) {
+      errors.push("Aptos CoinStore balance unavailable");
+      continue;
     }
+    if (!BigInt(rawBalance)) continue;
+    balances.set(coinType, { coinType, rawBalance, frozen: r.data?.frozen });
+    registerCoin(coinType);
   }
-
-  const totalUsd = tokens.reduce((s, t) => s + t.usdValue, 0);
-
+  for (const id of indexed.keys()) registerCoin(id);
+  let inconsistent = false;
+  for (const [type, row] of indexed) {
+    const coinType = aliases.get(type) || type;
+    const old = balances.get(coinType);
+    if (old && old.rawBalance !== row.rawBalance) inconsistent = true;
+    // Retain the on-chain reading on disagreement, including during indexer lag.
+    balances.set(coinType, {
+      ...row, coinType, rawBalance: old?.rawBalance || row.rawBalance, frozen: old?.frozen || row.frozen,
+    });
+  }
+  if (inconsistent) errors.push("Aptos index and CoinStore balances differ. Counted once.");
+  const tokens = await priceMoveBalances("aptos", [...balances.values()], prices, errors);
   return {
     address,
-    aptBalance,
+    aptBalance: tokens.find(t => t.coinType === APT_TYPE)?.balance || 0,
     tokens,
-    protocolResources: Array.from(protocolSet).slice(0, 15),
-    totalUsd,
+    protocolResources: Array.from(protocolSet),
+    totalUsd: tokens.reduce((s, t) => s + t.usdValue, 0),
     errors,
   };
 }

@@ -1,11 +1,11 @@
 import type { UnifiedScanSummary } from "@/lib/types";
-import { networks, scanIssues } from "@/lib/recovery";
+import { networks, scanIssues, unpricedCount } from "@/lib/recovery";
 import { shortAddr } from "@/lib/address";
 
 export function Coverage({ s, retry }: { s: UnifiedScanSummary; retry?: () => void }) {
   const issues = scanIssues(s);
   const rows = networks.reduce((n, k) => n + s[k].length, 0);
-  const unpriced = s.solana.reduce((n, r) => n + (r.unpricedTokenCount || 0), 0);
+  const unpriced = unpricedCount(s);
   const dust = s.solana.flatMap((r) => r.accounts).filter((a) => a.category === "dust_burnable");
   const limited = [...s.evm, ...s.solana].some((r) => r.activityArchaeology?.partial);
   return (
@@ -24,7 +24,7 @@ export function Coverage({ s, retry }: { s: UnifiedScanSummary; retry?: () => vo
       <p className="text-slate-400">
         USD values are estimates. Some prices may use fallback data. Network fees are checked separately.
       </p>
-      {unpriced > 0 && <p>{unpriced} Solana tokens without a quote excluded from totals.</p>}
+      {unpriced > 0 && <p>{unpriced} unpriced token balance{unpriced === 1 ? "" : "s"} excluded from totals.</p>}
       {!!dust.length && (
         <p className="text-amber-200">
           Separate from safe rent · {dust.reduce((n, a) => n + a.rentSol, 0).toFixed(6)} SOL in{" "}

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, LoaderCircle, Radar } from "lucide-react";
+import { Check, LoaderCircle } from "lucide-react";
+import { RadarMark } from "./RadarMark";
 
 export interface TelemetryJob {
   key: string;
@@ -35,17 +36,13 @@ export function ScanTelemetryStage({
   }, [startedAt]);
 
   const finished = jobs.filter((j) => j.status === "done").length;
-  const active = jobs.find((j) => j.status === "probing")?.key || "signal";
+  const active = jobs.find((j) => j.status === "probing")?.key || (jobs.length ? "Finishing" : "Starting");
   return (
     <section className="scanner progress-panel" aria-label="Scan progress">
       <div className="progress-heading">
-        <span className="signal-radar" aria-hidden="true">
-          <i />
-          <b />
-          <Radar size={20} />
-        </span>
+        <RadarMark />
         <strong>
-          {deepResearch ? "Deep signal sweep" : "Signal sweep"} · {totalAddresses}{" "}
+          {deepResearch ? "Deep scan" : "Scanning"} · {totalAddresses}{" "}
           {totalAddresses === 1 ? "wallet" : "wallets"}
         </strong>
         <time>
@@ -53,14 +50,14 @@ export function ScanTelemetryStage({
         </time>
       </div>
       <div className="signal-status" aria-live="polite">
-        <span className="signal-pip" /> Listening across {jobs.length || 1} network signals
+        <span className="signal-pip" /> {finished} of {jobs.length} checks complete
         <code>{active.toUpperCase()}</code>
       </div>
       <div
         className="progress-track"
         role="progressbar"
         aria-label="Completed networks"
-        aria-valuemax={jobs.length}
+        aria-valuemax={Math.max(1, jobs.length)}
         aria-valuenow={finished}
       >
         <i style={{ width: `${(100 * finished) / Math.max(1, jobs.length)}%` }} />

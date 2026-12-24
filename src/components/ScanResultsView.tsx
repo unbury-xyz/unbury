@@ -7,9 +7,11 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/react/segmented-control";
 import { ArrowUpRight, ChevronDown, Gift, Image as ImageIcon, Loader2 } from "lucide-react";
+import { hiddenAmounts } from "@/lib/summary";
 import { shortAddr } from "@/lib/address";
 import type {
   AirdropItem,
+  MoveToken,
   NftOfferItem,
   SolanaAccountCategory,
   SolanaStakeAction,
@@ -20,6 +22,25 @@ import {
   discoverSolanaWallets,
   executeSolanaStakeAction,
 } from "@/lib/wallets/solana-sweeper";
+
+function MoveBalances({ tokens }: { tokens: MoveToken[] }) {
+  if (!tokens?.length) return null;
+  const unpriced = tokens.filter((t) => !(t.usdValue > 0)).length;
+  return (
+    <details className="border-t border-white/10 pt-2">
+      <summary className="cursor-pointer text-slate-200">
+        Token balances ({tokens.length}){unpriced > 0 && ` · ${unpriced} unpriced`}
+      </summary>
+      {tokens.map((t) => (
+        <div key={t.coinType} className="mt-2 space-y-1 break-all">
+          <p>{t.decimals == null && t.rawBalance ? `${t.rawBalance} base units` : t.balance} {t.symbol}</p>
+          <p className="text-slate-400">{t.coinType}</p>
+          <p>{t.usdValue > 0 ? fmtUsd(t.usdValue) : "Unpriced · excluded from total"}</p>
+        </div>
+      ))}
+    </details>
+  );
+}
 
 interface ScanResultsViewProps {
   summary: UnifiedScanSummary;
@@ -137,10 +158,7 @@ export function ScanResultsView({
       (s.nftOffers || []).map((o) => ({ ...o, walletAddress: s.address }))
     ),
   ].sort((a, b) => Number(b.isLiveOffer) - Number(a.isLiveOffer) || b.totalUsd - a.totalUsd);
-  const liveNftOffersUsd = allNftOffers
-    .filter((o) => o.isLiveOffer)
-    .reduce((s, o) => s + o.totalUsd, 0);
-
+  const liveNftOffersUsd = summary.nftOffersUsd;
   const allAirdrops: Array<AirdropItem & { walletAddress: string }> = [
     ...summary.solana.flatMap((s) =>
       (s.airdrops || []).map((a) => ({ ...a, walletAddress: s.address }))
@@ -289,7 +307,7 @@ export function ScanResultsView({
                   {a.status === "claimable" ? (
                     <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-400">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                      Unlocked
+                      {a.claimAction && !a.feeWarning ? "Claim available" : "Review"}
                     </span>
                   ) : a.status === "vesting" ? (
                     <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 font-mono text-[10px] text-amber-300">
@@ -308,7 +326,7 @@ export function ScanResultsView({
                   <span className="font-mono text-[11px] text-indigo-100/82">{a.details}</span>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">
-                  {a.claimAction && onClaimEcosystem ? (
+                  {a.claimAction && !a.feeWarning && onClaimEcosystem ? (
                     <button
                       type="button"
                       onClick={() => onClaimEcosystem("evm")}
@@ -323,7 +341,7 @@ export function ScanResultsView({
                       rel="noreferrer"
                       className="h-7 px-3 rounded-md bg-action hover:bg-action-hover text-slate-950 text-[11px] font-semibold transition inline-flex items-center gap-1 tabular-nums"
                     >
-                      <span>Claim {a.usdValue > 0 ? fmtUsd(a.usdValue) : ""}</span>
+                      <span>Review {a.usdValue > 0 ? fmtUsd(a.usdValue) : ""}</span>
                       <ArrowUpRight className="w-3 h-3" />
                     </a>
                   ) : (
@@ -359,7 +377,7 @@ export function ScanResultsView({
             <div className="flex items-center gap-2.5">
               <ImageIcon className="w-4 h-4 text-emerald-400 shrink-0" />
               <span className="text-xs font-semibold text-white">
-                NFTs — Live Instant-Sell Bids ({allNftOffers.length})
+                NFT bids & floor references ({allNftOffers.length})
               </span>
               <span className="font-mono text-[11px] text-indigo-200/70 hidden sm:inline">
                 OpenSea Seaport · Magic Eden MMM Pools
@@ -368,7 +386,7 @@ export function ScanResultsView({
             <div className="flex items-center gap-3 text-xs font-mono">
               {liveNftOffersUsd > 0 ? (
                 <span className="text-emerald-400 font-semibold tabular-nums">
-                  {fmtUsd(liveNftOffersUsd)} instant-sell
+                  {fmtUsd(liveNftOffersUsd)} estimated · excluded from balance
                 </span>
               ) : (
                 <span className="text-indigo-200/70 inline-flex items-center gap-2">
@@ -387,6 +405,11 @@ export function ScanResultsView({
             </div>
           </div>
 
+          {liveNftOffersUsd > 0 && (
+            <p className="px-5 pt-3 text-xs text-slate-400">
+              Best wallet quote per collection. Multiple wallets can share the same bids. Proceeds may change.
+            </p>
+          )}
           <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {allNftOffers.map((o) => {
               const canOneClickEvmSell =
@@ -412,7 +435,7 @@ export function ScanResultsView({
                     </div>
                     <div className="font-mono text-[11px] text-indigo-100/82 truncate tabular-nums">
                       {o.isLiveOffer
-                        ? `${o.sellableCount}/${o.ownedCount} × ${o.unitOfferNative.toFixed(4)} ${o.nativeSymbol}`
+                        ? `${o.sellableCount}/${o.ownedCount} · avg ${o.unitOfferNative.toFixed(4)} ${o.nativeSymbol}`
                         : `${o.ownedCount} owned · floor ${o.unitOfferNative.toFixed(4)} ${o.nativeSymbol}`}
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -726,7 +749,7 @@ export function ScanResultsView({
                           <span className="text-white font-medium">{h.protocol}</span>
                           {h.claimAction ? (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 font-mono text-[10px] text-emerald-300">
-                              Claimable on-chain
+                              {h.readyUsd != null ? `${fmtUsd(hiddenAmounts(h).ready)} ready` : "Claimable on-chain"}
                             </span>
                           ) : h.category === "stuck_bridge" && h.usdValue === 0 && h.details.includes("expired") ? (
                             <span className="px-1.5 py-0.5 rounded bg-raised border border-white/10 font-mono text-[10px] text-indigo-100/82">
@@ -745,6 +768,9 @@ export function ScanResultsView({
                               Legacy token
                             </span>
                           ) : null}
+                          {hiddenAmounts(h).locked > 0 && (
+                            <span className="text-amber-300">{fmtUsd(hiddenAmounts(h).locked)} pending</span>
+                          )}
                           <span className="font-mono text-[11px] text-indigo-100/82">{h.details}</span>
                         </div>
                         <div className="flex items-center gap-2.5 shrink-0">
@@ -1391,6 +1417,7 @@ export function ScanResultsView({
                 </div>
                 <span className="text-emerald-400">{fmtUsd(s.totalUsd)}</span>
               </div>
+              <MoveBalances tokens={s.tokens} />
               {s.protocolObjects && s.protocolObjects.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.06] text-[10px]">
                   <span className="text-sky-300">DeFi / Protocol Objects:</span>
@@ -1424,6 +1451,7 @@ export function ScanResultsView({
                 </div>
                 <span className="text-emerald-400">{fmtUsd(a.totalUsd)}</span>
               </div>
+              <MoveBalances tokens={a.tokens} />
               {a.protocolResources && a.protocolResources.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.06] text-[10px]">
                   <span className="text-teal-300">Protocol Resources:</span>
@@ -1458,6 +1486,14 @@ export function ScanResultsView({
                 </span>
               </div>
               <span className="text-emerald-400">{fmtUsd(c.totalUsd)}</span>
+              {!!c.otherBalances?.length && (
+                <details className="w-full border-t border-white/10 pt-2">
+                  <summary className="cursor-pointer">Other tokens ({c.otherBalances.length}) · unpriced</summary>
+                  {c.otherBalances.map(({ denom, amount }) => (
+                    <p className="break-all pt-2 text-slate-300" key={denom}>{amount} base units · {denom}</p>
+                  ))}
+                </details>
+              )}
             </div>
           ))}
         </div>

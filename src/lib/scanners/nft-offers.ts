@@ -1,3 +1,4 @@
+import { POPULAR_ERC20_BY_CHAIN } from "@/config/chains";
 import type { NftOfferItem } from "@/lib/types";
 
 const UA_HEADERS = {
@@ -14,6 +15,17 @@ const meCollectionCache = new Map<
 >();
 const rabbyNftCache = new Map<string, { ts: number; cols: RabbyNftCollection[] }>();
 const CACHE_TTL_MS = 90_000;
+
+function issue(issues: string[], message: string) {
+  if (!issues.includes(message)) issues.push(message);
+}
+
+function uint(value: unknown): bigint | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value !== "string" || !/^\d{1,78}$/.test(value)) return null;
+  const parsed = BigInt(value);
+  return parsed < (1n << 256n) ? parsed : null;
+}
 
 async function fetchJsonSafe<T>(
   url: string,
@@ -42,7 +54,7 @@ async function fetchJsonSafe<T>(
 }
 
 // ============================================================================
-// 1. SOLANA — Live Non-Expired Magic Eden Instant-Sell MMM Pool Offers ($0!)
+// 1. Solana — Magic Eden MMM pool estimates
 // ============================================================================
 
 interface MeWalletToken {
@@ -50,29 +62,92 @@ interface MeWalletToken {
   collection?: string;
   collectionName?: string;
   image?: string;
+  sellerFeeBasisPoints?: number;
 }
 
 interface MeMmmPool {
+  poolKey?: string;
+  poolAddress?: string;
+  address?: string;
   poolType?: string;
   spotPrice?: number | string;
   buysidePaymentAmount?: number | string;
+  curveType?: string;
+  curveDelta?: number | string;
   lpFeeBp?: number | string;
+  buysideCreatorRoyaltyBp?: number | string;
   expiry?: number | string;
 }
 
-/**
- * Fetches LIVE, NON-EXPIRED instant-sell offers for Solana NFTs via Magic Eden MMM pools.
- * Strictly verifies:
- *  1) Pool is NOT expired (`expiry === 0 || expiry > nowSec + 60`)
- *  2) Pool is buy-sided or two-sided
- *  3) Pool actually holds enough SOL (`buysidePaymentAmount >= spotPrice`) RIGHT NOW
- *  4) Sanity cap (`spotPrice <= floor * 1.25`) to reject stale/corrupted bids
- *  5) Subtracts LP fee + 2% taker fee for realistic net SOL payout
- */
+// Build one price level per funded purchase, in lamports. A pool's later levels
+// are never higher than its first, so the top N across pools respect each curve.
+function magicEdenDepth(
+  pools: MeMmmPool[],
+  owned: number,
+  floorSol: number,
+  royaltyBp: bigint | null,
+  issues: string[]
+) {
+  const levels: bigint[] = [];
+  const seen = new Set<string>();
+  const now = BigInt(Math.floor(Date.now() / 1000) + 60);
+  for (const p of pools) {
+    if (p?.poolType !== "buy_sided" && p?.poolType !== "two_sided") continue;
+    const spot = uint(p.spotPrice);
+    const liquidity = uint(p.buysidePaymentAmount);
+    const lpFee = uint(p.lpFeeBp);
+    const expiry = uint(p.expiry);
+    const royaltyShare = uint(p.buysideCreatorRoyaltyBp ?? 0);
+    if (!spot || liquidity === null || liquidity >= (1n << 64n) || lpFee === null || expiry === null ||
+        royaltyShare === null || royaltyShare > 10_000n || (royaltyShare > 0n && royaltyBp === null)) {
+      issue(issues, "Magic Eden pool data incomplete.");
+      continue;
+    }
+    // The pool requests a share of the NFT metadata royalty. Round costs up.
+    const royalty = ((royaltyBp ?? 0n) * royaltyShare + 9_999n) / 10_000n;
+    const fee = 200n + lpFee + royalty;
+    if ((expiry !== 0n && expiry <= now) || liquidity < spot || fee >= 10_000n) continue;
+    if (floorSol > 0 && Number(spot) / 1e9 > floorSol * 1.25) continue;
+
+    const delta = uint(p.curveDelta);
+    const curve = String(p.curveType || "").toLowerCase();
+    const id = p.poolKey || p.poolAddress || p.address ||
+      [p.poolType, spot, liquidity, fee, expiry, curve, delta].join(":");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    let price = spot;
+    let remaining = liquidity;
+    for (let n = 0; n < owned && price > 0n && remaining >= price; n++) {
+      const net = (price * (10_000n - fee)) / 10_000n;
+      if (!net) break;
+      levels.push(net);
+      remaining -= price;
+      if (delta === 0n) continue;
+      if (delta !== null && curve === "linear") price -= delta;
+      else if (delta !== null && curve === "exponential") price = (price * 10_000n) / (10_000n + delta);
+      else {
+        // An unrecognised curve only supplies a price for the current quote.
+        if (n + 1 < owned && remaining >= price) issue(issues, "Magic Eden pool depth unavailable.");
+        break;
+      }
+    }
+  }
+  const fills = levels.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0)).slice(0, owned);
+  return {
+    sellableCount: fills.length,
+    totalSol: Number(fills.reduce((sum, value) => sum + value, 0n)) / 1e9,
+  };
+}
+
 export async function scanSolanaNftLiveOffers(
   address: string,
-  solPriceUsd: number
+  solPriceUsd: number,
+  issues: string[] = []
 ): Promise<NftOfferItem[]> {
+  if (!Number.isFinite(solPriceUsd) || solPriceUsd <= 0) {
+    issue(issues, "Magic Eden SOL price unavailable.");
+    return [];
+  }
   const nowMs = Date.now();
   let tokens: MeWalletToken[] | null = null;
   const cachedWallet = meWalletCache.get(address);
@@ -87,7 +162,8 @@ export async function scanSolanaNftLiveOffers(
       3600,
       1
     );
-    if (Array.isArray(full) && full.length > 0) {
+    let complete = true;
+    if (Array.isArray(full)) {
       tokens = full;
       if (full.length >= 100) {
         const page2 = await fetchJsonSafe<MeWalletToken[]>(
@@ -96,9 +172,10 @@ export async function scanSolanaNftLiveOffers(
           3200,
           0
         );
-        if (Array.isArray(page2) && page2.length > 0) {
+        if (Array.isArray(page2)) {
           tokens = [...full, ...page2];
-        }
+          if (page2.length >= 100) complete = false;
+        } else complete = false;
       }
     } else {
       const pages = await Promise.all(
@@ -112,8 +189,10 @@ export async function scanSolanaNftLiveOffers(
         )
       );
       tokens = pages.flatMap((p) => (Array.isArray(p) ? p : []));
+      complete = pages.every(Array.isArray) && (pages[2]?.length ?? 0) < 20;
     }
-    if (tokens.length > 0) {
+    if (!complete) issue(issues, "Magic Eden NFT list incomplete or truncated.");
+    else if (tokens.length > 0) {
       meWalletCache.set(address, { ts: nowMs, tokens });
     }
   }
@@ -121,28 +200,40 @@ export async function scanSolanaNftLiveOffers(
 
   const colMap = new Map<
     string,
-    { symbol: string; name: string; count: number; imageUrl?: string }
+    { symbol: string; name: string; count: number; royaltyBp: bigint | null; imageUrl?: string }
   >();
+  const mints = new Set<string>();
   for (const tok of tokens) {
-    if (!tok?.collection) continue;
+    if (typeof tok?.collection !== "string" || !tok.collection) continue;
+    if (typeof tok.mintAddress !== "string" || !tok.mintAddress) {
+      issue(issues, "Magic Eden NFT identifiers missing.");
+      continue;
+    }
+    if (mints.has(tok.mintAddress)) continue;
+    mints.add(tok.mintAddress);
     const cur = colMap.get(tok.collection) || {
       symbol: tok.collection,
       name: tok.collectionName || tok.collection,
       count: 0,
+      royaltyBp: 0n,
       imageUrl: undefined,
     };
     cur.count++;
+    // Use the highest metadata royalty for a collection-wide estimate.
+    const royalty = uint(tok.sellerFeeBasisPoints);
+    if (royalty === null || royalty > 10_000n) cur.royaltyBp = null;
+    else if (cur.royaltyBp !== null && cur.royaltyBp < royalty) cur.royaltyBp = royalty;
     if (!cur.imageUrl && tok.image && /^https?:\/\//i.test(tok.image)) {
       cur.imageUrl = tok.image;
     }
     colMap.set(tok.collection, cur);
   }
 
+  if (colMap.size > 14) issue(issues, "Magic Eden limited to 14 collections.");
   const collections = Array.from(colMap.values())
     .sort((a, b) => b.count - a.count)
     .slice(0, 14);
 
-  const nowSec = Math.floor(Date.now() / 1000);
   const offers: NftOfferItem[] = [];
   const CONCURRENCY = 3;
 
@@ -171,41 +262,28 @@ export async function scanSolanaNftLiveOffers(
               4500
             ),
           ]);
-          poolsList = poolsRes?.results || [];
-          floorSol = Number(stats?.floorPrice || 0) / 1e9;
-          if (poolsRes || stats) {
+          if (!Array.isArray(poolsRes?.results)) {
+            issue(issues, "Magic Eden pool list unavailable.");
+            return null;
+          }
+          poolsList = poolsRes.results;
+          const floor = uint(stats?.floorPrice);
+          if (poolsList.length > 0 && floor === null) {
+            issue(issues, "Magic Eden floor check unavailable.");
+            return null;
+          }
+          floorSol = Number(floor || 0n) / 1e9;
+          if (poolsList.length < 15) {
             meCollectionCache.set(col.symbol, { ts: nowMs, pools: poolsList, floorSol });
           }
         }
 
-        const validPools = poolsList.filter((p) => {
-          const spot = Number(p.spotPrice || 0);
-          const liq = Number(p.buysidePaymentAmount || 0);
-          const exp = Number(p.expiry || 0);
-          const notExpired = exp === 0 || exp > nowSec + 60;
-          const buyable = p.poolType === "buy_sided" || p.poolType === "two_sided";
-          const sanity = floorSol <= 0 || spot / 1e9 <= floorSol * 1.25;
-          return notExpired && buyable && spot > 0 && liq >= spot && sanity;
-        });
-
-        if (validPools.length === 0) return null;
-
-        let bestNetSol = 0;
-        let totalBuyCapacity = 0;
-        for (const p of validPools) {
-          const spot = Number(p.spotPrice || 0);
-          const liq = Number(p.buysidePaymentAmount || 0);
-          const spotSol = spot / 1e9;
-          const lpFee = Number(p.lpFeeBp || 0) / 10_000;
-          const netSol = spotSol * Math.max(0.85, 1 - lpFee - 0.02);
-          if (netSol > bestNetSol) bestNetSol = netSol;
-          totalBuyCapacity += Math.floor(liq / spot);
-        }
-
-        const sellableCount = Math.min(col.count, totalBuyCapacity);
-        const totalSol = bestNetSol * sellableCount;
+        if (poolsList.length >= 15) issue(issues, "Magic Eden limited to 15 pools per collection.");
+        const { sellableCount, totalSol } = magicEdenDepth(
+          poolsList, col.count, floorSol, col.royaltyBp, issues
+        );
         const totalUsd = totalSol * solPriceUsd;
-        if (sellableCount <= 0 || totalUsd < 0.05) return null;
+        if (sellableCount <= 0 || !Number.isFinite(totalUsd) || totalUsd < 0.05) return null;
 
         return {
           id: `me-sol:${col.symbol}`,
@@ -215,7 +293,7 @@ export async function scanSolanaNftLiveOffers(
           marketplace: "Magic Eden" as const,
           ownedCount: col.count,
           sellableCount,
-          unitOfferNative: bestNetSol,
+          unitOfferNative: totalSol / sellableCount,
           nativeSymbol: "SOL",
           totalUsd,
           floorNative: floorSol > 0 ? floorSol : undefined,
@@ -236,7 +314,7 @@ export async function scanSolanaNftLiveOffers(
 }
 
 // ============================================================================
-// 2. EVM — OpenSea v2 Live Collection Offers (with anti-spam credit_score!)
+// 2. EVM — OpenSea collection offers
 // ============================================================================
 
 interface RabbyNftCollection {
@@ -322,6 +400,7 @@ const OPENSEA_CONDUIT_ADDR = "0x1E0049783F008A0085193E00003D00cd54003c71";
 interface SeaportOfferItem {
   itemType?: number;
   token?: string;
+  identifierOrCriteria?: string;
   startAmount?: string;
   endAmount?: string;
 }
@@ -354,6 +433,8 @@ interface OpenSeaOffer {
     parameters?: {
       offerer?: string;
       conduitKey?: string;
+      orderType?: number;
+      startTime?: string | number;
       endTime?: string | number;
       offer?: SeaportOfferItem[];
       consideration?: SeaportConsiderationItem[];
@@ -361,20 +442,91 @@ interface OpenSeaOffer {
   };
 }
 
-/**
- * LIVE ON-CHAIN ANTI-FAKE-OFFER VERIFIER:
- * Proves via free public RPC that the Seaport buyer (`offerer`) ACTUALLY holds enough
- * WETH/USDC right now AND has sufficient allowance to the OpenSea Seaport Conduit!
- */
+// Payment identity comes from chain and contract, not marketplace ticker data.
+// Supplement the direct-RPC registry with currencies used for NFT bids.
+const EXTRA_PAYMENTS: typeof POPULAR_ERC20_BY_CHAIN = {
+  1: [{ symbol: "DAI", address: "0x6b175474e89094c44da98b954eedeac495271d0f", decimals: 18, coingeckoId: "dai" }],
+  10: [{ symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18, coingeckoId: "ethereum" }],
+  137: [
+    { symbol: "WETH", address: "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619", decimals: 18, coingeckoId: "ethereum" },
+    { symbol: "WPOL", address: "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270", decimals: 18, coingeckoId: "polygon-ecosystem-token" },
+  ],
+};
+
+function fixedAmount(item: SeaportOfferItem) {
+  const amount = uint(item.startAmount);
+  return item.endAmount === undefined || uint(item.endAmount) === amount ? amount : null;
+}
+
+// Only value a fixed-price, collection-wide Seaport order. The ERC-20 offer
+// and its fees are for the original quantity, including any previous fills.
+function priceSeaportOrder(
+  off: OpenSeaOffer, chainId: number, contract: string, prices: Record<string, number>
+) {
+  const params = off.protocol_data?.parameters;
+  const cap = Number(off.remaining_quantity);
+  if (!Number.isSafeInteger(cap) || cap < 1 || !Array.isArray(params?.offer) ||
+      params.offer.length !== 1 || !Array.isArray(params.consideration)) return null;
+  const payment = params.offer[0];
+  if (payment?.itemType !== 1 || typeof payment.token !== "string") return null;
+  const offerToken = payment.token.toLowerCase();
+  const currency = [...(POPULAR_ERC20_BY_CHAIN[chainId] || []), ...(EXTRA_PAYMENTS[chainId] || [])]
+    .find((token) => token.address.toLowerCase() === offerToken);
+  if (!currency) return null;
+  const px = prices[currency.coingeckoId];
+  if (!Number.isFinite(px) || px <= 0) return null;
+  const gross = fixedAmount(payment);
+  if (!gross) return null;
+
+  let units = 0n;
+  let fees = 0n;
+  for (const item of params.consideration) {
+    if (!item || typeof item.token !== "string") return null;
+    const amount = fixedAmount(item);
+    if (amount === null) return null;
+    if (item.itemType === 1 && item.token.toLowerCase() === offerToken) {
+      fees += amount;
+    } else if ((item.itemType === 4 || item.itemType === 5) &&
+        item.token.toLowerCase() === contract && uint(item.identifierOrCriteria) === 0n && !units && amount) {
+      units = amount;
+    } else return null; // bundles, other collections, specific traits or token IDs
+  }
+  if (!units || BigInt(cap) > units || fees * 100n > gross * 15n) return null;
+  if (units > 1n && params.orderType !== 1 && params.orderType !== 3) return null;
+  if (gross % units || params.consideration.some((item) => uint(item.startAmount)! % units)) return null;
+
+  const grossUnit = gross / units;
+  const netUnit = (gross - fees) / units;
+  // The API can quote either gross or net. A per-item field must match a unit.
+  for (const quote of [off.price, off.price_per_item]) {
+    if (!quote) continue;
+    if (quote.decimals !== undefined && quote.decimals !== currency.decimals) return null;
+    if (quote.value === undefined) continue;
+    const quoted = uint(quote.value);
+    if (quoted !== grossUnit && quoted !== netUnit &&
+        (quote === off.price_per_item || (quoted !== gross && quoted !== gross - fees))) return null;
+  }
+
+  const unitNative = Number(netUnit) / 10 ** currency.decimals;
+  const unitUsd = unitNative * px;
+  if (!Number.isFinite(unitUsd * cap) || unitUsd < 0.25) return null;
+  return {
+    unitUsd, unitNative, sym: currency.symbol, cap, offerToken,
+    feePct: Math.round((Number(fees) / Number(gross)) * 1000) / 10,
+    grossRaw: grossUnit * BigInt(cap),
+  };
+}
+
+// null means the RPC could not establish funding, distinct from a confirmed shortfall.
 async function verifySeaportOfferFundedOnChain(params: {
   rpcUrl: string;
   tokenAddress: string;
   offerer: string;
   spender: string;
   requiredAmount: bigint;
-}): Promise<boolean> {
+}): Promise<boolean | null> {
   const { rpcUrl, tokenAddress, offerer, spender, requiredAmount } = params;
-  if (!/^0x[a-fA-F0-9]{40}$/.test(tokenAddress) || !/^0x[a-fA-F0-9]{40}$/.test(offerer)) {
+  if (![tokenAddress, offerer, spender].every((value) => /^0x[a-fA-F0-9]{40}$/.test(value))) {
     return false;
   }
   const offPad = offerer.toLowerCase().slice(2).padStart(64, "0");
@@ -400,32 +552,31 @@ async function verifySeaportOfferFundedOnChain(params: {
       signal: AbortSignal.timeout(3200),
       cache: "no-store",
     });
-    if (!res.ok) return true; // if public RPC itself glitches, fall back to OpenSea ACTIVE status
+    if (!res.ok) return null;
     const json = (await res.json()) as Array<{ id?: number; result?: string }>;
-    if (!Array.isArray(json)) return true;
+    if (!Array.isArray(json)) return null;
     const balHex = json.find((x) => x.id === 1)?.result;
     const allowHex = json.find((x) => x.id === 2)?.result;
-    if (!balHex || !allowHex || balHex === "0x" || allowHex === "0x") return false;
-    const bal = BigInt(balHex.slice(0, 66));
-    const allow = BigInt(allowHex.slice(0, 66));
-    return bal >= requiredAmount && allow >= requiredAmount;
+    const word = /^0x[0-9a-f]{64}$/i;
+    if (!balHex || !allowHex || !word.test(balHex) || !word.test(allowHex)) return null;
+    return BigInt(balHex) >= requiredAmount && BigInt(allowHex) >= requiredAmount;
   } catch {
-    return true;
+    return null;
   }
 }
 
 /**
  * Scans verified non-spam EVM NFTs (credit_score >= 30) and checks LIVE OpenSea v2
  * Collection Offers when an OpenSea API key (server or BYOK) is configured.
- * - With OpenSea API key: returns LIVE non-expired instant-sell WETH/USDC bids (`isLiveOffer: true`)
- *   which ARE counted in `nftOffersUsd` and `totalFoundUsd`.
+ * - With OpenSea API key: returns funded, non-expired collection bids.
  * - Without OpenSea API key: surfaces reputable verified collections with floor >= $2 as
  *   reference links (`isLiveOffer: false`, `0` added to guaranteed total so we never inflate with fake floors).
  */
 export async function scanEvmNftLiveOffers(
   address: string,
   prices: Record<string, number>,
-  openseaApiKey?: string | null
+  openseaApiKey?: string | null,
+  issues: string[] = []
 ): Promise<NftOfferItem[]> {
   const addr = address.toLowerCase();
   const nowMs = Date.now();
@@ -450,6 +601,7 @@ export async function scanEvmNftLiveOffers(
           rabbyNftCache.set(cacheKey, { ts: nowMs, cols: list });
           return list;
         }
+        issue(issues, "Rabby NFT collections unavailable on " + chain + ".");
         return null;
       })
     );
@@ -459,7 +611,7 @@ export async function scanEvmNftLiveOffers(
   }
   if (cols.length === 0) return [];
 
-  const ethPrice = prices.ethereum || 1400;
+  const ethPrice = prices.ethereum;
   const nativePriceByChain: Record<string, number> = {
     eth: ethPrice,
     base: ethPrice,
@@ -467,164 +619,120 @@ export async function scanEvmNftLiveOffers(
     op: ethPrice,
     blast: ethPrice,
     zora: ethPrice,
-    matic: prices["polygon-ecosystem-token"] || 0.2,
-    avax: prices["avalanche-2"] || 15,
-    ape: 0.6,
+    matic: prices["polygon-ecosystem-token"],
+    avax: prices["avalanche-2"],
   };
 
-  // Strict anti-spam filter: Rabby credit_score >= 30 eliminates 99.9% of fake 1-ETH scam NFTs!
-  const candidates = cols
-    .filter((c) => {
-      if (!c?.id || !c?.chain || !RABBY_TO_OPENSEA_CHAIN[c.chain]) return false;
-      if (c.is_scam || c.is_suspicious || c.is_tradable === false) return false;
-      const score = Number(c.credit_score || 0);
+  const unique = new Map<string, { collection: RabbyNftCollection; ids: Set<string> }>();
+  for (const c of cols) {
+    if (!c?.id || !/^0x[0-9a-f]{40}$/i.test(c.id) || !RABBY_TO_OPENSEA_CHAIN[c.chain]) continue;
+    if (c.is_scam || c.is_suspicious || c.is_tradable === false) continue;
+    if (!(Number(c.credit_score) >= 30 && Number(c.floor_price) > 0 && Number(c.floor_price) < 100)) continue;
+    const key = c.chain + ":" + c.id.toLowerCase();
+    const group = unique.get(key) || { collection: c, ids: new Set<string>() };
+    for (const token of Array.isArray(c.nft_list) ? c.nft_list : []) {
+      const id = uint(token?.inner_id);
+      if (id !== null) group.ids.add(id.toString());
+    }
+    if (!group.ids.size) {
+      issue(issues, "Rabby NFT identifiers missing.");
+      continue;
+    }
+    unique.set(key, group);
+  }
+
+  const candidates = [...unique.values()]
+    .map(({ collection: c, ids }) => {
+      const count = ids.size;
       const floor = Number(c.floor_price || 0);
-      return score >= 30 && floor > 0 && floor < 100;
-    })
-    .map((c) => {
-      const count = c.nft_list?.length || 1;
-      const floor = Number(c.floor_price || 0);
-      const px = nativePriceByChain[c.chain] || ethPrice;
+      const px = nativePriceByChain[c.chain];
+      if (!Number.isFinite(px) || px <= 0) issue(issues, "NFT reference price unavailable.");
       return {
         ...c,
+        firstTokenId: [...ids][0],
         count,
         floor,
         estFloorUsd: floor * count * px,
         chainMeta: RABBY_TO_OPENSEA_CHAIN[c.chain],
-        nativePx: px,
       };
     })
-    .filter((c) => c.estFloorUsd >= 1.0)
-    .sort((a, b) => b.estFloorUsd - a.estFloorUsd)
-    .slice(0, 10);
+    .filter((c) => Number.isFinite(c.estFloorUsd) && c.estFloorUsd >= 1.0)
+    .sort((a, b) => b.estFloorUsd - a.estFloorUsd);
 
   if (candidates.length === 0) return [];
 
   const osKey = (openseaApiKey || "").trim();
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // If OpenSea v2 API key is available, fetch LIVE instant-sell bids with 5-layer anti-honeypot verification!
   if (osKey) {
+    if (candidates.length > 10) issue(issues, "OpenSea limited to 10 collections.");
     const osHeaders = { ...UA_HEADERS, "x-api-key": osKey };
     const results = await Promise.all(
-      candidates.map(async (c) => {
+      candidates.slice(0, 10).map(async (c) => {
         const contractInfo = await fetchJsonSafe<{ collection?: string; name?: string }>(
           `https://api.opensea.io/api/v2/chain/${c.chainMeta.osChain}/contract/${c.id}`,
           osHeaders,
           4200
         );
         const slug = contractInfo?.collection;
-        if (!slug) return null;
+        if (!slug) {
+          issue(issues, "OpenSea collection lookup unavailable.");
+          return null;
+        }
 
-        const offersData = await fetchJsonSafe<{ offers?: OpenSeaOffer[] }>(
+        const offersData = await fetchJsonSafe<{ offers?: OpenSeaOffer[]; next?: string }>(
           `https://api.opensea.io/api/v2/offers/collection/${encodeURIComponent(slug)}`,
           osHeaders,
           4500
         );
 
-        const ownedIds = new Set(
-          (c.nft_list || [])
-            .map((x) => (x?.inner_id !== undefined && x?.inner_id !== null ? String(x.inner_id) : ""))
-            .filter(Boolean)
-        );
-        const firstTokenId = Array.from(ownedIds)[0];
+        if (!Array.isArray(offersData?.offers)) {
+          issue(issues, "OpenSea collection bids unavailable.");
+          return null;
+        }
+        if (offersData.next) issue(issues, "OpenSea bid list truncated.");
+        const firstTokenId = c.firstTokenId;
 
-        interface CandidateBid {
-          unitUsd: number;
-          unitNative: number;
-          sym: string;
-          cap: number;
-          feePct: number;
-          grossRaw: bigint;
-          offerToken: string;
+        type CandidateBid = NonNullable<ReturnType<typeof priceSeaportOrder>> & {
           offerer: string;
           spender: string;
-          orderHash?: string;
-          protocolAddress?: string;
-        }
-
+          orderHash: string;
+          protocolAddress: string;
+        };
+        const seenOrders = new Set<string>();
         const parsedBids: CandidateBid[] = [];
-
-        for (const off of offersData?.offers || []) {
-          // Layer 2: Strictly ACTIVE, non-expired, collection-wide (reject trait/tokenId traps!)
-          if (off.status && off.status !== "ACTIVE") continue;
-          const remQty = Number(off.remaining_quantity || 0);
-          if (remQty <= 0) continue;
-
-          if (off.criteria?.traits || off.criteria?.numeric_traits) continue;
-          const encIds = off.criteria?.encoded_token_ids;
-          if (encIds && encIds !== "*") continue;
-
+        for (const off of offersData.offers) {
+          if (off?.status !== "ACTIVE") continue;
+          if (!off.order_hash || !/^0x[0-9a-f]{64}$/i.test(off.order_hash) ||
+              !off.protocol_address || !/^0x[0-9a-f]{40}$/i.test(off.protocol_address)) continue;
+          const orderHash = off.order_hash.toLowerCase();
+          if (seenOrders.has(orderHash)) continue;
           const params = off.protocol_data?.parameters;
-          const endTime = Number(params?.endTime || 0);
-          if (endTime > 0 && endTime <= nowSec + 120) continue;
+          const start = Number(params?.startTime ?? 0);
+          const end = Number(params?.endTime);
+          if (!params || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+              start > nowSec || end <= nowSec + 120) continue;
+          const criteria = off.criteria;
+          if (criteria?.encoded_token_ids && criteria.encoded_token_ids !== "*") continue;
+          if ([criteria?.traits, criteria?.numeric_traits].some((v) =>
+            Array.isArray(v) ? v.length > 0 : !!v)) continue;
 
-          // Layer 3: Exact Seaport offer vs consideration fee check (rejects >15% honeypot royalties!)
-          const offerItem = params?.offer?.[0];
-          const offerToken = (offerItem?.token || "").toLowerCase();
-          const grossStr = offerItem?.startAmount || off.price_per_item?.value || off.price?.value;
-          const dec = Number(off.price_per_item?.decimals ?? off.price?.decimals ?? 18);
-          const cur = (off.price_per_item?.currency || off.price?.currency || "").toUpperCase();
-          if (!grossStr || !/^\d+$/.test(grossStr)) continue;
-
-          const grossRaw = BigInt(grossStr);
-          if (grossRaw <= 0n) continue;
-
-          let nftQtyInOrder = 1n;
-          let totalFeeRaw = 0n;
-          for (const con of params?.consideration || []) {
-            if (con.itemType === 1 && (con.token || "").toLowerCase() === offerToken) {
-              if (con.startAmount && /^\d+$/.test(con.startAmount)) {
-                totalFeeRaw += BigInt(con.startAmount);
-              }
-            } else if (con.itemType === 2 || con.itemType === 3 || con.itemType === 4 || con.itemType === 5) {
-              if (con.startAmount && /^\d+$/.test(con.startAmount)) {
-                const q = BigInt(con.startAmount);
-                if (q > 0n) nftQtyInOrder = q;
-              }
-            }
-          }
-
-          if (totalFeeRaw >= grossRaw) continue;
-          const feeRatio = Number(totalFeeRaw) / Number(grossRaw);
-          if (feeRatio > 0.15) continue; // Honeypot / excessive creator tax guard!
-
-          const netOrderRaw = grossRaw - totalFeeRaw;
-          const netUnit = Number(netOrderRaw) / Number(nftQtyInOrder) / 10 ** dec;
-
-          let usdPx = 0;
-          if (cur === "WETH" || cur === "ETH") usdPx = ethPrice;
-          else if (cur === "USDC" || cur === "USDT" || cur === "DAI") usdPx = 1;
-          else if (cur === "WMATIC" || cur === "WPOL" || cur === "POL") {
-            usdPx = prices["polygon-ecosystem-token"] || 0.2;
-          } else continue;
-
-          const unitUsd = netUnit * usdPx;
-          if (unitUsd < 0.25) continue;
-          // Sanity cap vs verified Rabby floor
-          if (c.estFloorUsd > 0 && unitUsd > (c.estFloorUsd / c.count) * 1.5) continue;
-
-          const spender =
-            (params?.conduitKey || "").toLowerCase() === OPENSEA_CONDUIT_KEY
-              ? OPENSEA_CONDUIT_ADDR
-              : off.protocol_address || OPENSEA_CONDUIT_ADDR;
-
+          const price = priceSeaportOrder(off, c.chainMeta.chainId, c.id.toLowerCase(), prices);
+          if (!price || price.unitUsd > (c.estFloorUsd / c.count) * 1.5) continue;
+          if (typeof params.conduitKey !== "string" || typeof params.offerer !== "string") continue;
+          const conduitKey = params.conduitKey.toLowerCase();
+          const spender = conduitKey === OPENSEA_CONDUIT_KEY ? OPENSEA_CONDUIT_ADDR
+            : /^0x0{64}$/.test(conduitKey) ? off.protocol_address : null;
+          if (!spender || params.offerer.toLowerCase() === addr) continue;
+          seenOrders.add(orderHash);
           parsedBids.push({
-            unitUsd,
-            unitNative: netUnit,
-            sym: cur,
-            cap: remQty,
-            feePct: Math.round(feeRatio * 1000) / 10,
-            grossRaw,
-            offerToken,
-            offerer: params?.offerer || "",
-            spender,
-            orderHash: off.order_hash,
+            ...price, offerer: params.offerer, spender,
+            orderHash,
             protocolAddress: off.protocol_address,
           });
         }
 
-        // Layer 4: Verify highest bids LIVE ON-CHAIN (WETH/USDC balance + Seaport allowance!)
+        // Check the best candidates against both balance and allowance.
         parsedBids.sort((a, b) => b.unitUsd - a.unitUsd);
         let verifiedBest: CandidateBid | null = null;
         for (const bid of parsedBids.slice(0, 3)) {
@@ -635,13 +743,17 @@ export async function scanEvmNftLiveOffers(
             spender: bid.spender,
             requiredAmount: bid.grossRaw,
           });
+          if (funded === null) issue(issues, "OpenSea buyer funding check unavailable.");
           if (funded) {
             verifiedBest = bid;
             break;
           }
         }
 
-        if (!verifiedBest) return null;
+        if (!verifiedBest) {
+          if (parsedBids.length > 3) issue(issues, "OpenSea funding checks limited to three bids per collection.");
+          return null;
+        }
 
         const sellableCount = Math.min(c.count, verifiedBest.cap);
         const rabbyImg =

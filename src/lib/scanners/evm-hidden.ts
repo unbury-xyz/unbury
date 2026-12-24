@@ -790,8 +790,8 @@ async function probeOnChainVaults(
           id: `superchain:${scAddr}`,
           protocol: "SuperChain Safe",
           category: "smart_wallet",
-          details: `${scEth.toFixed(5)} ETH on Optimism Safe (${scAddr.slice(0, 6)}…${scAddr.slice(-4)})`,
-          usdValue: scUsd,
+          details: `${scEth.toFixed(5)} ETH on linked Optimism Safe ${scAddr}. Check signing threshold. Excluded from personal totals.`,
+          usdValue: 0,
           url: `https://optimistic.etherscan.io/address/${scAddr}`,
           proxyAddress: scAddr,
         });
@@ -808,257 +808,233 @@ const LIDO_QUEUE_ABI = parseAbi([
   "function getWithdrawalStatus(uint256[] _requestIds) view returns ((uint256 amountOfStETH, uint256 amountOfShares, address owner, uint256 timestamp, bool isFinalized, bool isClaimed)[])",
   "function getLastCheckpointIndex() view returns (uint256)",
   "function findCheckpointHints(uint256[] _requestIds, uint256 _firstIndex, uint256 _lastIndex) view returns (uint256[])",
+  "function getClaimableEther(uint256[] _requestIds, uint256[] _hints) view returns (uint256[])",
 ]);
 
-/**
- * 6. Lido stETH Unclaimed Withdrawal Queue NFTs (Ethereum Mainnet, 100% Free + 1-Click Claim!)
- */
-async function probeLidoWithdrawals(
+// Keep individual ABI calls small while grouping each round into one JSON-RPC batch.
+const LIDO_BATCH = 20;
+const LIDO_LIMIT = 500;
+export async function probeLidoWithdrawals(
   address: string,
-  prices: Record<string, number>
+  prices: Record<string, number>,
+  issues: string[] = []
 ): Promise<EvmHiddenFinding | null> {
   const rpc = "https://ethereum-rpc.publicnode.com";
+  const call = (data: string) => ({ to: LIDO_QUEUE_ADDR, data });
+  const issue = (message: string) => {
+    if (!issues.includes(message)) issues.push(message);
+  };
   const reqData = encodeFunctionData({
     abi: LIDO_QUEUE_ABI,
     functionName: "getWithdrawalRequests",
     args: [address as `0x${string}`],
   });
-  const reqRes = await fetchJsonSafe<{ result?: string }>(rpc, 4000, {
+  const reqRes = await fetchJsonSafe<{ result?: `0x${string}` }>(rpc, 4000, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "eth_call",
-      params: [{ to: LIDO_QUEUE_ADDR, data: reqData }, "latest"],
+      jsonrpc: "2.0", id: 1, method: "eth_call", params: [call(reqData), "latest"],
     }),
   });
-  if (!reqRes?.result || reqRes.result === "0x") return null;
-
-  let reqIds: readonly bigint[] = [];
+  let ids: bigint[];
   try {
-    reqIds = decodeFunctionResult({
+    const all = decodeFunctionResult({
       abi: LIDO_QUEUE_ABI,
       functionName: "getWithdrawalRequests",
-      data: reqRes.result as `0x${string}`,
+      data: reqRes?.result || "0x",
     });
+    ids = Array.from(new Set(all)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   } catch {
+    issue("Lido withdrawal list unavailable");
     return null;
   }
-  if (!reqIds.length) return null;
-
-  const slicedIds = [...reqIds.slice(0, 20)];
-  const statusData = encodeFunctionData({
-    abi: LIDO_QUEUE_ABI,
-    functionName: "getWithdrawalStatus",
-    args: [slicedIds],
-  });
-  const lastCkptData = encodeFunctionData({
-    abi: LIDO_QUEUE_ABI,
-    functionName: "getLastCheckpointIndex",
-  });
-
-  const [statusHex, lastCkptHex] = await ethCallBatch(rpc, [
-    { to: LIDO_QUEUE_ADDR, data: statusData },
-    { to: LIDO_QUEUE_ADDR, data: lastCkptData },
+  if (!ids.length) return null;
+  if (ids.length > LIDO_LIMIT) issue(`Lido checked ${LIDO_LIMIT} of ${ids.length} withdrawal requests`);
+  const batches: bigint[][] = [];
+  for (let i = 0; i < Math.min(ids.length, LIDO_LIMIT); i += LIDO_BATCH) {
+    batches.push(ids.slice(i, i + LIDO_BATCH));
+  }
+  const [lastHex, ...statusRows] = await ethCallBatch(rpc, [
+    call(encodeFunctionData({ abi: LIDO_QUEUE_ABI, functionName: "getLastCheckpointIndex" })),
+    ...batches.map((batch) => call(encodeFunctionData({
+      abi: LIDO_QUEUE_ABI, functionName: "getWithdrawalStatus", args: [batch],
+    }))),
   ]);
-  if (!statusHex || statusHex === "0x") return null;
 
-  type StatusRow = {
-    amountOfStETH: bigint;
-    isFinalized: boolean;
-    isClaimed: boolean;
-  };
-  let statuses: readonly StatusRow[] = [];
-  try {
-    statuses = decodeFunctionResult({
-      abi: LIDO_QUEUE_ABI,
-      functionName: "getWithdrawalStatus",
-      data: statusHex as `0x${string}`,
-    });
-  } catch {
-    return null;
+  let pendingWei = 0n;
+  const finalized: bigint[][] = [];
+  for (const [i, batch] of batches.entries()) {
+    try {
+      const rows = decodeFunctionResult({
+        abi: LIDO_QUEUE_ABI,
+        functionName: "getWithdrawalStatus",
+        data: statusRows[i] as `0x${string}`,
+      });
+      if (rows.length !== batch.length) throw new Error("Incomplete Lido batch");
+      const ready: bigint[] = [];
+      for (const [j, row] of rows.entries()) {
+        if (row.isClaimed) continue;
+        if (row.owner.toLowerCase() !== address.toLowerCase()) {
+          issue("Lido withdrawal ownership changed during scan");
+          continue;
+        }
+        if (row.isFinalized) ready.push(batch[j]);
+        else pendingWei += row.amountOfStETH;
+      }
+      if (ready.length) finalized.push(ready);
+    } catch {
+      issue("Lido withdrawal statuses incomplete");
+    }
   }
 
-  const readyIds: bigint[] = [];
-  let readyWei = 0n;
-  let pendingWei = 0n;
-  statuses.forEach((s, i) => {
-    if (s.isClaimed) return;
-    if (s.isFinalized) {
-      readyIds.push(slicedIds[i]);
-      readyWei += s.amountOfStETH;
-    } else {
-      pendingWei += s.amountOfStETH;
+  // A finalized NFT's nominal stETH can differ from the ETH it actually pays.
+  // Only include requests with a matching checkpoint and a positive queue quote.
+  const last = parseHexUint(lastHex);
+  const quoted: { ids: bigint[]; hints: readonly bigint[] }[] = [];
+  if (finalized.length && last > 0n) {
+    const hintRows = await ethCallBatch(rpc, finalized.map((batch) => call(encodeFunctionData({
+      abi: LIDO_QUEUE_ABI, functionName: "findCheckpointHints", args: [batch, 1n, last],
+    }))));
+    for (const [i, batch] of finalized.entries()) {
+      try {
+        const hints = decodeFunctionResult({
+          abi: LIDO_QUEUE_ABI, functionName: "findCheckpointHints", data: hintRows[i] as `0x${string}`,
+        });
+        if (hints.length !== batch.length || hints.some(h => h < 1n || h > last)) continue;
+        quoted.push({ ids: batch, hints });
+      } catch {
+        // Count every unverified request below, including missing RPC batch members.
+      }
     }
-  });
-
-  if (readyWei === 0n && pendingWei === 0n) return null;
-
+  }
+  const readyIds: string[] = [];
+  const readyHints: string[] = [];
+  let readyWei = 0n;
+  if (quoted.length) {
+    const amountRows = await ethCallBatch(rpc, quoted.map(({ ids, hints }) => call(encodeFunctionData({
+      abi: LIDO_QUEUE_ABI, functionName: "getClaimableEther", args: [ids, hints],
+    }))));
+    for (const [i, batch] of quoted.entries()) {
+      try {
+        const amounts = decodeFunctionResult({
+          abi: LIDO_QUEUE_ABI, functionName: "getClaimableEther", data: amountRows[i] as `0x${string}`,
+        });
+        if (amounts.length !== batch.ids.length) continue;
+        for (const [j, amount] of amounts.entries()) {
+          if (amount <= 0n) continue;
+          readyIds.push(batch.ids[j].toString());
+          readyHints.push(batch.hints[j].toString());
+          readyWei += amount;
+        }
+      } catch {
+        // Keep successful batches. Failed quotations must never create a claim.
+      }
+    }
+  }
+  const unknown = finalized.reduce((n, batch) => n + batch.length, 0) - readyIds.length;
+  if (unknown) issue(`Lido payout unverified for ${unknown} finalized request(s)`);
+  if (!unknown && readyWei === 0n && pendingWei === 0n) return null;
   const ethPrice = prices.ethereum || 1400;
   const readyEth = Number(readyWei) / 1e18;
-  const pendingEth = Number(pendingWei) / 1e18;
-  const totalUsd = (readyEth + pendingEth) * ethPrice;
-
-  // Compute checkpoint hints so DustZero can submit 1-click claimWithdrawals directly!
-  let hints: string[] | undefined;
-  if (readyIds.length > 0 && lastCkptHex && lastCkptHex !== "0x") {
-    try {
-      const lastIndex = BigInt(lastCkptHex.slice(0, 66));
-      if (lastIndex > 0n) {
-        const sortedIds = [...readyIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-        const hintsData = encodeFunctionData({
-          abi: LIDO_QUEUE_ABI,
-          functionName: "findCheckpointHints",
-          args: [sortedIds, 1n, lastIndex],
-        });
-        const hRes = await fetchJsonSafe<{ result?: string }>(rpc, 4000, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "eth_call",
-            params: [{ to: LIDO_QUEUE_ADDR, data: hintsData }, "latest"],
-          }),
-        });
-        if (hRes?.result && hRes.result !== "0x") {
-          const decoded = decodeFunctionResult({
-            abi: LIDO_QUEUE_ABI,
-            functionName: "findCheckpointHints",
-            data: hRes.result as `0x${string}`,
-          });
-          if (decoded.length === sortedIds.length) {
-            hints = decoded.map((x) => x.toString());
-            readyIds.splice(0, readyIds.length, ...sortedIds);
-          }
-        }
-      }
-    } catch {
-      // fallback to Lido portal link
-    }
-  }
-
+  const pendingStEth = Number(pendingWei) / 1e18;
+  const readyUsd = readyEth * ethPrice;
+  const lockedUsd = pendingStEth * ethPrice;
+  const details = [
+    readyWei ? `${readyEth.toFixed(4)} ETH ready to claim (${readyIds.length} NFT(s))` : "",
+    pendingWei ? `${pendingStEth.toFixed(4)} stETH pending` : "",
+    unknown ? `${unknown} finalized request(s) require payout verification` : "",
+  ].filter(Boolean).join(" · ");
   return {
     id: `lido-withdrawals:${address.toLowerCase()}`,
     protocol: "Lido stETH Withdrawal Queue",
     category: "staking",
-    details:
-      readyEth > 0
-        ? `${readyEth.toFixed(4)} ETH finalized & ready to claim (${readyIds.length} NFT${readyIds.length === 1 ? "" : "s"})${pendingEth > 0 ? ` · ${pendingEth.toFixed(4)} ETH pending` : ""}`
-        : `${pendingEth.toFixed(4)} ETH unstaking in Lido withdrawal queue`,
-    usdValue: totalUsd,
+    details,
+    usdValue: readyUsd + lockedUsd,
+    readyUsd,
+    lockedUsd,
     url: "https://stake.lido.fi/withdrawals/claim",
-    claimAction:
-      readyIds.length > 0 && hints
-        ? {
-            kind: "lido_claim",
-            chainId: 1,
-            chainName: "Ethereum",
-            contractAddress: LIDO_QUEUE_ADDR,
-            buttonLabel: `Claim ${readyEth.toFixed(4)} ETH (Lido)`,
-            lidoRequestIds: readyIds.map((id) => id.toString()),
-            lidoHints: hints,
-          }
-        : undefined,
+    claimAction: readyIds.length ? {
+      kind: "lido_claim",
+      chainId: 1,
+      chainName: "Ethereum",
+      contractAddress: LIDO_QUEUE_ADDR,
+      buttonLabel: `Claim ${readyEth.toFixed(4)} ETH (Lido)`,
+      lidoRequestIds: readyIds,
+      lidoHints: readyHints,
+    } : undefined,
   };
 }
 
 const SAFE_TX_CHAINS = [
-  { prefix: "eth", name: "Ethereum", base: "https://safe-transaction-mainnet.safe.global", nativeSym: "ETH", priceKey: "ethereum" },
-  { prefix: "matic", name: "Polygon", base: "https://safe-transaction-polygon.safe.global", nativeSym: "POL", priceKey: "polygon-ecosystem-token" },
-  { prefix: "arb1", name: "Arbitrum", base: "https://safe-transaction-arbitrum.safe.global", nativeSym: "ETH", priceKey: "ethereum" },
-  { prefix: "oeth", name: "Optimism", base: "https://safe-transaction-optimism.safe.global", nativeSym: "ETH", priceKey: "ethereum" },
-  { prefix: "base", name: "Base", base: "https://safe-transaction-base.safe.global", nativeSym: "ETH", priceKey: "ethereum" },
+  { prefix: "eth", name: "Ethereum", base: "https://safe-transaction-mainnet.safe.global" },
+  { prefix: "matic", name: "Polygon", base: "https://safe-transaction-polygon.safe.global" },
+  { prefix: "arb1", name: "Arbitrum", base: "https://safe-transaction-arbitrum.safe.global" },
+  { prefix: "oeth", name: "Optimism", base: "https://safe-transaction-optimism.safe.global" },
+  { prefix: "base", name: "Base", base: "https://safe-transaction-base.safe.global" },
 ] as const;
 
 const ownedSafesCache = new Map<string, { ts: number; findings: EvmHiddenFinding[] }>();
 
-/**
- * 7. Safe{Wallet} (Gnosis Safe) Owner Discovery across 5 major EVM chains (100% Free!)
- * Finds forgotten multisigs & smart accounts where this EOA is a signer, checks balances,
- * and deduplicates against Polymarket proxy wallets so nothing is double-counted.
- */
-async function probeOwnedGnosisSafes(
+// A signer may have only one vote in a multisig. Keep the Safe discoverable
+// without assigning its assets to each signer or valuing arbitrary ERC-20 symbols.
+export async function probeOwnedGnosisSafes(
   address: string,
-  prices: Record<string, number>,
-  excludeAddrs: Set<string>
+  excludeAddrs: Set<string>,
+  issues: string[] = []
 ): Promise<EvmHiddenFinding[]> {
   const lower = address.toLowerCase();
+  const visible = (f: EvmHiddenFinding) => !excludeAddrs.has(f.id);
   const hit = ownedSafesCache.get(lower);
-  if (hit && Date.now() - hit.ts < 90_000) {
-    return hit.findings.filter((f) => !f.proxyAddress || !excludeAddrs.has(f.proxyAddress.toLowerCase()));
-  }
+  if (hit && Date.now() - hit.ts < 90_000) return hit.findings.filter(visible);
 
-  let checksum: string;
-  try {
-    checksum = getAddress(address);
-  } catch {
-    return [];
-  }
-
+  const checksum = getAddress(address);
   const findings: EvmHiddenFinding[] = [];
-  // Stagger requests gently across chains to respect Safe Global's public per-second limiter
+  const failures: string[] = [];
   for (const ch of SAFE_TX_CHAINS) {
     const owned = await fetchJsonSafe<{ safes?: string[] }>(
-      `${ch.base}/api/v1/owners/${checksum}/safes/`,
-      3500
+      `${ch.base}/api/v1/owners/${checksum}/safes/`, 3500
     );
-    const safes = (owned?.safes || []).filter((s) => !excludeAddrs.has(s.toLowerCase())).slice(0, 4);
-    for (const safeAddr of safes) {
-      await new Promise((r) => setTimeout(r, 120));
-      const bals = await fetchJsonSafe<
-        Array<{
-          tokenAddress: string | null;
-          balance: string;
-          token?: { symbol?: string; decimals?: number } | null;
-        }>
-      >(`${ch.base}/api/v1/safes/${safeAddr}/balances/`, 3500);
-      if (!Array.isArray(bals)) continue;
-
-      let safeUsd = 0;
-      const parts: string[] = [];
-      for (const b of bals) {
-        const raw = BigInt(b.balance || "0");
-        if (raw <= 0n) continue;
-        const isNative = !b.tokenAddress;
-        const dec = isNative ? 18 : b.token?.decimals ?? 18;
-        const sym = isNative ? ch.nativeSym : b.token?.symbol || "TOKEN";
-        const amt = Number(raw) / 10 ** dec;
-        const up = sym.toUpperCase();
-        const px = isNative
-          ? prices[ch.priceKey] || (ch.nativeSym === "ETH" ? 1400 : 0.15)
-          : ["USDC", "USDC.E", "USDT", "DAI", "PUSD", "USDE", "FDUSD"].includes(up)
-            ? 1
-            : up === "WETH" || up === "STETH" || up === "CBETH"
-              ? prices.ethereum || 1400
-              : up === "WBTC" || up === "CBBTC"
-                ? prices.bitcoin || 80000
-                : 0;
-        const usd = amt * px;
-        if (usd >= 0.15) {
-          safeUsd += usd;
-          parts.push(`${amt < 0.01 ? amt.toFixed(5) : amt.toFixed(2)} ${sym}`);
+    if (!Array.isArray(owned?.safes)) {
+      failures.push(`Safe signer lookup unavailable on ${ch.name}`);
+      continue;
+    }
+    const valid = owned.safes.filter(s => typeof s === "string" && EVM_ADDR_RE.test(s));
+    if (valid.length !== owned.safes.length) failures.push(`Invalid Safe list on ${ch.name}`);
+    const safes = [...new Set(valid.map(s => s.toLowerCase()))];
+    // Bound expensive balance lookups, but keep links to other known accounts.
+    if (safes.length > 4) failures.push(`Safe balances on ${ch.name} limited to 4 of ${safes.length}`);
+    for (const [index, addr] of safes.entries()) {
+      const safeAddr = getAddress(addr);
+      let details = "Balances not checked";
+      if (index < 4) {
+        await new Promise((r) => setTimeout(r, 120));
+        const bals = await fetchJsonSafe<Array<{ tokenAddress?: string | null; balance?: string }>>(
+          `${ch.base}/api/v1/safes/${safeAddr}/balances/`, 3500
+        );
+        if (!Array.isArray(bals) || !bals.every(b => typeof b?.balance === "string" && /^\d+$/.test(b.balance))) {
+          failures.push(`Safe balances unavailable on ${ch.name} for ${safeAddr}`);
+          details = "Balances unavailable";
+        } else {
+          const assets = bals.filter(b => BigInt(b.balance!) > 0n);
+          if (!assets.length) continue;
+          details = `${assets.length} nonzero balance(s)`;
         }
       }
-
-      if (safeUsd >= 0.2) {
-        findings.push({
-          id: `safe:${ch.prefix}:${safeAddr.toLowerCase()}`,
-          protocol: `Safe{Wallet} (${ch.name})`,
-          category: "smart_wallet",
-          details: `${parts.slice(0, 3).join(" · ")} inside owned Safe (${safeAddr.slice(0, 6)}…${safeAddr.slice(-4)})`,
-          usdValue: safeUsd,
-          url: `https://app.safe.global/home?safe=${ch.prefix}:${safeAddr}`,
-          proxyAddress: safeAddr,
-        });
-      }
+      findings.push({
+        id: `safe:${ch.prefix}:${addr}`,
+        protocol: `Safe{Wallet} (${ch.name})`,
+        category: "smart_wallet",
+        details: `Signer on Safe ${safeAddr} · ${details}. Check signing threshold. Excluded from personal totals.`,
+        usdValue: 0,
+        url: `https://app.safe.global/home?safe=${ch.prefix}:${safeAddr}`,
+        proxyAddress: safeAddr,
+      });
     }
     await new Promise((r) => setTimeout(r, 140));
   }
-
-  ownedSafesCache.set(lower, { ts: Date.now(), findings });
-  return findings;
+  if (!failures.length) ownedSafesCache.set(lower, { ts: Date.now(), findings });
+  issues.push(...failures);
+  return findings.filter(visible);
 }
 
 const BLUR_POOL_ETH = "0x0000000000A39bb272e79075ade125fd351887Ac" as const;
@@ -1385,7 +1361,8 @@ async function probePendlePositions(address: string): Promise<EvmHiddenFinding |
  * zkSync Lite v1, Lighter, dYdX v4, Orderly, Morpho Blue, Layer3 Staking, SuperChain Safe.
  */
 export async function scanEvmHiddenPositions(
-  address: string
+  address: string,
+  issues: string[] = []
 ): Promise<EvmHiddenFinding[]> {
   const prices = await getCorePrices();
   const [pm, zkl, perps, zetahub, morpho, vaults, lido, blur, eigen, uniFees, pendle] =
@@ -1396,7 +1373,7 @@ export async function scanEvmHiddenPositions(
       probeZetaHub(address, prices),
       probeMorphoBlue(address),
       probeOnChainVaults(address, prices),
-      probeLidoWithdrawals(address, prices),
+      probeLidoWithdrawals(address, prices, issues),
       probeBlurPoolEth(address, prices),
       probeEigenLayerWithdrawals(address),
       probeUniswapV3UncollectedFees(address),
@@ -1404,11 +1381,13 @@ export async function scanEvmHiddenPositions(
     ]);
 
   const excludeSafes = new Set<string>();
-  if (pm?.proxyAddress) excludeSafes.add(pm.proxyAddress.toLowerCase());
+  if (pm?.proxyAddress) excludeSafes.add(`safe:matic:${pm.proxyAddress.toLowerCase()}`);
   for (const v of vaults) {
-    if (v.proxyAddress) excludeSafes.add(v.proxyAddress.toLowerCase());
+    if (v.id.startsWith("superchain:") && v.proxyAddress) {
+      excludeSafes.add(`safe:oeth:${v.proxyAddress.toLowerCase()}`);
+    }
   }
-  const ownedSafes = await probeOwnedGnosisSafes(address, prices, excludeSafes);
+  const ownedSafes = await probeOwnedGnosisSafes(address, excludeSafes, issues);
 
   const all: EvmHiddenFinding[] = [
     ...(pm ? [pm] : []),

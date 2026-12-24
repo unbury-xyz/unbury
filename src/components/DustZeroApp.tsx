@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -54,6 +54,7 @@ export function DustZeroApp() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preferredSweepEco, setPreferredSweepEco] = useState<"solana" | "evm" | "starknet">("evm");
   const [inputText, setInputText] = useState("");
+  const [approvedPublicInput, setApprovedPublicInput] = useState("");
   const [deepHistory, setDeepHistory] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanCount, setScanCount] = useState(0);
@@ -79,19 +80,44 @@ export function DustZeroApp() {
   const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
   const [humanVerified, setHumanVerified] = useState(!TURNSTILE_SITE_KEY);
 
-  const refreshProStatus = () => {
-    fetch("/api/pro/status")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d) setProStatus(d as ProStatusData);
-      })
-      .catch(() => {});
-  };
+  const [statusState, setStatusState] = useState<"checking" | "ready" | "failed">("checking");
+  const statusRequest = useRef<AbortController | null>(null);
+  const refreshProStatus = useCallback(async () => {
+    statusRequest.current?.abort();
+    const request = new AbortController();
+    statusRequest.current = request;
+    setStatusState("checking");
+    const timeout = window.setTimeout(() => request.abort(), 10000);
+    try {
+      const response = await fetch("/api/pro/status", { cache: "no-store", signal: request.signal });
+      if (!response.ok) throw new Error("Status unavailable");
+      const data: ProStatusData = await response.json();
+      if (!data?.plan || !data.rails || typeof data.paymentAvailable !== "boolean" ||
+          typeof data.archiveAvailable !== "boolean" || typeof data.active !== "boolean") {
+        throw new Error("Incomplete pass status");
+      }
+      if (statusRequest.current === request) {
+        setProStatus(data);
+        setStatusState("ready");
+      }
+    } catch {
+      if (statusRequest.current === request) setStatusState("failed");
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshProStatus();
+    return () => {
+      statusRequest.current?.abort();
+      statusRequest.current = null;
+    };
+  }, [refreshProStatus]);
 
   useEffect(() => {
     setByok(loadByokRpc());
     setPending(restoreJob());
-    refreshProStatus();
     fetch("/api/health")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -151,6 +177,12 @@ export function DustZeroApp() {
 
     if (check.seedWarning) {
       setScanError("Never paste seed phrases or private keys here. Public addresses only.");
+      return;
+    }
+    if (check.addresses.some((a) => a.ecosystem === "hex64" && a.raw.length === 66) &&
+        approvedPublicInput !== payloadText) {
+      if (payloadText !== inputText) setInputText(payloadText);
+      setScanError("Confirm the 32-byte value is a public address before scanning.");
       return;
     }
     if (check.addresses.length === 0) {
@@ -355,7 +387,6 @@ export function DustZeroApp() {
   };
 
   const handleDeepResearchClick = () => {
-    if (liveParsed.seedWarning) return;
     const canRunDeep =
       Boolean(proStatus?.active && (proStatus.pass?.creditsRemaining ?? 0) > 0) || archiveByokActive;
     if (!canRunDeep) {
@@ -376,6 +407,7 @@ export function DustZeroApp() {
   };
 
   const updateInput = (text: string) => {
+    setApprovedPublicInput("");
     setInputText(text);
     setSummary(null);
     setLastJob(null);
@@ -474,6 +506,19 @@ export function DustZeroApp() {
                     {verification}
                   </Scanner>
                 )}
+
+                {!scanning && !summary && !liveParsed.seedWarning &&
+                  liveParsed.addresses.some((a) => a.ecosystem === "hex64" && a.raw.length === 66) && (
+                    <label className="flex items-start gap-2 text-xs text-amber-200 mt-3 cursor-pointer">
+                      <input type="checkbox" checked={approvedPublicInput === inputText}
+                        onChange={(e) => {
+                          setApprovedPublicInput(e.target.checked ? inputText : "");
+                          setScanError("");
+                        }} />
+                      <span>I confirm these 32-byte values are public wallet addresses. Private keys can look identical.
+                        Use sui:, apt: or strk: to scan a specific network.</span>
+                    </label>
+                  )}
 
                 {liveParsed.seedWarning && (
                   <div role="alert" className="scan-message">
@@ -793,6 +838,12 @@ export function DustZeroApp() {
         open={proModalOpen}
         onClose={() => setProModalOpen(false)}
         status={proStatus}
+        statusState={statusState}
+        onRefresh={refreshProStatus}
+        onOpenRpc={() => {
+          setProModalOpen(false);
+          setRpcModalOpen(true);
+        }}
         onActivated={(autoStartDeep) => {
           refreshProStatus();
           setProJustActivated(true);

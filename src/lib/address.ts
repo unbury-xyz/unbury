@@ -3,6 +3,7 @@ import { PublicKey } from "@solana/web3.js";
 import type { ParsedAddress } from "./types";
 
 const EVM_REGEX = /^0x[a-fA-F0-9]{40}$/;
+const EXPLICIT_HEX_REGEX = /^0x[a-fA-F0-9]{1,64}$/;
 const HEX64_REGEX = /^0x[a-fA-F0-9]{50,64}$/;
 const BTC_BECH32_REGEX = /^bc1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38,62}$/i;
 const BTC_LEGACY_REGEX = /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/;
@@ -31,21 +32,21 @@ export function detectAddress(rawInput: string): ParsedAddress | null {
 
   // Optional explicit prefixes: sui:0x..., apt:0x..., strk:0x...
   const lower = raw.toLowerCase();
-  if (lower.startsWith("strk:") && HEX64_REGEX.test(raw.slice(5))) {
+  if (lower.startsWith("strk:") && EXPLICIT_HEX_REGEX.test(raw.slice(5))) {
     return {
       raw,
       normalized: normalizeHex64Address(raw.slice(5)),
       ecosystem: "starknet",
     };
   }
-  if (lower.startsWith("sui:") && HEX64_REGEX.test(raw.slice(4))) {
+  if (lower.startsWith("sui:") && EXPLICIT_HEX_REGEX.test(raw.slice(4))) {
     return {
       raw,
       normalized: normalizeHex64Address(raw.slice(4)),
       ecosystem: "sui",
     };
   }
-  if (lower.startsWith("apt:") && HEX64_REGEX.test(raw.slice(4))) {
+  if (lower.startsWith("apt:") && EXPLICIT_HEX_REGEX.test(raw.slice(4))) {
     return {
       raw,
       normalized: normalizeHex64Address(raw.slice(4)),

@@ -4,6 +4,10 @@
  * so real Solana SPL tokens / LSTs are NEVER mispriced at $0 and misclassified as burnable dust.
  */
 
+export const BONK_MINT = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+
+export const ME_MINT = "MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u";
+
 interface PriceCache {
   prices: Record<string, number>;
   updatedAt: number;
@@ -147,8 +151,8 @@ async function refreshPrices() {
         const jupIds = [
           "So11111111111111111111111111111111111111112",
           "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-          "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-          "MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u",
+          BONK_MINT,
+          ME_MINT,
           "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
           "DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7",
         ];
@@ -194,8 +198,8 @@ export async function getSolanaMintPrices(
     EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", fixedUsd: 1.0 },
     Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", fixedUsd: 1.0 },
     JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: { symbol: "JUP", cgId: "jupiter-exchange-solana" },
-    DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: { symbol: "BONK", cgId: "bonk" },
-    MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u: { symbol: "ME", cgId: "magic-eden" },
+    [BONK_MINT]: { symbol: "BONK", cgId: "bonk" },
+    [ME_MINT]: { symbol: "ME", cgId: "magic-eden" },
     HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: { symbol: "PYTH", cgId: "pyth-network" },
     "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": { symbol: "RAY", cgId: "raydium" },
     DriFtupJYLTosbwoN8koMbEYSx54aFAVLddWsbksjwg7: { symbol: "DRIFT", cgId: "drift-protocol" },
