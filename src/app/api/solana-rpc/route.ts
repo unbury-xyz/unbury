@@ -15,29 +15,94 @@ const ALLOWED_METHODS = new Set([
   "getMinimumBalanceForRentExemption",
 ]);
 
+const MAX_RPC_BODY_BYTES = 32 * 1024;
+const MAX_RPC_PARAMS = 4;
+const MAX_SIGNATURE_STATUSES = 32;
+
 /**
  * Allowlisted, rate-limited Solana JSON-RPC proxy so browser wallets can
  * fetch recent blockhashes, broadcast signed transactions, and confirm statuses
  * reliably with automatic RPC failover (never returns blocked-endpoint JSON errors).
  */
 export async function POST(req: NextRequest) {
+  const origin = req.headers.get("origin");
+  if (
+    origin &&
+    process.env.NODE_ENV === "production" &&
+    process.env.DUSTZERO_LOCAL_MODE !== "1"
+  ) {
+    const reqHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    try {
+      const originUrl = new URL(origin);
+      if (
+        (originUrl.protocol !== "https:" && originUrl.protocol !== "http:") ||
+        !reqHost ||
+        originUrl.host.toLowerCase() !== reqHost
+      ) {
+        return NextResponse.json(
+          { error: "Cross-origin RPC requests are not allowed" },
+          { status: 403 }
+        );
+      }
+    } catch {
+      return NextResponse.json({ error: "Invalid Origin header" }, { status: 403 });
+    }
+  }
+
   const ip = extractClientIp(req.headers);
   const rl = await checkRateLimit(`solrpc:${ip}`);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }
 
-  let body: { method?: string; params?: unknown[]; id?: unknown; jsonrpc?: string };
+  const contentLength = Number(req.headers.get("content-length") || "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_RPC_BODY_BYTES) {
+    return NextResponse.json({ error: "Request body too large (max 32 KB)" }, { status: 413 });
+  }
+
+  let rawBody: string;
   try {
-    body = await req.json();
+    rawBody = await req.text();
+  } catch {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+  }
+  if (Buffer.byteLength(rawBody, "utf8") > MAX_RPC_BODY_BYTES) {
+    return NextResponse.json({ error: "Request body too large (max 32 KB)" }, { status: 413 });
+  }
+
+  let body: { method?: string; params?: unknown; id?: unknown; jsonrpc?: string };
+  try {
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json({ error: "Invalid JSON-RPC payload" }, { status: 400 });
+    }
+    body = parsed as { method?: string; params?: unknown; id?: unknown; jsonrpc?: string };
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  if (!body?.method || !ALLOWED_METHODS.has(body.method)) {
+  if (!body?.method || typeof body.method !== "string" || !ALLOWED_METHODS.has(body.method)) {
     return NextResponse.json(
-      { error: `RPC method '${body?.method || ""}' is not allowed on public relay` },
+      { error: `RPC method '${typeof body?.method === "string" ? body.method : ""}' is not allowed on public relay` },
       { status: 403 }
+    );
+  }
+
+  const params = body.params === undefined ? [] : body.params;
+  if (!Array.isArray(params) || params.length > MAX_RPC_PARAMS) {
+    return NextResponse.json({ error: "Invalid RPC params" }, { status: 400 });
+  }
+  if (
+    body.method === "getSignatureStatuses" &&
+    Array.isArray(params[0]) &&
+    params[0].length > MAX_SIGNATURE_STATUSES
+  ) {
+    return NextResponse.json(
+      { error: `Too many signatures (max ${MAX_SIGNATURE_STATUSES})` },
+      { status: 400 }
     );
   }
 
@@ -56,7 +121,7 @@ export async function POST(req: NextRequest) {
           jsonrpc: "2.0",
           id: body.id ?? 1,
           method: body.method,
-          params: body.params ?? [],
+          params,
         }),
         signal: AbortSignal.timeout(8000),
         cache: "no-store",

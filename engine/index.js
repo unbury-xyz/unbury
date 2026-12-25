@@ -26,9 +26,9 @@ import {
   bridgeNativeViaLiFi,
   WRAPPED_NATIVE_BY_CHAIN,
 } from './bridge/gaszip-bridge.js';
-import { encryptVault, decryptVault, isEncryptedVaultBlob } from './vault.js';
+import { encryptVault, decryptVault, isEncryptedVaultBlob, writeVaultFileAtomic } from './vault.js';
 
-export { encryptVault, decryptVault, isEncryptedVaultBlob };
+export { encryptVault, decryptVault, isEncryptedVaultBlob, writeVaultFileAtomic };
 
 export const DEFAULT_FARM_CONFIG = {
   collectors: {
@@ -949,12 +949,16 @@ export async function runFarm({ keysText, config: userConfig = {}, mode = 'dry-r
       }
     }
 
-    // 5F. Cosmos -> collectors.cosmos[chainKey]
+    // 5F. Cosmos -> collectors.cosmos[chainKey] (supports both `cosmoshub` and legacy `cosmos` alias)
     const cosmosCollectors = cfg.collectors?.cosmos || {};
     for (const { key, scan } of activeCos) {
       checkAbort();
       if ((scan.liquidUsd || 0) < cfg.minUsd) continue;
-      const col = (cosmosCollectors[scan.chainKey] || '').trim();
+      const col = (
+        cosmosCollectors[scan.chainKey] ||
+        (scan.chainKey === 'cosmoshub' ? cosmosCollectors.cosmos : '') ||
+        ''
+      ).trim();
       if (!col) {
         recordAction({
           ecosystem: 'cosmos',

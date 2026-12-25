@@ -1,4 +1,5 @@
 import { decodeAbiParameters, encodeFunctionData, encodePacked, keccak256, parseAbi } from "viem";
+import { ethRpcCallWithFailover } from "@/config/chains";
 import type { EvmHiddenFinding } from "@/lib/types";
 
 const MT_ABI = parseAbi(["function usedNonces(bytes32) view returns (uint256)"]);
@@ -10,7 +11,6 @@ interface CctpDomainCfg {
   chainId: number;
   name: string;
   alchemySubdomain: string;
-  pubRpc: string;
   minter: string;
   messenger: string;
   transmitter: string;
@@ -25,7 +25,6 @@ const CCTP_DOMAINS: Record<number, CctpDomainCfg> = {
     chainId: 1,
     name: "Ethereum",
     alchemySubdomain: "eth-mainnet",
-    pubRpc: "https://ethereum-rpc.publicnode.com",
     minter: "0xc4922d64a24675e16e1586e3e3aa56c06fabe907",
     messenger: "0xBd3fa81B58Ba92a82136038B25aDec7066af3155",
     transmitter: "0x0a992d191deec32afe36203ad87d7d289a738f81",
@@ -38,7 +37,6 @@ const CCTP_DOMAINS: Record<number, CctpDomainCfg> = {
     chainId: 43114,
     name: "Avalanche",
     alchemySubdomain: "avax-mainnet",
-    pubRpc: "https://avalanche-c-chain-rpc.publicnode.com",
     minter: "0xfd78ee919681417d192449715b2594ab58f5d002",
     messenger: "0x6B25532e1060CE10cc3B0A99e5683b91BFDe6982",
     transmitter: "0x8186359af5f57fbb40c6b14a588d2a59c0c29880",
@@ -50,7 +48,6 @@ const CCTP_DOMAINS: Record<number, CctpDomainCfg> = {
     chainId: 10,
     name: "Optimism",
     alchemySubdomain: "opt-mainnet",
-    pubRpc: "https://optimism-rpc.publicnode.com",
     minter: "0x33e76c5c31cb928dc6fe6487ab3b2c0769b1a1e3",
     messenger: "0x2B4069517957735bE00cee0FAA4C9848c2b40b46",
     transmitter: "0x4d41f22c5a0e5c74090899e5a8fb597a8842b3e8",
@@ -63,7 +60,6 @@ const CCTP_DOMAINS: Record<number, CctpDomainCfg> = {
     chainId: 42161,
     name: "Arbitrum",
     alchemySubdomain: "arb-mainnet",
-    pubRpc: "https://arbitrum-one-rpc.publicnode.com",
     minter: "0xE7Ed1fa7f45D05C508232aa32649D89b73b8bA48",
     messenger: "0x19330d10D9Cc8751218eaf51E8885D058642E08A",
     transmitter: "0xC30362313FBBA5cf9163F0bb16a0e01f01A896ca",
@@ -75,7 +71,6 @@ const CCTP_DOMAINS: Record<number, CctpDomainCfg> = {
     chainId: 8453,
     name: "Base",
     alchemySubdomain: "base-mainnet",
-    pubRpc: "https://base-rpc.publicnode.com",
     minter: "0xe45B133ddc64bE80252b0e9c75A8E74EF280eEd6",
     messenger: "0x1682ae6375c4e4a97e4b583bC394c861A46a8962",
     transmitter: "0xAD09780d193884d503182aD4588450C416D6F9D4",
@@ -87,7 +82,6 @@ const CCTP_DOMAINS: Record<number, CctpDomainCfg> = {
     chainId: 137,
     name: "Polygon",
     alchemySubdomain: "polygon-mainnet",
-    pubRpc: "https://polygon-bor-rpc.publicnode.com",
     minter: "0xb39a409a8948f60a569c92a25517a65c1b7e60b7",
     messenger: "0x9daEc768DE470Dfc564d44b0523B2AD7D3fda25f",
     transmitter: "0xF3be9355363857F3e001be68856A2f96b4C39Ba9",
@@ -112,61 +106,53 @@ const WORMHOLE_CHAIN_NAMES: Record<number, string> = {
 
 const WORMHOLE_EVM_DEST: Record<
   number,
-  { chainId: number; name: string; rpc: string; tokenBridge: string; core: string }
+  { chainId: number; name: string; tokenBridge: string; core: string }
 > = {
   2: {
     chainId: 1,
     name: "Ethereum",
-    rpc: "https://ethereum-rpc.publicnode.com",
     tokenBridge: "0x3ee18B2214AFF97000D974cf647E7C347E8fa585",
     core: "0x98f3c9e6E3fAce36bAAd05FE09d375Ef1464288B",
   },
   4: {
     chainId: 56,
     name: "BNB Chain",
-    rpc: "https://bsc-rpc.publicnode.com",
     tokenBridge: "0xB6F6D86a8f9879A9c87f643768d9efc38c1Da6E7",
     core: "0x98f3c9e6E3fAce36bAAd05FE09d375Ef1464288B",
   },
   5: {
     chainId: 137,
     name: "Polygon",
-    rpc: "https://polygon-bor-rpc.publicnode.com",
     tokenBridge: "0x5a58505a96D1dbf8dF91cB21B54419FC36e93fdE",
     core: "0x7A4B5a56256163F07b2C80A7cA55aBE66c4ec4d7",
   },
   6: {
     chainId: 43114,
     name: "Avalanche",
-    rpc: "https://avalanche-c-chain-rpc.publicnode.com",
     tokenBridge: "0x0e082F06FF657D94310cB8cE8B0D9a04541d8052",
     core: "0x54a8e5f9c4CbA08F9943965859F6c34eAF03E26c",
   },
   14: {
     chainId: 42220,
     name: "Celo",
-    rpc: "https://forno.celo.org",
     tokenBridge: "0x796Dff6D74F3E27060B71255Fe517BFb23C93eed",
     core: "0xa321448d90d4e5b0A732867c18eA198e75CAC48E",
   },
   23: {
     chainId: 42161,
     name: "Arbitrum",
-    rpc: "https://arbitrum-one-rpc.publicnode.com",
     tokenBridge: "0x0b2402144Bb366A632D14B83F244D2e0e21bD39c",
     core: "0xa5f208e072434bC67592E4C49C1B991BA79BCA46",
   },
   24: {
     chainId: 10,
     name: "Optimism",
-    rpc: "https://optimism-rpc.publicnode.com",
     tokenBridge: "0x1D68124e65faFC907325e3EDbF8c4d84499DAa8b",
     core: "0xEe91C335eab126dF5fDB3797EA9d6aD93aeC9722",
   },
   30: {
     chainId: 8453,
     name: "Base",
-    rpc: "https://base-rpc.publicnode.com",
     tokenBridge: "0x8d2de8d2f73F1F4cAB472AC9A881C9b123C79627",
     core: "0xbebdb6C8ddC678FfA9f8748f85C815C556Dd8ac6",
   },
@@ -176,26 +162,36 @@ const WH_TB_ABI = parseAbi(["function isTransferCompleted(bytes32 hash) view ret
 const WH_CORE_ABI = parseAbi(["function getCurrentGuardianSetIndex() view returns (uint32)"]);
 const guardianSetCache = new Map<number, { ts: number; index: number }>();
 
+const MAX_CACHE_ENTRIES = 500;
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_CACHE_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 async function getLiveGuardianSetIndex(whChainId: number): Promise<number | null> {
   const cached = guardianSetCache.get(whChainId);
   if (cached && Date.now() - cached.ts < 600_000) return cached.index;
   const cfg = WORMHOLE_EVM_DEST[whChainId];
   if (!cfg) return null;
   const data = encodeFunctionData({ abi: WH_CORE_ABI, functionName: "getCurrentGuardianSetIndex" });
-  const res = await fetchJsonSafe<{ result?: string }>(cfg.rpc, 4000, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
+  const res = await ethRpcCallWithFailover<{ result?: string }>(
+    cfg.chainId,
+    {
       jsonrpc: "2.0",
       id: 1,
       method: "eth_call",
       params: [{ to: cfg.core, data }, "latest"],
-    }),
-  });
+    },
+    4000
+  );
   if (!res?.result || !/^0x[0-9a-f]{64}$/i.test(res.result)) return null;
   const idx = Number(BigInt(res.result.slice(0, 66)));
   if (Number.isFinite(idx) && idx > 0) {
-    guardianSetCache.set(whChainId, { ts: Date.now(), index: idx });
+    setBoundedCache(guardianSetCache, whChainId, { ts: Date.now(), index: idx }, 50);
     return idx;
   }
   return null;
@@ -203,11 +199,11 @@ async function getLiveGuardianSetIndex(whChainId: number): Promise<number | null
 
 const ZORA_REWARDS_CONTRACT = "0x7777777F279eba3d3Ad8F4E708545291A6fDBA8B";
 const ZORA_CHAINS = [
-  { chainId: 7777777, name: "Zora", rpc: "https://rpc.zora.energy" },
-  { chainId: 8453, name: "Base", rpc: "https://base-rpc.publicnode.com" },
-  { chainId: 1, name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com" },
-  { chainId: 10, name: "Optimism", rpc: "https://optimism-rpc.publicnode.com" },
-  { chainId: 42161, name: "Arbitrum", rpc: "https://arbitrum-one-rpc.publicnode.com" },
+  { chainId: 7777777, name: "Zora" },
+  { chainId: 8453, name: "Base" },
+  { chainId: 1, name: "Ethereum" },
+  { chainId: 10, name: "Optimism" },
+  { chainId: 42161, name: "Arbitrum" },
 ];
 
 // Short 90s cache so rapid re-scans of the same address hit memory in 0ms
@@ -273,12 +269,12 @@ export async function scanCircleCctpUnclaimed(
       const message = `CCTP v1 (${d.name}): ${detail}`;
       if (!issues.includes(message)) issues.push(message);
     };
-    const receiptRpc = key ? `https://${d.alchemySubdomain}.g.alchemy.com/v2/${key}` : d.pubRpc;
+    const alchemyRpc = key ? `https://${d.alchemySubdomain}.g.alchemy.com/v2/${key}` : "";
     let hashes: (string | undefined)[];
     if (key) {
       const res = await fetchJsonSafe<{
         result?: { transfers?: Array<{ hash?: string }>; pageKey?: string };
-      }>(receiptRpc, 6000, {
+      }>(alchemyRpc, 6000, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -308,17 +304,24 @@ export async function scanCircleCctpUnclaimed(
     const txHashes = [...new Set(hashes.filter((h): h is string => typeof h === "string" && /^0x[0-9a-f]{64}$/i.test(h)))];
     if (txHashes.length > 12) warn("limited to 12 transactions");
     for (const hash of txHashes.slice(0, 12)) {
+      const receiptBody = {
+        jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [hash],
+      };
       const [iris, rec] = await Promise.all([
         fetchJsonSafe<{ messages?: CircleAttestation[] }>(
           `https://iris-api.circle.com/v1/messages/${d.domain}/${hash}`, 5000
         ),
-        fetchJsonSafe<{ result?: { logs?: CircleLog[]; transactionHash?: string } }>(receiptRpc, 5500, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [hash],
-          }),
-        }),
+        alchemyRpc
+          ? fetchJsonSafe<{ result?: { logs?: CircleLog[]; transactionHash?: string } }>(alchemyRpc, 5500, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(receiptBody),
+            })
+          : ethRpcCallWithFailover<{ result?: { logs?: CircleLog[]; transactionHash?: string } }>(
+              d.chainId,
+              receiptBody,
+              5500
+            ),
       ]);
       const receipt = rec?.result;
       if (!Array.isArray(receipt?.logs) || receipt.transactionHash?.toLowerCase() !== hash.toLowerCase()) {
@@ -344,14 +347,14 @@ export async function scanCircleCctpUnclaimed(
         if (findings.has(id)) continue;
         const nonceHash = keccak256(encodePacked(["uint32", "uint64"], [d.domain, nonce]));
         const usedData = encodeFunctionData({ abi: MT_ABI, functionName: "usedNonces", args: [nonceHash] });
-        const used = await fetchJsonSafe<{ result?: string }>(dst.pubRpc, 4500, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+        const used = await ethRpcCallWithFailover<{ result?: string }>(
+          dst.chainId,
+          {
             jsonrpc: "2.0", id: 1, method: "eth_call",
             params: [{ to: dst.transmitter, data: usedData }, "latest"],
-          }),
-        });
+          },
+          4500
+        );
         if (!used?.result || !/^0x[0-9a-f]{64}$/i.test(used.result)) {
           warn(`mint status unknown on ${dst.name}`);
           continue;
@@ -469,14 +472,14 @@ export async function scanWormholePortalUnclaimed(
         abi: WH_TB_ABI, functionName: "isTransferCompleted", args: [vaaHash],
       });
       const [compRes, currentSet] = await Promise.all([
-        fetchJsonSafe<{ result?: string }>(dstCfg.rpc, 4000, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+        ethRpcCallWithFailover<{ result?: string }>(
+          dstCfg.chainId,
+          {
             jsonrpc: "2.0", id: 1, method: "eth_call",
             params: [{ to: dstCfg.tokenBridge, data: completedData }, "latest"],
-          }),
-        }),
+          },
+          4000
+        ),
         getLiveGuardianSetIndex(toChain),
       ]);
       if (!compRes?.result || !/^0x0{63}[01]$/.test(compRes.result)) {
@@ -518,6 +521,7 @@ export async function scanWormholePortalUnclaimed(
  */
 async function scanLayerZeroAndAcrossStuck(address: string): Promise<EvmHiddenFinding[]> {
   const findings: EvmHiddenFinding[] = [];
+  const addrLower = address.toLowerCase();
   const [lz, across] = await Promise.all([
     fetchJsonSafe<{
       data?: Array<{
@@ -531,7 +535,13 @@ async function scanLayerZeroAndAcrossStuck(address: string): Promise<EvmHiddenFi
         depositId?: string | number;
         status?: string;
         depositTxHash?: string;
-        inputAmount?: string;
+        depositor?: string | null;
+        recipient?: string | null;
+        depositRefundAddress?: string | null;
+        inputAmount?: string | null;
+        inputPriceUsd?: string | number | null;
+        outputPriceUsd?: string | number | null;
+        swapTokenPriceUsd?: string | number | null;
       }>
     >(`https://app.across.to/api/deposits?address=${encodeURIComponent(address)}`, 4500),
   ]);
@@ -553,9 +563,34 @@ async function scanLayerZeroAndAcrossStuck(address: string): Promise<EvmHiddenFi
     });
   }
 
-  const stuckAcross = (Array.isArray(across) ? across : []).filter(
-    (d) => d?.status && !["filled", "completed"].includes(String(d.status).toLowerCase())
-  );
+  const ACROSS_IGNORED_STATUSES = new Set([
+    "filled",
+    "completed",
+    "refunded",
+    "expired",
+    "refund-failed",
+  ]);
+  const stuckAcross = (Array.isArray(across) ? across : []).filter((d) => {
+    const status = String(d?.status || "").toLowerCase().trim();
+    if (!status || ACROSS_IGNORED_STATUSES.has(status)) return false;
+
+    const rec = d.recipient ? d.recipient.toLowerCase() : "";
+    const refundAddr = d.depositRefundAddress ? d.depositRefundAddress.toLowerCase() : "";
+    const dep = d.depositor ? d.depositor.toLowerCase() : "";
+    const ownsDeposit =
+      rec === addrLower ||
+      refundAddr === addrLower ||
+      (!refundAddr && dep === addrLower);
+    if (!ownsDeposit) return false;
+
+    // Ignore unpriced or zero-value spam deposits
+    const priceUsd = Number(d.inputPriceUsd ?? d.outputPriceUsd ?? d.swapTokenPriceUsd ?? 0);
+    const rawAmtStr = String(d.inputAmount || "").trim();
+    if (!Number.isFinite(priceUsd) || priceUsd <= 0 || !/^\d+$/.test(rawAmtStr) || BigInt(rawAmtStr) <= 0n) {
+      return false;
+    }
+    return true;
+  });
   if (stuckAcross.length > 0) {
     findings.push({
       id: `across-stuck:${address}`,
@@ -578,23 +613,23 @@ async function scanZoraRewardsAndSunsetL2s(
   prices: Record<string, number>
 ): Promise<EvmHiddenFinding[]> {
   const pad = address.toLowerCase().replace(/^0x/, "").padStart(64, "0");
-  const ethPrice = prices.ethereum || 1400;
-  const polPrice = prices["polygon-ecosystem-token"] || 0.2;
+  const ethPrice = prices.ethereum || 1560;
+  const polPrice = prices["polygon-ecosystem-token"] || 0.06;
   const findings: EvmHiddenFinding[] = [];
 
   const [zoraHits, zkevmEthRes, zkevmPolRes] = await Promise.all([
     Promise.all(
       ZORA_CHAINS.map(async (c) => {
-        const r = await fetchJsonSafe<{ result?: string }>(c.rpc, 4500, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+        const r = await ethRpcCallWithFailover<{ result?: string }>(
+          c.chainId,
+          {
             jsonrpc: "2.0",
             id: 1,
             method: "eth_call",
             params: [{ to: ZORA_REWARDS_CONTRACT, data: `0x70a08231${pad}` }, "latest"],
-          }),
-        });
+          },
+          4500
+        );
         if (!r?.result || r.result === "0x" || r.result === "0x0") return null;
         try {
           const wei = BigInt(r.result.slice(0, 66));
@@ -609,20 +644,19 @@ async function scanZoraRewardsAndSunsetL2s(
       })
     ),
     // Polygon zkEVM rejects JSON-RPC batch arrays — query native ETH and wrapped POL as separate calls
-    fetchJsonSafe<{ result?: string }>("https://zkevm-rpc.com", 5000, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    ethRpcCallWithFailover<{ result?: string }>(
+      1101,
+      {
         jsonrpc: "2.0",
         id: 1,
         method: "eth_getBalance",
         params: [address, "latest"],
-      }),
-    }),
-    fetchJsonSafe<{ result?: string }>("https://zkevm-rpc.com", 5000, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+      },
+      5000
+    ),
+    ethRpcCallWithFailover<{ result?: string }>(
+      1101,
+      {
         jsonrpc: "2.0",
         id: 2,
         method: "eth_call",
@@ -630,8 +664,9 @@ async function scanZoraRewardsAndSunsetL2s(
           { to: "0x22b21beddef74fe62f031d2c5c8f7a9f8a4b304d", data: `0x70a08231${pad}` },
           "latest",
         ],
-      }),
-    }),
+      },
+      5000
+    ),
   ]);
 
   for (const hit of zoraHits) {
@@ -707,7 +742,7 @@ export async function scanStuckBridgesAndRewards(
   );
   issues.push(...failures);
   if (!failures.length) {
-    bridgeCache.set(cacheKey, { ts: Date.now(), findings });
+    setBoundedCache(bridgeCache, cacheKey, { ts: Date.now(), findings });
   }
   return findings;
 }

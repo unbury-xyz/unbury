@@ -31,6 +31,10 @@ export function assertLocalRequest(req: NextRequest): string | null {
       return "Farm Mode rejects proxied/remote requests.";
     }
   }
+  const secFetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return "Farm Mode rejects cross-site requests.";
+  }
   const origin = req.headers.get("origin");
   if (origin) {
     try {
@@ -60,6 +64,7 @@ export interface FarmEngine {
   }) => Promise<Record<string, unknown>>;
   encryptVault: (plain: string, password: string) => string;
   decryptVault: (blob: string, password: string) => string;
+  writeVaultFileAtomic?: (filePath: string, content: string) => void;
   DEFAULT_FARM_CONFIG: Record<string, unknown>;
 }
 

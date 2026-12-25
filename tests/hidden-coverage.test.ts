@@ -102,8 +102,8 @@ test("Safe funds stay outside signer totals, even for a token named USDC", async
   const issues: string[] = [];
   global.fetch = async (u) => {
     const url = String(u);
-    if (url.includes("safe-transaction-polygon")) return new Response(null, { status: 503 });
-    if (url.endsWith("/safes/")) return Response.json({ safes: url.includes("mainnet") ? [other] : [] });
+    if (url.includes("/tx-service/pol")) return new Response(null, { status: 503 });
+    if (url.endsWith("/safes/")) return Response.json({ safes: url.includes("/tx-service/eth") ? [other] : [] });
     return Response.json([{ tokenAddress: owner, balance: "9000000000", token: { symbol: "USDC", decimals: 6 } }]);
   };
   const rows = await probeOwnedGnosisSafes(owner, new Set(), issues);

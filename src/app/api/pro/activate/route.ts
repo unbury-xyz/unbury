@@ -104,7 +104,11 @@ export async function POST(req: NextRequest) {
     );
   const previous = await recoverActivation(rail, txHash, body.attempt);
   if (previous) return activated(previous);
-  const check = await verifyProPaymentOnChain({ rail, txHash });
+  const check = await verifyProPaymentOnChain({ rail, txHash }).catch(() => ({
+    ok: false,
+    pending: true,
+    error: "RPC verification temporarily unavailable — retrying automatically…",
+  }));
   if (!check.ok) {
     return NextResponse.json(
       { error: check.error || "Payment verification failed", pending: Boolean(check.pending) },

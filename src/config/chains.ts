@@ -12,6 +12,8 @@ export interface EvmChainConfig {
   coingeckoId: string;
   /** Public fallback RPC (works with zero API keys) */
   publicRpc: string;
+  /** Ordered secondary public RPCs used automatically on failover */
+  fallbackRpcs?: string[];
   /** Optional Alchemy network subdomain (used ONLY server-side when ALCHEMY_API_KEY is set) */
   alchemySubdomain?: string;
   explorerTx: string;
@@ -28,6 +30,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     nativeSymbol: "ETH",
     coingeckoId: "ethereum",
     publicRpc: "https://ethereum-rpc.publicnode.com",
+    fallbackRpcs: ["https://eth.drpc.org", "https://1rpc.io/eth"],
     alchemySubdomain: "eth-mainnet",
     explorerTx: "https://etherscan.io/tx/",
     explorerAddr: "https://etherscan.io/address/",
@@ -41,6 +44,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     nativeSymbol: "ETH",
     coingeckoId: "ethereum",
     publicRpc: "https://arb1.arbitrum.io/rpc",
+    fallbackRpcs: ["https://arbitrum-one-rpc.publicnode.com", "https://arbitrum.drpc.org"],
     alchemySubdomain: "arb-mainnet",
     explorerTx: "https://arbiscan.io/tx/",
     explorerAddr: "https://arbiscan.io/address/",
@@ -54,6 +58,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     nativeSymbol: "ETH",
     coingeckoId: "ethereum",
     publicRpc: "https://mainnet.base.org",
+    fallbackRpcs: ["https://base-rpc.publicnode.com", "https://base.drpc.org"],
     alchemySubdomain: "base-mainnet",
     explorerTx: "https://basescan.org/tx/",
     explorerAddr: "https://basescan.org/address/",
@@ -67,6 +72,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     nativeSymbol: "ETH",
     coingeckoId: "ethereum",
     publicRpc: "https://mainnet.optimism.io",
+    fallbackRpcs: ["https://optimism-rpc.publicnode.com", "https://optimism.drpc.org"],
     alchemySubdomain: "opt-mainnet",
     explorerTx: "https://optimistic.etherscan.io/tx/",
     explorerAddr: "https://optimistic.etherscan.io/address/",
@@ -80,6 +86,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     nativeSymbol: "BNB",
     coingeckoId: "binancecoin",
     publicRpc: "https://bsc-rpc.publicnode.com",
+    fallbackRpcs: ["https://bsc.drpc.org", "https://1rpc.io/bnb"],
     alchemySubdomain: "bnb-mainnet",
     explorerTx: "https://bscscan.com/tx/",
     explorerAddr: "https://bscscan.com/address/",
@@ -92,7 +99,8 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     name: "Polygon",
     nativeSymbol: "POL",
     coingeckoId: "polygon-ecosystem-token",
-    publicRpc: "https://polygon-bor-rpc.publicnode.com",
+    publicRpc: "https://polygon.drpc.org",
+    fallbackRpcs: ["https://1rpc.io/matic", "https://polygon-rpc.com"],
     alchemySubdomain: "polygon-mainnet",
     explorerTx: "https://polygonscan.com/tx/",
     explorerAddr: "https://polygonscan.com/address/",
@@ -144,7 +152,8 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     name: "Blast",
     nativeSymbol: "ETH",
     coingeckoId: "ethereum",
-    publicRpc: "https://blast-rpc.publicnode.com",
+    publicRpc: "https://rpc.blast.io",
+    fallbackRpcs: ["https://blast.drpc.org"],
     alchemySubdomain: "blast-mainnet",
     explorerTx: "https://blastscan.io/tx/",
     explorerAddr: "https://blastscan.io/address/",
@@ -195,6 +204,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     nativeSymbol: "AVAX",
     coingeckoId: "avalanche-2",
     publicRpc: "https://avalanche-c-chain-rpc.publicnode.com",
+    fallbackRpcs: ["https://api.avax.network/ext/bc/C/rpc", "https://avalanche.drpc.org"],
     alchemySubdomain: "avax-mainnet",
     explorerTx: "https://snowtrace.io/tx/",
     explorerAddr: "https://snowtrace.io/address/",
@@ -616,17 +626,6 @@ export const STARKNET_JEDISWAP_LPS = [
     token0Symbol: "ETH",
     token1Symbol: "USDC.e",
   },
-  {
-    name: "JediSwap ETH/STRK LP",
-    pairAddress: "0x05726725e9507c3586cc0516449e2c74d9b201ab2747752bb0251aaa263c9a2",
-    routerAddress: "0x041fd22b238fa21cfcf5dd45a8548974d8263b3a531a60388411c5e230f97023",
-    token0: "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d",
-    token1: "0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7",
-    token0Decimals: 18,
-    token1Decimals: 18,
-    token0Symbol: "STRK",
-    token1Symbol: "ETH",
-  },
 ] as const;
 
 export const SOLANA_CONSTANTS = {
@@ -647,6 +646,233 @@ export const AVNU_PAYMASTER_URL = "https://starknet.paymaster.avnu.fi";
 export const AVNU_API_URL = "https://starknet.api.avnu.fi";
 export const LAYERSWAP_API_URL = "https://api.layerswap.io/api/v2";
 export const RELAY_API_URL = "https://api.relay.link";
+
+/**
+ * Native gas token & public RPC metadata for additional 2025-2026 EVM chains
+ * beyond the core 28 RPC-fallback networks (used for gasPricesUsd & Merkl/bridge checks).
+ */
+export interface ExtraEvmChainMeta {
+  id: number;
+  key: string;
+  name: string;
+  nativeSymbol: string;
+  coingeckoId: string;
+  rpcs: string[];
+}
+
+export const EXTRA_EVM_CHAINS: readonly ExtraEvmChainMeta[] = [
+  { id: 146, key: "sonic", name: "Sonic", nativeSymbol: "S", coingeckoId: "sonic-3", rpcs: ["https://rpc.soniclabs.com", "https://sonic.drpc.org"] },
+  { id: 80094, key: "bera", name: "Berachain", nativeSymbol: "BERA", coingeckoId: "berachain-bera", rpcs: ["https://rpc.berachain.com", "https://berachain.drpc.org"] },
+  { id: 480, key: "world", name: "World Chain", nativeSymbol: "ETH", coingeckoId: "ethereum", rpcs: ["https://worldchain-mainnet.g.alchemy.com/public", "https://worldchain.drpc.org"] },
+  { id: 1868, key: "soneium", name: "Soneium", nativeSymbol: "ETH", coingeckoId: "ethereum", rpcs: ["https://rpc.soneium.org", "https://soneium.drpc.org"] },
+  { id: 33139, key: "ape", name: "ApeChain", nativeSymbol: "APE", coingeckoId: "apecoin", rpcs: ["https://rpc.apechain.com"] },
+  { id: 1329, key: "sei", name: "Sei", nativeSymbol: "SEI", coingeckoId: "sei-network", rpcs: ["https://evm-rpc.sei-apis.com", "https://sei.drpc.org"] },
+  { id: 14, key: "flr", name: "Flare", nativeSymbol: "FLR", coingeckoId: "flare-networks", rpcs: ["https://flare-api.flare.network/ext/C/rpc"] },
+  { id: 25, key: "cro", name: "Cronos", nativeSymbol: "CRO", coingeckoId: "crypto-com-chain", rpcs: ["https://evm.cronos.org", "https://cronos.drpc.org"] },
+  { id: 250, key: "ftm", name: "Fantom", nativeSymbol: "FTM", coingeckoId: "fantom", rpcs: ["https://fantom-rpc.publicnode.com", "https://fantom.drpc.org"] },
+  { id: 1088, key: "metis", name: "Metis", nativeSymbol: "METIS", coingeckoId: "metis-token", rpcs: ["https://andromeda.metis.io/?owner=1088", "https://metis.drpc.org"] },
+  { id: 1101, key: "pze", name: "Polygon zkEVM", nativeSymbol: "ETH", coingeckoId: "ethereum", rpcs: ["https://zkevm-rpc.com", "https://polygon-zkevm.drpc.org"] },
+  { id: 143, key: "monad", name: "Monad", nativeSymbol: "MON", coingeckoId: "monad", rpcs: ["https://rpc.monad.xyz"] },
+] as const;
+
+export const EVM_NATIVE_COINGECKO_BY_CHAIN_ID: Record<number, string> = {
+  ...Object.fromEntries(EVM_CHAINS.map((c) => [c.id, c.coingeckoId])),
+  ...Object.fromEntries(EXTRA_EVM_CHAINS.map((c) => [c.id, c.coingeckoId])),
+};
+
+const EVM_NATIVE_COINGECKO_BY_KEY: Record<string, string> = {
+  ...Object.fromEntries(EVM_CHAINS.map((c) => [c.key.toLowerCase(), c.coingeckoId])),
+  ...Object.fromEntries(EXTRA_EVM_CHAINS.map((c) => [c.key.toLowerCase(), c.coingeckoId])),
+  wc: "ethereum",
+  worldchain: "ethereum",
+  hyper: "hyperliquid",
+  berachain: "berachain-bera",
+  apechain: "apecoin",
+  flare: "flare-networks",
+  cronos: "crypto-com-chain",
+  fantom: "fantom",
+  polygon: "polygon-ecosystem-token",
+  pol: "polygon-ecosystem-token",
+  arbitrum: "ethereum",
+  optimism: "ethereum",
+  scroll: "ethereum",
+  zksync: "ethereum",
+  mon: "monad",
+};
+
+export function getEvmNativeCoingeckoId(
+  chainId?: number,
+  chainKey?: string,
+  nativeTokenId?: string
+): string | null {
+  if (typeof chainId === "number" && chainId > 0 && EVM_NATIVE_COINGECKO_BY_CHAIN_ID[chainId]) {
+    return EVM_NATIVE_COINGECKO_BY_CHAIN_ID[chainId];
+  }
+  const key = (chainKey || "").toLowerCase().trim();
+  if (key && EVM_NATIVE_COINGECKO_BY_KEY[key]) {
+    return EVM_NATIVE_COINGECKO_BY_KEY[key];
+  }
+  const nativeId = (nativeTokenId || "").toLowerCase().trim();
+  if (nativeId === "eth" || nativeId === "weth") return "ethereum";
+  if (nativeId === "pol" || nativeId === "matic") return "polygon-ecosystem-token";
+  if (nativeId === "bnb") return "binancecoin";
+  if (nativeId === "avax") return "avalanche-2";
+  if (nativeId === "mnt") return "mantle";
+  if (nativeId === "xdai" || nativeId === "dai") return "xdai";
+  if (nativeId === "hype") return "hyperliquid";
+  if (nativeId === "s" || nativeId === "sonic") return "sonic-3";
+  if (nativeId === "bera") return "berachain-bera";
+  if (nativeId === "ape") return "apecoin";
+  if (nativeId === "sei") return "sei-network";
+  if (nativeId === "flr") return "flare-networks";
+  if (nativeId === "cro") return "crypto-com-chain";
+  if (nativeId === "ftm") return "fantom";
+  if (nativeId === "metis") return "metis-token";
+  if (nativeId === "mon" || nativeId === "monad") return "monad";
+  if (nativeId === "celo") return "celo";
+  if (nativeId === "core") return "coredaoorg";
+  if (nativeId === "okb") return "okb";
+  return null;
+}
+
+const EVM_CHAIN_BY_ID = new Map<number, EvmChainConfig>(EVM_CHAINS.map((c) => [c.id, c]));
+const EXTRA_CHAIN_BY_ID = new Map<number, ExtraEvmChainMeta>(EXTRA_EVM_CHAINS.map((c) => [c.id, c]));
+
+/**
+ * Returns ordered public RPC URLs for an EVM chain ID (primary first, then fallbacks).
+ */
+export function getEvmRpcUrls(chainId: number): string[] {
+  const cfg = EVM_CHAIN_BY_ID.get(chainId);
+  if (cfg) {
+    return [...new Set([cfg.publicRpc, ...(cfg.fallbackRpcs || [])].filter(Boolean))];
+  }
+  const extra = EXTRA_CHAIN_BY_ID.get(chainId);
+  if (extra) {
+    return [...new Set(extra.rpcs.filter(Boolean))];
+  }
+  return [];
+}
+
+function isProviderLevelRpcError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = Number((err as { code?: unknown }).code);
+  const msg = String((err as { message?: unknown }).message || "");
+  // Contract execution reverts should NOT trigger fallback to another node
+  if (/execution reverted|revert/i.test(msg)) return false;
+  if ([35, 429, -32005, -32016, -32051, -32603].includes(code)) return true;
+  return /rate limit|too many|free plan|disabled|not available|unauthorized|forbidden|upgrade/i.test(msg);
+}
+
+/**
+ * Shared JSON-RPC POST helper with automatic multi-RPC failover across `getEvmRpcUrls(chainId)`.
+ * Supports both single JSON-RPC objects and batch arrays.
+ */
+export async function ethRpcCallWithFailover<T = unknown>(
+  chainId: number,
+  body: unknown,
+  timeoutMs = 4500
+): Promise<T | null> {
+  const urls = getEvmRpcUrls(chainId);
+  if (urls.length === 0) return null;
+  const isBatch = Array.isArray(body);
+  const payload = JSON.stringify(body);
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: payload,
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      if (isBatch) {
+        if (!Array.isArray(json) || json.length === 0) continue;
+        if (json.every((item) => item?.result === undefined && isProviderLevelRpcError(item?.error))) {
+          continue;
+        }
+        return json as T;
+      }
+      if (!json || typeof json !== "object" || Array.isArray(json)) continue;
+      const obj = json as { result?: unknown; error?: unknown };
+      if (obj.result === undefined && isProviderLevelRpcError(obj.error)) {
+        continue;
+      }
+      return json as T;
+    } catch {
+      // try next fallback RPC
+    }
+  }
+  return null;
+}
+
+/**
+ * Shared process-wide Rabby API pacing queue so concurrent EVM scans (`token_list`,
+ * `complex_protocol_list`, `collection_list`, AGW probes) never burst into IP-wide 429s.
+ */
+const RABBY_PACER_HEADERS = {
+  "user-agent":
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  accept: "application/json",
+};
+const RABBY_MIN_SPACING_MS = 95;
+let rabbyNextSlotAt = 0;
+let rabbyCooldownUntil = 0;
+let rabbyQueueTail: Promise<void> = Promise.resolve();
+
+function acquireRabbySlot(): Promise<void> {
+  const ticket = rabbyQueueTail.then(async () => {
+    const now = Date.now();
+    const target = Math.max(now, rabbyNextSlotAt, rabbyCooldownUntil);
+    rabbyNextSlotAt = target + RABBY_MIN_SPACING_MS;
+    const waitMs = target - now;
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  });
+  rabbyQueueTail = ticket.catch(() => undefined);
+  return ticket;
+}
+
+export async function rabbyFetch<T>(
+  url: string,
+  timeoutMs = 5500,
+  maxRetriesOn429 = 1
+): Promise<T | null> {
+  for (let attempt = 0; attempt <= maxRetriesOn429; attempt++) {
+    await acquireRabbySlot();
+    try {
+      const res = await fetch(url, {
+        headers: RABBY_PACER_HEADERS,
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      });
+      if (res.ok) return (await res.json()) as T;
+      if (res.status === 429) {
+        const after = Number(res.headers.get("retry-after"));
+        const backoffMs =
+          Number.isFinite(after) && after > 0
+            ? Math.min(after * 1000, 3500)
+            : 1100 * (attempt + 1);
+        rabbyCooldownUntil = Math.max(rabbyCooldownUntil, Date.now() + backoffMs);
+        if (after > 4 || attempt >= maxRetriesOn429) return null;
+        await new Promise((r) => setTimeout(r, backoffMs + Math.random() * 150));
+        continue;
+      }
+      if (res.status >= 500 && attempt < maxRetriesOn429) {
+        await new Promise((r) => setTimeout(r, 700 + Math.random() * 150));
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt < maxRetriesOn429 && url.includes("/user/total_balance")) continue;
+      return null;
+    }
+  }
+  return null;
+}
 
 /**
  * Free-first RPC resolvers — standard scans cost $0 on public RPCs and NEVER drain host Alchemy CUs.
@@ -681,20 +907,56 @@ export function resolveArchiveAlchemyKey(
 }
 
 const PRIVATE_OR_LOCAL_HOST_RE =
-  /^(localhost|.*\.local|.*\.internal|.*\.localhost|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|\[?::1\]?|\[?fc[0-9a-f]{2}:.*|\[?fd[0-9a-f]{2}:.*|\[?fe80:.*)$/i;
+  /^(localhost|.*\.local|.*\.internal|.*\.localhost|.*\.nip\.io|nip\.io|.*\.sslip\.io|sslip\.io|.*\.xip\.io|xip\.io|.*\.localtest\.me|localtest\.me|.*\.lvh\.me|lvh\.me|.*\.home\.arpa|.*\.lan|.*\.corp|.*\.intranet|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[?::1\]?|\[?fc[0-9a-f]{2}:.*|\[?fd[0-9a-f]{2}:.*|\[?fe80:.*)$/i;
 
-function isSafePublicHttpsRpcUrl(raw: string): boolean {
+const ALLOWED_SOLANA_RPC_HOST_SUFFIXES = [
+  "helius-rpc.com",
+  "g.alchemy.com",
+  "quiknode.pro",
+  "triton.one",
+  "ankr.com",
+  "chainstack.com",
+  "publicnode.com",
+  "drpc.org",
+  "mainnet-beta.solana.com",
+  "rpcpool.com",
+  "shyft.to",
+  "syndica.io",
+  "hellomoon.io",
+  "extrnode.com",
+  "getblock.io",
+  "blockpi.network",
+  "tatum.io",
+  "quicknode.com",
+] as const;
+
+export function isSafePublicHttpsRpcUrl(raw: string): boolean {
   if (!raw || raw.length < 12 || raw.length > 300) return false;
   try {
     const u = new URL(raw);
     if (u.protocol !== "https:") return false;
     if (u.username || u.password) return false;
     if (u.port && u.port !== "443") return false;
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.+$/, "");
     if (!host || !host.includes(".")) return false;
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[")) return false;
+    // Block raw IPv4, hex/octal/decimal integer IP encodings, and IPv6 literals
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host) || /^\d+$/.test(host) || host.startsWith("[")) {
+      return false;
+    }
     if (PRIVATE_OR_LOCAL_HOST_RE.test(host)) return false;
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedSolanaRpcHost(raw: string): boolean {
+  if (!isSafePublicHttpsRpcUrl(raw)) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase().replace(/\.+$/, "");
+    return ALLOWED_SOLANA_RPC_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
   } catch {
     return false;
   }
@@ -706,7 +968,7 @@ export function resolveArchiveSolanaRpc(
   allowServerFallback = false
 ): string | null {
   const rawUserRpc = (userSolanaRpc || "").trim();
-  if (rawUserRpc && isSafePublicHttpsRpcUrl(rawUserRpc)) {
+  if (rawUserRpc && isAllowedSolanaRpcHost(rawUserRpc)) {
     return rawUserRpc;
   }
   const userAlch = (userAlchemyKey || "").trim();

@@ -1,42 +1,49 @@
 "use client";
 
-import { ArrowUpRight, History, Layers3, SlidersHorizontal } from "lucide-react";
+import { History, Layers3, SlidersHorizontal } from "lucide-react";
 import type { ProStatusData } from "./ProPassModal";
 import { RadarMark } from "./RadarMark";
 
 export type AppTab = "recover" | "empty" | "cash";
 const tabs = [
   { id: "recover", label: "Scanner" },
-  { id: "empty", label: "Empty wallet" },
-  { id: "cash", label: "Cash out", icon: true },
+  { id: "empty", label: "Consolidate" },
+  { id: "cash", label: "Cash out" },
 ] as const;
 
 interface HeaderNavProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
+  onGoHome?: () => void;
   onHistory: () => void;
   hasByok: boolean;
   onOpenRpcModal: () => void;
   proStatus: ProStatusData | null;
+  paymentAvailable?: boolean;
   onOpenProModal: () => void;
 }
 
 export function HeaderNav({
   activeTab,
   onTabChange,
+  onGoHome,
   onHistory,
   hasByok,
   onOpenRpcModal,
   proStatus,
+  paymentAvailable = false,
   onOpenProModal,
 }: HeaderNavProps) {
+  const passActive = Boolean(proStatus?.active);
+  const quietPass = !passActive && !paymentAvailable;
+
   return (
     <header className="masthead">
       <div className="wrap masthead-inner">
         <button
           type="button"
           className="wordmark"
-          onClick={() => onTabChange("recover")}
+          onClick={() => (onGoHome ? onGoHome() : onTabChange("recover"))}
           aria-label="Unbury home"
         >
           <RadarMark />
@@ -50,7 +57,7 @@ export function HeaderNav({
               aria-current={activeTab === tab.id ? "page" : undefined}
               onClick={() => onTabChange(tab.id)}
             >
-              {tab.label} {"icon" in tab && <ArrowUpRight size={15} aria-hidden="true" />}
+              {tab.label}
             </button>
           ))}
         </nav>
@@ -76,10 +83,22 @@ export function HeaderNav({
             <SlidersHorizontal size={18} strokeWidth={1.75} />
             {hasByok && <i className="custom-dot" />}
           </button>
-          <button type="button" className="pass-btn" onClick={onOpenProModal} aria-haspopup="dialog">
+          <button
+            type="button"
+            className={`pass-btn${quietPass ? " is-quiet" : ""}`}
+            onClick={onOpenProModal}
+            aria-haspopup="dialog"
+            title={
+              passActive
+                ? `Deep Pass active (${proStatus?.pass?.creditsRemaining ?? 0} credits left)`
+                : quietPass
+                  ? "Deep Pass & archive RPC options"
+                  : "Deep Pass"
+            }
+          >
             <Layers3 size={16} strokeWidth={1.9} aria-hidden="true" />
             Deep Pass
-            {proStatus?.active && <span>{proStatus.pass?.creditsRemaining ?? 0}</span>}
+            {passActive && <span>{proStatus?.pass?.creditsRemaining ?? 0}</span>}
           </button>
         </div>
       </div>

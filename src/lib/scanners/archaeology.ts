@@ -1,4 +1,6 @@
 import { Connection, PublicKey } from "@solana/web3.js";
+import { ethRpcCallWithFailover } from "@/config/chains";
+import { getCorePrices } from "@/lib/prices";
 import type { EvmActivityContractHit, SolanaActivityProgram } from "@/lib/types";
 
 const IGNORED_SOL_PROGS = new Set([
@@ -122,7 +124,11 @@ export async function runSolanaActivityArchaeology(
       programs: [],
     };
   }
-  const conn = new Connection(rpcUrl, { commitment: "confirmed", disableRetryOnRateLimit: true });
+  const conn = new Connection(rpcUrl, {
+    commitment: "confirmed",
+    disableRetryOnRateLimit: true,
+    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+  });
   const ownerPk = new PublicKey(address);
 
   // Bound signature retrieval and report sampling independently of provider errors.
@@ -197,6 +203,7 @@ export async function runSolanaActivityArchaeology(
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(8000),
         cache: "no-store",
+        redirect: "error",
       });
       if (!res.ok) continue;
       const arr = (await res.json()) as Array<{ id?: number; result?: RpcTxResult | null }>;
@@ -346,7 +353,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Polygon",
     alchemyNet: "polygon-mainnet",
     blockscout: "https://polygon.blockscout.com",
-    pubRpc: "https://polygon-bor-rpc.publicnode.com",
     explorerAddr: "https://polygonscan.com/address/",
   },
   {
@@ -355,7 +361,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "BNB Chain",
     alchemyNet: "bnb-mainnet",
     blockscout: "https://bsc.blockscout.com",
-    pubRpc: "https://bsc-rpc.publicnode.com",
     explorerAddr: "https://bscscan.com/address/",
   },
   {
@@ -364,7 +369,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Avalanche",
     alchemyNet: "avax-mainnet",
     blockscout: "https://avax.blockscout.com",
-    pubRpc: "https://avalanche-c-chain-rpc.publicnode.com",
     explorerAddr: "https://snowtrace.io/address/",
   },
   {
@@ -373,7 +377,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Linea",
     alchemyNet: "linea-mainnet",
     blockscout: "https://explorer.linea.build",
-    pubRpc: "https://rpc.linea.build",
     explorerAddr: "https://lineascan.build/address/",
   },
   {
@@ -382,7 +385,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "zkSync Era",
     alchemyNet: "zksync-mainnet",
     blockscout: "https://zksync.blockscout.com",
-    pubRpc: "https://mainnet.era.zksync.io",
     explorerAddr: "https://explorer.zksync.io/address/",
   },
   {
@@ -391,7 +393,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Scroll",
     alchemyNet: "scroll-mainnet",
     blockscout: "https://scroll.blockscout.com",
-    pubRpc: "https://rpc.scroll.io",
     explorerAddr: "https://scrollscan.com/address/",
   },
   {
@@ -400,7 +401,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Blast",
     alchemyNet: "blast-mainnet",
     blockscout: "https://blast.blockscout.com",
-    pubRpc: "https://blast-rpc.publicnode.com",
     explorerAddr: "https://blastscan.io/address/",
   },
   {
@@ -409,7 +409,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Mantle",
     alchemyNet: "mantle-mainnet",
     blockscout: "https://explorer.mantle.xyz",
-    pubRpc: "https://rpc.mantle.xyz",
     explorerAddr: "https://mantlescan.xyz/address/",
   },
   {
@@ -417,8 +416,8 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     chainId: 2741,
     name: "Abstract",
     alchemyNet: "abstract-mainnet",
-    blockscout: "https://abscan.org",
-    pubRpc: "https://api.mainnet.abs.xyz",
+    // abscan.org is an Etherscan-compatible explorer, NOT Blockscout — never hit /api/v2/ on it
+    blockscout: "",
     explorerAddr: "https://abscan.org/address/",
   },
   {
@@ -427,7 +426,6 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Zora",
     alchemyNet: "zora-mainnet",
     blockscout: "https://explorer.zora.energy",
-    pubRpc: "https://rpc.zora.energy",
     explorerAddr: "https://explorer.zora.energy/address/",
   },
   {
@@ -436,10 +434,73 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     name: "Mode",
     alchemyNet: "",
     blockscout: "https://explorer.mode.network",
-    pubRpc: "https://mainnet.mode.network",
     explorerAddr: "https://modescan.io/address/",
   },
 ];
+
+const STABLE_SYMBOLS = new Set([
+  "USDC", "USDC.E", "USDBC", "USDT", "DAI", "USDB", "USDE", "SUSDE",
+  "FRAX", "LUSD", "TUSD", "BUSD", "PYUSD", "CRVUSD", "GHO", "SUSD",
+  "FDUSD", "USD0", "RLUSD", "XDAI", "USDH", "EURE", "EURC",
+]);
+const ETH_LIKE_SYMBOLS = new Set([
+  "ETH", "WETH", "STETH", "RETH", "CBETH", "WEETH", "EETH", "FRXETH",
+  "SFRXETH", "EZETH", "RSETH", "METH", "SWETH", "PXETH", "WETH.E",
+]);
+const BTC_LIKE_SYMBOLS = new Set([
+  "WBTC", "CBBTC", "TBTC", "BTCB", "LBTC", "FBTC", "BTC", "WBTC.E",
+]);
+const MAJOR_SYMBOL_TO_CG: Record<string, string> = {
+  WSTETH: "wrapped-steth",
+  BNB: "binancecoin",
+  WBNB: "binancecoin",
+  POL: "polygon-ecosystem-token",
+  WPOL: "polygon-ecosystem-token",
+  MATIC: "polygon-ecosystem-token",
+  WMATIC: "polygon-ecosystem-token",
+  AVAX: "avalanche-2",
+  WAVAX: "avalanche-2",
+  ARB: "arbitrum",
+  OP: "optimism",
+  MNT: "mantle",
+  WMNT: "mantle",
+  ZK: "zksync",
+  HYPE: "hyperliquid",
+  WHYPE: "hyperliquid",
+  LINK: "chainlink",
+  LDO: "lido-dao",
+  S: "sonic-3",
+  WS: "sonic-3",
+  BERA: "berachain-bera",
+  WBERA: "berachain-bera",
+  SEI: "sei-network",
+  APE: "apecoin",
+  CELO: "celo",
+  CORE: "coredaoorg",
+  OKB: "okb",
+  METIS: "metis-token",
+  FTM: "fantom",
+  WFTM: "fantom",
+  WLD: "worldcoin-wld",
+  G: "g-token",
+  L3: "layer3",
+};
+
+function estimateAssetUsdOutflow(
+  asset: string,
+  netAmount: number,
+  prices: Record<string, number>
+): number {
+  if (!Number.isFinite(netAmount) || netAmount <= 0) return 0;
+  const sym = asset.toUpperCase().replace(/[^A-Z0-9.]/g, "");
+  if (!sym) return 0;
+  if (STABLE_SYMBOLS.has(sym)) return netAmount;
+  if (ETH_LIKE_SYMBOLS.has(sym)) return netAmount * (prices.ethereum || 1560);
+  if (BTC_LIKE_SYMBOLS.has(sym)) return netAmount * (prices.bitcoin || 49200);
+  const cgId = MAJOR_SYMBOL_TO_CG[sym];
+  if (cgId && prices[cgId] > 0) return netAmount * prices[cgId];
+  return 0;
+}
 
 interface AlchemyTransfer {
   uniqueId?: string;
@@ -475,12 +536,13 @@ export async function runEvmActivityArchaeology(
     };
   }
 
+  const corePrices = await getCorePrices();
   const addrLower = address.toLowerCase();
   const padAddr = addrLower.replace(/^0x/, "").padStart(64, "0");
   const chainsAudited: string[] = [];
   let totalTransfersScanned = 0;
   let earliestDate: string | null = null;
-  const allHits: EvmActivityContractHit[] = [];
+  const allHits: Array<EvmActivityContractHit & { _estUsd: number }> = [];
   const issues: string[] = [];
   let requests = 0;
   let partial = false;
@@ -495,6 +557,7 @@ export async function runEvmActivityArchaeology(
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
         signal: AbortSignal.timeout(6500),
         cache: "no-store",
+        redirect: "error",
       });
       if (!r.ok) return null;
       const j = await r.json();
@@ -632,15 +695,30 @@ export async function runEvmActivityArchaeology(
 
       if (cpMap.size > 10) partial = true;
       const candidates = Array.from(cpMap.values())
-        .filter((r) => r.sent > r.received * 1.05 && r.sent - r.received > 0.002)
-        .sort((a, b) => b.sent - b.received - (a.sent - a.received))
+        .map((r) => {
+          const net = r.sent - r.received;
+          const estUsd = estimateAssetUsdOutflow(r.asset, net, corePrices);
+          return { ...r, net, estUsd };
+        })
+        .filter((r) => r.sent > r.received * 1.05 && (r.estUsd >= 1 || (r.estUsd === 0 && r.net > 0.002)))
+        // Prioritize real USD-denominated outflows (stables/ETH/BTC/majors) over raw spam token units
+        .sort((a, b) => b.estUsd - a.estUsd || b.txCount - a.txCount || b.net - a.net)
         .slice(0, 10);
 
       // Verify which counterparties are smart contracts + check live balanceOf(user) & earned(user)
-      const callChain = <T,>(method: string, params: unknown[]) =>
-        usedBlockscoutFallback || !chain.alchemyNet
-          ? rpcCall<T>(chain.pubRpc, method, params)
-          : alchemyCall<T>(chain.alchemyNet, method, params);
+      const callChain = async <T,>(method: string, params: unknown[]): Promise<T | null> => {
+        if (usedBlockscoutFallback || !chain.alchemyNet) {
+          requests++;
+          const res = await ethRpcCallWithFailover<{ result?: T; error?: unknown }>(
+            chain.chainId,
+            { jsonrpc: "2.0", id: 1, method, params },
+            6500
+          );
+          if (!res || res.error) return null;
+          return (res.result ?? null) as T | null;
+        }
+        return alchemyCall<T>(chain.alchemyNet, method, params);
+      };
 
       await Promise.all(
         candidates.map(async (cand) => {
@@ -656,11 +734,13 @@ export async function runEvmActivityArchaeology(
               { to: cand.to, data: `0x008cc262${padAddr}` },
               "latest",
             ]),
-            fetch(`${chain.blockscout}/api/v2/addresses/${cand.to}`, {
-              signal: AbortSignal.timeout(3000),
-            })
-              .then((r) => (r.ok ? r.json() : null))
-              .catch(() => null),
+            chain.blockscout
+              ? fetch(`${chain.blockscout}/api/v2/addresses/${cand.to}`, {
+                  signal: AbortSignal.timeout(3000),
+                })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .catch(() => null)
+              : Promise.resolve(null),
             fetch(`https://sourcify.dev/server/v2/contract/${chain.chainId}/${cand.to}`, {
               signal: AbortSignal.timeout(2500),
             })
@@ -692,7 +772,7 @@ export async function runEvmActivityArchaeology(
             asset: cand.asset,
             sentAmount: cand.sent,
             receivedAmount: cand.received,
-            netOutflow: cand.sent - cand.received,
+            netOutflow: cand.net,
             txCount: cand.txCount,
             firstDate: cand.firstDate,
             lastDate: cand.lastDate,
@@ -700,6 +780,7 @@ export async function runEvmActivityArchaeology(
             liveEarnedRaw: earned.toString(),
             hasLiveBalance: bal > 0n || earned > 0n,
             explorerUrl: `${chain.explorerAddr}${cand.to}`,
+            _estUsd: cand.estUsd,
           });
         })
       );
@@ -707,7 +788,10 @@ export async function runEvmActivityArchaeology(
   );
 
   allHits.sort(
-    (a, b) => Number(b.hasLiveBalance) - Number(a.hasLiveBalance) || b.netOutflow - a.netOutflow
+    (a, b) =>
+      Number(b.hasLiveBalance) - Number(a.hasLiveBalance) ||
+      b._estUsd - a._estUsd ||
+      b.netOutflow - a.netOutflow
   );
 
   return {
@@ -716,6 +800,6 @@ export async function runEvmActivityArchaeology(
     chainsAudited,
     totalTransfersScanned,
     earliestDate,
-    contractHits: allHits.slice(0, 30),
+    contractHits: allHits.slice(0, 30).map(({ _estUsd: _, ...hit }) => hit),
   };
 }

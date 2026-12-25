@@ -15,47 +15,59 @@ interface PriceCache {
 }
 
 const FALLBACK_PRICES: Record<string, number> = {
-  ethereum: 1400,
-  "wrapped-steth": 1650,
-  binancecoin: 430,
-  "polygon-ecosystem-token": 0.2,
-  "avalanche-2": 15,
-  mantle: 0.65,
+  ethereum: 1560,
+  "wrapped-steth": 1950,
+  binancecoin: 460,
+  "polygon-ecosystem-token": 0.06,
+  "avalanche-2": 6.0,
+  mantle: 0.2,
   xdai: 1.0,
   "usd-coin": 1.0,
   tether: 1.0,
   dai: 1.0,
-  arbitrum: 0.35,
-  optimism: 0.7,
-  zksync: 0.06,
-  solana: 55,
+  arbitrum: 0.11,
+  optimism: 0.065,
+  zksync: 0.006,
+  solana: 61,
   "jupiter-exchange-solana": 0.2,
-  starknet: 0.045,
-  hyperliquid: 18,
-  okb: 45,
-  coredaoorg: 0.4,
-  celo: 0.3,
-  bitcoin: 45000,
-  sui: 1.5,
-  aptos: 3.0,
-  cosmos: 2.0,
-  celestia: 1.5,
-  osmosis: 0.25,
-  "injective-protocol": 8.0,
-  "sei-network": 0.15,
-  "neutron-3": 0.15,
-  bonk: 0.0000018,
-  "magic-eden": 0.03,
-  "pyth-network": 0.12,
-  wormhole: 0.08,
-  "ekubo-protocol": 0.3,
-  lords: 0.05,
-  nostra: 0.03,
-  zetachain: 0.25,
-  raydium: 1.5,
-  "drift-protocol": 0.45,
-  "berachain-bera": 2.0,
-  "g-token": 0.015,
+  starknet: 0.065,
+  hyperliquid: 70,
+  okb: 83,
+  coredaoorg: 0.006,
+  celo: 0.05,
+  bitcoin: 49200,
+  "fractal-bitcoin": 0.125,
+  sui: 0.58,
+  aptos: 0.35,
+  cosmos: 0.96,
+  celestia: 0.24,
+  osmosis: 0.022,
+  "injective-protocol": 5.2,
+  "sei-network": 0.03,
+  "neutron-3": 0.03,
+  bonk: 0.000002,
+  "magic-eden": 0.029,
+  "pyth-network": 0.04,
+  wormhole: 0.006,
+  "ekubo-protocol": 1.15,
+  lords: 0.0035,
+  nostra: 0.004,
+  zetachain: 0.023,
+  raydium: 1.28,
+  "drift-protocol": 0.006,
+  "berachain-bera": 0.07,
+  "g-token": 0.0025,
+  layer3: 0.001,
+  chainlink: 7.9,
+  "lido-dao": 0.22,
+  "sonic-3": 0.025,
+  "worldcoin-wld": 0.26,
+  apecoin: 0.05,
+  "flare-networks": 0.004,
+  "crypto-com-chain": 0.033,
+  fantom: 0.02,
+  "metis-token": 1.75,
+  monad: 0.009,
 };
 
 let cache: PriceCache | null = null;
@@ -78,72 +90,55 @@ export async function getCorePrices(): Promise<Record<string, number>> {
 async function refreshPrices() {
   let liveSol = false;
   const merged = { ...FALLBACK_PRICES };
-  const ids = Object.keys(FALLBACK_PRICES).join(",");
+  const allIds = Object.keys(FALLBACK_PRICES);
+  const ids = allIds.join(",");
+  const llamaIds = allIds.map((id) => `coingecko:${id}`).join(",");
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(
-      `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd`,
-      { signal: controller.signal, cache: "no-store" },
-    );
-    clearTimeout(timer);
+  const cgPrices: Record<string, number> = {};
+  const llamaPrices: Record<string, number> = {};
+  const jupPrices: Record<string, number> = {};
 
-    if (res.ok) {
-      const json = (await res.json()) as Record<string, { usd?: number }>;
-      for (const [id, data] of Object.entries(json)) {
-        if (typeof data?.usd === "number" && data.usd > 0) {
-          merged[id] = data.usd;
-          if (id === "solana") liveSol = true;
-        }
-      }
-    }
-  } catch {
-    // ignore transient CoinGecko rate limits
-  }
-
-  // Secondary zero-rate-limit spot feed via 1Click + Jupiter Price API
+  // Fetch CoinGecko + DefiLlama (zero rate limit fallback covering all CoinGecko IDs) + Jupiter v3 in parallel
   await Promise.all([
     (async () => {
       try {
-        const res = await fetch("https://1click.chaindefuser.com/v0/tokens", {
-          signal: AbortSignal.timeout(4500),
-          cache: "no-store",
-        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(
+          `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd`,
+          { signal: controller.signal, cache: "no-store" },
+        );
+        clearTimeout(timer);
         if (!res.ok) return;
-        const tokens = (await res.json()) as Array<{
-          symbol?: string;
-          blockchain?: string;
-          price?: number;
-        }>;
-        const map: Array<[string, string, string]> = [
-          ["ETH", "eth", "ethereum"],
-          ["SOL", "sol", "solana"],
-          ["STRK", "starknet", "starknet"],
-          ["BTC", "btc", "bitcoin"],
-          ["SUI", "sui", "sui"],
-          ["APT", "aptos", "aptos"],
-          ["BNB", "bsc", "binancecoin"],
-          ["POL", "pol", "polygon-ecosystem-token"],
-          ["AVAX", "avax", "avalanche-2"],
-          ["ARB", "arb", "arbitrum"],
-          ["OP", "op", "optimism"],
-        ];
-        for (const [sym, chain, cgId] of map) {
-          const hit = tokens.find(
-            (t) =>
-              (t.symbol || "").toUpperCase() === sym &&
-              (t.blockchain || "").toLowerCase().includes(chain) &&
-              typeof t.price === "number" &&
-              t.price > 0,
-          );
-          if (hit?.price) {
-            merged[cgId] = hit.price;
-            if (cgId === "solana") liveSol = true;
+        const json = (await res.json()) as Record<string, { usd?: number }>;
+        for (const [id, data] of Object.entries(json || {})) {
+          if (typeof data?.usd === "number" && Number.isFinite(data.usd) && data.usd > 0) {
+            cgPrices[id] = data.usd;
           }
         }
       } catch {
-        // ignore
+        // ignore transient CoinGecko rate limits
+      }
+    })(),
+    (async () => {
+      try {
+        const res = await fetch(
+          `https://coins.llama.fi/prices/current/${encodeURIComponent(llamaIds)}`,
+          { signal: AbortSignal.timeout(4500), cache: "no-store" },
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          coins?: Record<string, { price?: number }>;
+        };
+        for (const [key, info] of Object.entries(json?.coins || {})) {
+          const id = key.startsWith("coingecko:") ? key.slice("coingecko:".length) : key;
+          const p = Number(info?.price);
+          if (Number.isFinite(p) && p > 0) {
+            llamaPrices[id] = p;
+          }
+        }
+      } catch {
+        // ignore transient DefiLlama errors
       }
     })(),
     (async () => {
@@ -162,22 +157,37 @@ async function refreshPrices() {
         });
         if (!res.ok) return;
         const json = (await res.json()) as Record<string, { usdPrice?: number }>;
-        const livePrice = Number(json[jupIds[0]]?.usdPrice);
-        if (Number.isFinite(livePrice) && livePrice > 0) {
-          merged.solana = livePrice;
-          liveSol = true;
+        const pairs: Array<[string, string]> = [
+          [jupIds[0], "solana"],
+          [jupIds[1], "jupiter-exchange-solana"],
+          [jupIds[2], "bonk"],
+          [jupIds[3], "magic-eden"],
+          [jupIds[4], "raydium"],
+          [jupIds[5], "drift-protocol"],
+        ];
+        for (const [mint, cgId] of pairs) {
+          const px = Number(json[mint]?.usdPrice);
+          if (Number.isFinite(px) && px > 0) jupPrices[cgId] = px;
         }
-        if (json[jupIds[1]]?.usdPrice)
-          merged["jupiter-exchange-solana"] = Number(json[jupIds[1]].usdPrice);
-        if (json[jupIds[2]]?.usdPrice) merged.bonk = Number(json[jupIds[2]].usdPrice);
-        if (json[jupIds[3]]?.usdPrice) merged["magic-eden"] = Number(json[jupIds[3]].usdPrice);
-        if (json[jupIds[4]]?.usdPrice) merged.raydium = Number(json[jupIds[4]].usdPrice);
-        if (json[jupIds[5]]?.usdPrice) merged["drift-protocol"] = Number(json[jupIds[5]].usdPrice);
       } catch {
         // ignore
       }
     })(),
   ]);
+
+  // Layer live feeds: DefiLlama baseline -> CoinGecko -> Jupiter spot for Solana tokens
+  for (const [id, px] of Object.entries(llamaPrices)) {
+    merged[id] = px;
+    if (id === "solana") liveSol = true;
+  }
+  for (const [id, px] of Object.entries(cgPrices)) {
+    merged[id] = px;
+    if (id === "solana") liveSol = true;
+  }
+  for (const [id, px] of Object.entries(jupPrices)) {
+    merged[id] = px;
+    if (id === "solana") liveSol = true;
+  }
 
   cache = { prices: merged, liveSol, updatedAt: Date.now() };
   return merged;
@@ -187,7 +197,7 @@ export async function getSolanaMintPrices(
   mints: string[],
 ): Promise<Record<string, { price: number; symbol?: string; live?: boolean }>> {
   const result: Record<string, { price: number; symbol?: string; live?: boolean }> = {};
-  const unique = Array.from(new Set(mints.filter(Boolean))).slice(0, 500);
+  const unique = Array.from(new Set(mints.filter(Boolean))).slice(0, 1200);
   if (unique.length === 0) return result;
 
   const known: Record<
@@ -216,7 +226,7 @@ export async function getSolanaMintPrices(
   };
 
   const core = await getCorePrices();
-  const solBase = core.solana || 55;
+  const solBase = core.solana || 61;
   for (const m of unique) {
     const k = known[m];
     if (k) {
@@ -227,8 +237,8 @@ export async function getSolanaMintPrices(
   }
 
   const chunks: string[][] = [];
-  for (let i = 0; i < unique.length; i += 50) {
-    chunks.push(unique.slice(i, i + 50));
+  for (let i = 0; i < unique.length; i += 100) {
+    chunks.push(unique.slice(i, i + 100));
   }
 
   // Primary: Jupiter Price v3 (with liquidity sanity check against illiquid spoof tokens)

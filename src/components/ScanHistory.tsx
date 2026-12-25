@@ -1,4 +1,5 @@
 "use client";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   calendar,
@@ -24,7 +25,9 @@ import type { ScanJob } from "@/lib/scan-session";
 import type { UnifiedScanSummary } from "@/lib/types";
 
 const signed = (n: number) => (n < 0 ? "−" : "+") + "$" + Math.abs(n).toFixed(2);
-const button = "text-sky-200 underline underline-offset-4 disabled:opacity-40";
+const actionLink =
+  "min-h-[34px] px-2.5 rounded-md inline-flex items-center text-sky-200 hover:text-white hover:bg-white/[0.06] underline underline-offset-4 disabled:opacity-40 cursor-pointer";
+
 export function ScanHistory({
   open,
   onClose,
@@ -44,7 +47,7 @@ export function ScanHistory({
   summary: UnifiedScanSummary | null;
   busy: boolean;
   canWatch: boolean;
-  onScan: (addresses: string[]) => void;
+  onScan: (addresses: string[], opts?: { preApproved?: boolean }) => void;
 }) {
   const [rows, setRows] = useState<Snapshot[] | null>(null);
   const [watch, setWatch] = useState<string[] | null>(null);
@@ -54,6 +57,7 @@ export function ScanHistory({
   const enabled = rows !== null;
   const changes = current && rows ? diff(current, rows) : null;
   const lastSaved = useRef("");
+
   useEffect(() => {
     function load() {
       try {
@@ -66,6 +70,7 @@ export function ScanHistory({
     window.addEventListener("storage", load);
     return () => window.removeEventListener("storage", load);
   }, []);
+
   function save(next: Snapshot[] | null) {
     try {
       if (next === null) localStorage.removeItem(historyKey);
@@ -76,6 +81,7 @@ export function ScanHistory({
       setError(true);
     }
   }
+
   useEffect(() => {
     if (!enabled || !current || lastSaved.current === current.id + current.date) return;
     lastSaved.current = current.id + current.date;
@@ -86,30 +92,44 @@ export function ScanHistory({
       setError(true);
     }
   }, [current, enabled]);
+
   const callback = useRef(onScan);
   useEffect(() => {
     callback.current = onScan;
   }, [onScan]);
+
   useEffect(() => {
     if (!watch || busy || !canWatch || !enabled) return;
     const timer = window.setInterval(
       () => {
-        if (document.visibilityState === "visible") callback.current(watch);
+        if (document.visibilityState === "visible") {
+          callback.current(watch, { preApproved: true });
+        }
       },
       15 * 60 * 1000,
     );
     return () => window.clearInterval(timer);
   }, [watch, busy, canWatch, enabled]);
+
   useEffect(() => {
     if (current && watch && current.addresses.join("\n") !== watch.join("\n")) setWatch(null);
   }, [current, watch]);
+
+  // Only show inline status bar when there is an active delta, active monitor, or storage error
+  // (avoids redundant "Scan history" button right under "Scan results" since HeaderNav already has History)
+  const showInlineStatus = visible && Boolean(changes || watch || error);
+
   return (
     <>
-      {visible && (summary || watch || error) && (
+      {showInlineStatus && (
         <div className="history-summary">
           <button type="button" aria-haspopup="dialog" onClick={onOpen}>
-            <History size={15} /> Scan history
-            {watch && (busy || !canWatch ? " · Monitoring paused" : " · Monitoring every 15 min")}
+            <History size={15} />
+            {watch
+              ? busy || !canWatch
+                ? "Monitoring paused"
+                : "Monitoring every 15 min"
+              : "Scan history"}
             {events.length > 0 && ` · ${events.length} unlocks`}
           </button>
           {changes && (
@@ -130,20 +150,23 @@ export function ScanHistory({
         <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
         <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
           <DialogContent className="history-dialog dz-surface relative rounded-2xl w-full max-w-xl p-5 sm:p-7 space-y-5 text-slate-300">
-            <DialogClose aria-label="Close" className="icon-btn absolute top-4 right-4">
+            <DialogClose
+              aria-label="Close scan history"
+              className="modal-close-btn absolute top-4 right-4 text-slate-300 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+            >
               <X size={18} />
             </DialogClose>
-            <div>
+            <div className="pr-10">
               <DialogTitle className="text-xl font-semibold tracking-tight text-white">
                 Scan history
               </DialogTitle>
-              <DialogDescription className="mt-2 text-slate-400">
-                Save up to 20 scans in this browser. History includes public addresses, totals and unlock
-                dates.
+              <DialogDescription className="mt-2 text-slate-300/80">
+                Save up to 20 scans in this browser. History includes public addresses, totals, and
+                unlock dates.
               </DialogDescription>
             </div>
             <div className="flex flex-wrap justify-between items-center gap-2">
-              <label className="flex items-center gap-2 font-medium text-slate-100">
+              <label className="flex items-center gap-2.5 font-medium text-slate-100 min-h-[34px] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={enabled}
@@ -164,7 +187,8 @@ export function ScanHistory({
               </label>
               {enabled && (
                 <button
-                  className={button}
+                  type="button"
+                  className={actionLink}
                   onClick={() => {
                     setWatch(null);
                     save(null);
@@ -174,10 +198,22 @@ export function ScanHistory({
                 </button>
               )}
             </div>
+
+            {!enabled && (
+              <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3.5 text-xs text-slate-300 leading-relaxed space-y-1">
+                <p className="font-medium text-slate-100">Why enable local history?</p>
+                <p>
+                  Compare balance deltas between scans, recheck saved wallet batches in 1 click,
+                  auto-watch wallets every 15 minutes, and export token unlock calendars (.ics). Data
+                  never leaves this browser.
+                </p>
+              </div>
+            )}
+
             {error && (
               <p className="text-amber-200">
                 Local storage unavailable or full. History may be incomplete.{" "}
-                <button className={button} onClick={() => save(null)}>
+                <button type="button" className={actionLink} onClick={() => save(null)}>
                   Clear storage
                 </button>
               </p>
@@ -192,85 +228,101 @@ export function ScanHistory({
               <p>Incomplete coverage or unpriced tokens. Changes are hidden for this scan.</p>
             )}
             {rows && rows.length > 0 && (
-              <details>
-                <summary className="cursor-pointer text-sky-200">
-                  Saved scans · Standard rechecks use no archive credits
+              <details open>
+                <summary className="cursor-pointer text-sky-200 font-medium min-h-[34px] flex items-center">
+                  Saved scans ({rows.length}) · Standard rechecks use no archive credits
                 </summary>
-                {rows.map((r) => (
-                  <div
-                    key={r.id}
-                    className="border-t border-white/10 mt-2 pt-2 flex flex-wrap gap-3 items-center"
-                  >
-                    <div className="mr-auto">
-                      <p>
-                        {new Date(r.date).toLocaleString()} · {r.deep ? "Deep" : "Standard"}
-                        {r.partial ? " · Partial" : ""}
-                      </p>
-                      <p className="text-slate-400">
-                        {shortAddr(r.addresses[0])}{" "}
-                        {r.addresses.length > 1 ? `+${r.addresses.length - 1}` : ""} · $
-                        {r.total.toFixed(2)} USD · ${r.claimable.toFixed(2)} claimable
-                      </p>
+                <div className="mt-1 space-y-1">
+                  {rows.map((r) => (
+                    <div
+                      key={r.id}
+                      className="border-t border-white/10 pt-2.5 flex flex-wrap gap-2 items-center"
+                    >
+                      <div className="mr-auto min-w-0">
+                        <p className="text-slate-100">
+                          {new Date(r.date).toLocaleString()} · {r.deep ? "Deep" : "Standard"}
+                          {r.partial ? " · Partial" : ""}
+                        </p>
+                        <p className="text-slate-300/80 font-mono text-xs">
+                          {shortAddr(r.addresses[0])}{" "}
+                          {r.addresses.length > 1 ? `+${r.addresses.length - 1}` : ""} · $
+                          {r.total.toLocaleString("en-US", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}{" "}
+                          USD · $
+                          {r.claimable.toLocaleString("en-US", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}{" "}
+                          claimable
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className={actionLink}
+                          onClick={() => {
+                            setWatch(null);
+                            onClose();
+                            onScan(r.addresses, { preApproved: true });
+                          }}
+                        >
+                          Recheck
+                        </button>
+                        <button
+                          type="button"
+                          className="min-h-[34px] px-2.5 rounded-md text-slate-300 hover:text-rose-300 hover:bg-white/[0.05] cursor-pointer"
+                          onClick={() => {
+                            setWatch(null);
+                            save(rows.filter((x) => x.id !== r.id));
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      disabled={busy}
-                      className={button}
-                      onClick={() => {
-                        setWatch(null);
-                        onClose();
-                        onScan(r.addresses);
-                      }}
-                    >
-                      Recheck
-                    </button>
-                    <button
-                      className="text-slate-400"
-                      onClick={() => {
-                        setWatch(null);
-                        save(rows.filter((x) => x.id !== r.id));
-                      }}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </details>
             )}
             {enabled && (watch || current) && (
               <div className="flex flex-wrap gap-2 items-center">
                 <button
-                  className={button}
+                  type="button"
+                  className={actionLink}
                   disabled={!watch && (!canWatch || busy)}
                   onClick={() => setWatch(watch ? null : current!.addresses)}
                 >
                   {watch ? "Stop monitoring" : "Watch this list every 15 min"}
                 </button>
-                <span>
-                  {watch && (busy || !canWatch) ? "Paused · " : ""}Standard scans only while this tab and
-                  Scanner are visible
+                <span className="text-xs text-slate-300/80">
+                  {watch && (busy || !canWatch) ? "Paused · " : ""}Standard scans only while this tab
+                  and Scanner are visible
                 </span>
               </div>
             )}
             {!!events.length && (
               <div className="border-t border-white/10 pt-3 space-y-2">
-                <div className="flex justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <strong className="text-slate-100">Unlock calendar · {events.length}</strong>
                   <a
-                    className={button}
+                    className={actionLink}
                     download="unbury-unlocks.ics"
                     href={"data:text/calendar;charset=utf-8," + encodeURIComponent(calendar(events))}
                   >
                     Export .ics
                   </a>
                 </div>
-                <div className="space-y-1 max-h-36 overflow-y-auto">
+                <div className="space-y-1 max-h-36 overflow-y-auto text-xs font-mono">
                   {events.map((e, i) => (
                     <p key={i}>
                       {new Date(e.date).toLocaleString()} · {e.label} · {shortAddr(e.address)}
                     </p>
                   ))}
                 </div>
-                <p className="text-slate-400">
+                <p className="text-xs text-slate-400">
                   Local time · Only reported dates. Recheck availability before claiming.
                 </p>
               </div>

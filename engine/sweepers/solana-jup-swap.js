@@ -52,6 +52,13 @@ export async function swapSolanaTokensToSol({
         continue;
       }
       const quoteResponse = await qRes.json();
+      if (
+        quoteResponse?.inputMint !== tok.mint ||
+        quoteResponse?.outputMint !== WSOL_MINT ||
+        String(quoteResponse?.inAmount || '') !== String(tok.rawAmount)
+      ) {
+        throw new Error('Jupiter quote input/output mint or amount mismatch');
+      }
       const outLamports = Number(quoteResponse?.outAmount || 0);
       const outSol = outLamports / LAMPORTS_PER_SOL;
       const outUsd = outSol * solPrice;
@@ -98,6 +105,15 @@ export async function swapSolanaTokensToSol({
       if (!swapData?.swapTransaction) throw new Error('Missing swapTransaction');
 
       const vtx = VersionedTransaction.deserialize(Buffer.from(swapData.swapTransaction, 'base64'));
+      const feePayer = vtx.message.staticAccountKeys?.[0]?.toBase58?.();
+      if (feePayer !== owner) {
+        throw new Error(`Unexpected Jupiter swap fee payer: ${feePayer || 'unknown'}`);
+      }
+      // Simulate transaction on-chain BEFORE signing and broadcasting!
+      const sim = await conn.simulateTransaction(vtx, { sigVerify: false, commitment: 'confirmed' });
+      if (sim?.value?.err !== null) {
+        throw new Error(`Jupiter swap simulation failed: ${JSON.stringify(sim?.value?.err)}`);
+      }
       vtx.sign([kp]);
       const sig = await conn.sendRawTransaction(vtx.serialize(), { skipPreflight: false });
       await conn.confirmTransaction(sig, 'confirmed');

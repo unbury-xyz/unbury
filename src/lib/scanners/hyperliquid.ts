@@ -128,11 +128,12 @@ export async function scanHyperliquidForEvm(
     const spotBalances: HyperliquidSummary["spotBalances"] = [];
     for (const b of spot?.balances || []) {
       const total = Number(b.total || 0);
-      if (!Number.isFinite(total) || total <= 0.0001) continue;
+      if (!Number.isFinite(total) || total <= 0) continue;
       const coin = String(b.coin || "");
       const px = meta.prices.get(coin) || 0;
       const usdValue = total * px;
-      if (usdValue >= 0.01 || (coin !== "USDC" && total > 0.001)) {
+      // Filter spot dust by USD value (< $0.01) instead of raw token units so fractional BTC/ETH isn't dropped
+      if (usdValue >= 0.01) {
         spotBalances.push({ coin, total, usdValue });
       }
     }
@@ -143,12 +144,14 @@ export async function scanHyperliquidForEvm(
       return Number.isFinite(eq) && eq > 0 ? s + eq : s;
     }, 0);
 
-    const stakedHype =
-      Number(staking?.delegated || 0) +
-      Number(staking?.undelegated || 0) +
-      Number(staking?.totalPendingWithdrawal || 0);
+    const delegatedHype = Math.max(0, Number(staking?.delegated || 0) || 0);
+    const pendingHype = Math.max(0, Number(staking?.totalPendingWithdrawal || 0) || 0);
+    const undelegatedHype = Math.max(0, Number(staking?.undelegated || 0) || 0);
+    const stakedHype = delegatedHype + pendingHype;
     const hypePx = meta.prices.get("HYPE") || 0;
     const stakedHypeUsd = stakedHype * hypePx;
+    const stakedHypeUndelegated = undelegatedHype;
+    const stakedHypeUndelegatedUsd = undelegatedHype * hypePx;
 
     // Probe HIP-3 builder Perp DEXs in parallel (only if user has any HL activity or always fast <1s!)
     const hip3Dexs: Array<{ dex: string; usdValue: number }> = [];
@@ -170,7 +173,13 @@ export async function scanHyperliquidForEvm(
 
     const spotUsd = spotBalances.reduce((s, b) => s + b.usdValue, 0);
     const hip3Usd = hip3Dexs.reduce((s, d) => s + d.usdValue, 0);
-    const totalUsd = perpAccountUsd + spotUsd + vaultsUsd + stakedHypeUsd + hip3Usd;
+    const totalUsd =
+      perpAccountUsd +
+      spotUsd +
+      vaultsUsd +
+      stakedHypeUsd +
+      stakedHypeUndelegatedUsd +
+      hip3Usd;
 
     if (totalUsd < 0.01 && spotBalances.length === 0) return null;
 
@@ -181,6 +190,8 @@ export async function scanHyperliquidForEvm(
       vaultsUsd,
       stakedHype,
       stakedHypeUsd,
+      stakedHypeUndelegated,
+      stakedHypeUndelegatedUsd,
       hip3Dexs,
       totalUsd,
     };

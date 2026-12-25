@@ -274,7 +274,7 @@ export function LocalFarmSection() {
         sui: suiCollector.trim(),
         aptos: aptCollector.trim(),
         btc: btcCollector.trim(),
-        cosmos: cosmosAtomCollector.trim() ? { cosmos: cosmosAtomCollector.trim() } : {},
+        cosmos: cosmosAtomCollector.trim() ? { cosmoshub: cosmosAtomCollector.trim() } : {},
       },
       target: { chain: targetChain, token: targetToken },
       starknetToEvm,
@@ -373,12 +373,17 @@ export function LocalFarmSection() {
     return (
       <div id="open-source-audit" className="max-w-3xl mx-auto space-y-8 dz-fade-up">
         <div className="space-y-3">
-          <h2 className="font-display text-2xl font-semibold text-white tracking-tight">
-            Set up a local batch
-          </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="font-display text-2xl font-semibold text-white tracking-tight">
+              Set up a local batch
+            </h2>
+            <span className="px-2 py-0.5 rounded-full border border-white/[0.14] bg-white/[0.04] text-[10px] font-mono uppercase tracking-wider text-slate-300">
+              Self-host
+            </span>
+          </div>
           <p className="text-sm text-indigo-100/82 leading-relaxed max-w-2xl">
             Manage up to 50 wallets on your computer. Open the local app at{" "}
-            <code className="text-slate-100">127.0.0.1:3030</code> and choose Empty wallet → Local batch.
+            <code className="text-slate-100">127.0.0.1:3030</code> and choose Consolidate → Local batch.
             Review the plan before you sign or send anything.
           </p>
           <p className="flex gap-2 items-start text-xs text-slate-400 leading-relaxed">
@@ -526,6 +531,7 @@ export function LocalFarmSection() {
                   <button
                     type="button"
                     onClick={handleDeleteVault}
+                    aria-label="Delete saved encrypted vault file"
                     title="Delete saved encrypted vault file"
                     className="h-8 w-8 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-indigo-200/70 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
                   >
@@ -564,7 +570,17 @@ export function LocalFarmSection() {
                   const primaryEvm = w.evm[0];
                   const primarySol = w.solana[0];
                   const primarySn = w.starknet[0];
-                  const mainAddrs = [primaryEvm, primarySol, primarySn].filter(Boolean);
+                  const primarySui = w.sui[0];
+                  const primaryApt = w.aptos[0];
+                  const primaryBtc = w.btc[0];
+                  const mainAddrs = [
+                    primaryEvm,
+                    primarySol,
+                    primarySn,
+                    primarySui,
+                    primaryApt,
+                    primaryBtc,
+                  ].filter(Boolean);
                   const allLocked = mainAddrs.length > 0 && mainAddrs.every((a) => protectedAddrs[a]);
                   return (
                     <div
@@ -576,6 +592,9 @@ export function LocalFarmSection() {
                         {primaryEvm && <span className="text-indigo-200/70">EVM {shortAddr(primaryEvm, 6, 4)}</span>}
                         {primarySol && <span className="text-indigo-200/70">SOL {shortAddr(primarySol, 5, 4)}</span>}
                         {primarySn && <span className="text-indigo-200/70">STRK {shortAddr(primarySn, 6, 4)}</span>}
+                        {primarySui && <span className="text-indigo-200/70">SUI {shortAddr(primarySui, 6, 4)}</span>}
+                        {primaryApt && <span className="text-indigo-200/70">APT {shortAddr(primaryApt, 6, 4)}</span>}
+                        {primaryBtc && <span className="text-indigo-200/70">BTC {shortAddr(primaryBtc, 6, 4)}</span>}
                       </div>
                       {mainAddrs.length > 0 && (
                         <button

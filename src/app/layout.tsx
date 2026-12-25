@@ -31,7 +31,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Unbury — Find Forgotten Crypto Across 7 Ecosystems",
     description:
-      "Open-source on-chain radar & AI audit across 100+ EVM chains, Solana, Bitcoin, Starknet, Sui, Aptos, and Cosmos. Recover unclaimed airdrops, stuck bridges, Safes, native stakes, NFT bids, and Solana rent.",
+      "Open-source, read-only on-chain radar across 100+ EVM chains, Solana, Bitcoin, Starknet, Sui, Aptos, and Cosmos. Recover unclaimed airdrops, stuck bridges, Safes, native stakes, NFT bids, and Solana rent.",
     url: SITE_URL,
     siteName: "Unbury",
     type: "website",
@@ -48,7 +48,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Unbury — Find Forgotten Crypto Across 7 Ecosystems",
     description:
-      "Open-source on-chain radar & AI recovery tool for forgotten airdrops, stuck bridges, Safes, stakes & Solana rent across 7 ecosystems.",
+      "Open-source on-chain radar & recovery tool for forgotten airdrops, stuck bridges, Safes, stakes & Solana rent across 7 ecosystems.",
     images: ["/og-image.png"],
   },
 };

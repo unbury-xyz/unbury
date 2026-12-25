@@ -2,11 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { SOLANA_CONSTANTS, resolveArchiveSolanaRpc } from "@/config/chains";
-import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
+import { FEE_CONFIG, hasTreasuryAddress } from "@/config/fees";
 import { hasLiveSolPrice, getCorePrices } from "@/lib/prices";
 import { hasUpstash, upstashCmd } from "@/lib/redis";
 
 export const PRO_COOKIE_NAME = "dz_pro_session";
+
+const FALLBACK_SOL_USD = 61;
 
 export const PRO_PLAN = {
   priceUsd: 3,
@@ -14,11 +16,24 @@ export const PRO_PLAN = {
   minUsdcAcceptUnits: 2_950_000n,
   maxUsdcAcceptUnits: 3_150_000n, // reject unrelated whale transfers on public treasury explorer
   maxPaymentAgeSec: 1800, // tx must be confirmed within last 30 minutes (blocks old tx replay!)
-  priceSol: 0.055, // fallback display only; live verification uses current SOL spot price
+  priceSol: Math.ceil((3 / FALLBACK_SOL_USD) * 1e6) / 1e6, // fallback display only; live verification uses current SOL spot price
   credits: 50,
   durationDays: 30,
   freeMaxWallets: Math.max(1, Number(process.env.MAX_FREE_SCAN_ADDRESSES || "5") || 5),
   proMaxWallets: Math.max(10, Number(process.env.MAX_PRO_SCAN_ADDRESSES || "50") || 50),
+};
+
+const EVM_PAYMENT_RPCS: Record<"base_usdc" | "arb_usdc", readonly string[]> = {
+  base_usdc: [
+    "https://base-rpc.publicnode.com",
+    "https://mainnet.base.org",
+    "https://base.drpc.org",
+  ],
+  arb_usdc: [
+    "https://arbitrum-one-rpc.publicnode.com",
+    "https://arb1.arbitrum.io/rpc",
+    "https://arbitrum.drpc.org",
+  ],
 };
 
 export const PAYMENT_RAILS = {
@@ -88,12 +103,12 @@ export async function canAcceptPayments(): Promise<boolean> {
 }
 
 function getSigningSecret(): string {
-  const configured = process.env.PRO_PASS_SECRET?.trim() || process.env.ALCHEMY_API_KEY?.trim();
+  const configured = process.env.PRO_PASS_SECRET?.trim();
   if (configured) return configured;
   if (process.env.NODE_ENV === "production" && process.env.DUSTZERO_LOCAL_MODE !== "1") {
-    return EPHEMERAL_FALLBACK_SECRET;
+    throw new Error("PRO_PASS_SECRET is required in production.");
   }
-  return "unbury-local-dev-signing-secret";
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 export function signPassToken(passId: string): string {
@@ -103,6 +118,13 @@ export function signPassToken(passId: string): string {
 
 export function verifyPassToken(token: string | undefined | null): string | null {
   if (!token || typeof token !== "string") return null;
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.DUSTZERO_LOCAL_MODE !== "1" &&
+    !process.env.PRO_PASS_SECRET?.trim()
+  ) {
+    return null;
+  }
   const trimmed = token.trim();
   const dot = trimmed.indexOf(".");
   if (dot <= 0) return null;
@@ -123,12 +145,13 @@ export async function getDynamicSolPassPrice(): Promise<{
   minLamports: number;
   maxLamports: number;
 }> {
-  const prices = await getCorePrices().catch(() => ({ solana: 55 }));
-  const solUsd = Number(prices.solana);
+  const prices = await getCorePrices().catch(() => ({ solana: FALLBACK_SOL_USD }));
+  const rawSolUsd = Number(prices.solana);
+  const solUsd = Number.isFinite(rawSolUsd) && rawSolUsd > 0 ? rawSolUsd : FALLBACK_SOL_USD;
   const exactSol = PRO_PLAN.priceUsd / solUsd;
   const roundedSol = Math.ceil(exactSol * 1e6) / 1e6;
-  const minLamports = Math.floor(roundedSol * 0.98 * 1e9);
-  const maxLamports = Math.ceil(roundedSol * 1.02 * 1e9);
+  const minLamports = Math.floor(roundedSol * 0.95 * 1e9);
+  const maxLamports = Math.ceil(roundedSol * 1.05 * 1e9);
   return { solAmount: roundedSol, minLamports, maxLamports };
 }
 
@@ -265,26 +288,50 @@ if #fresh > 0 then
 end
 return #fresh`;
 
-function receiptKeys(passId: string, job: string, wallets: string[]) {
-  return [...new Set(wallets)].map(
-    (wallet) =>
-      "dz:scan:" +
-      crypto
-        .createHash("sha256")
-        .update(JSON.stringify([passId, job, wallet]))
-        .digest("hex"),
+function receiptKey(passId: string, job: string, wallet: string) {
+  return (
+    "dz:scan:" +
+    crypto
+      .createHash("sha256")
+      .update(JSON.stringify([passId, job, wallet]))
+      .digest("hex")
   );
 }
 
-export async function unpaidCount(passId: string, job: string, wallets: string[]) {
-  const keys = receiptKeys(passId, job, wallets);
-  if (!keys.length) return 0;
+function receiptKeys(passId: string, job: string, wallets: string[]) {
+  return [...new Set(wallets)].map((wallet) => receiptKey(passId, job, wallet));
+}
+
+export async function getSettledWallets(
+  passId: string,
+  job: string,
+  wallets: string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(wallets)];
+  const settled = new Set<string>();
+  if (!unique.length) return settled;
+  const keys = unique.map((wallet) => receiptKey(passId, job, wallet));
   if (hasUpstash()) {
     const paid = await upstashCmd<Array<string | null>>(["MGET", ...keys]);
-    return paid ? paid.filter((x) => !x).length : keys.length;
+    if (!paid) return settled;
+    unique.forEach((wallet, idx) => {
+      if (paid[idx]) settled.add(wallet);
+    });
+    return settled;
   }
   const receipts = readLocalStore().scans || {};
-  return keys.filter((k) => !(receipts[k] > Date.now())).length;
+  const now = Date.now();
+  unique.forEach((wallet, idx) => {
+    if (receipts[keys[idx]] > now) settled.add(wallet);
+  });
+  return settled;
+}
+
+export async function unpaidCount(passId: string, job: string, wallets: string[]) {
+  const unique = [...new Set(wallets)];
+  if (!unique.length) return 0;
+  const settled = await getSettledWallets(passId, job, unique);
+  return unique.length - settled.size;
 }
 
 export async function settleCompleted(passId: string, job: string, wallets: string[]): Promise<number> {
@@ -385,6 +432,39 @@ async function fetchSolanaTransactionWithFailover(txHash: string): Promise<{
   return null;
 }
 
+async function fetchEvmRpcWithFailover<T>(
+  rpcs: readonly string[],
+  method: string,
+  params: unknown[],
+  timeoutMs: number,
+): Promise<{ result: T; rpc: string } | null> {
+  for (const rpc of rpcs) {
+    try {
+      const res = await fetch(rpc, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method,
+          params,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const j = (await res.json().catch(() => null)) as { result?: T | null; error?: unknown } | null;
+      if (!j || typeof j !== "object" || j.error) continue;
+      if (j.result !== undefined && j.result !== null) {
+        return { result: j.result, rpc };
+      }
+    } catch {
+      // try next EVM RPC
+    }
+  }
+  return null;
+}
+
 /**
  * Verifies a real on-chain USDC (Base/Arbitrum/Solana) or SOL (Solana) Pro Pass payment
  * with multi-RPC failover, 30-min freshness window, and atomic replay protection.
@@ -404,32 +484,19 @@ export async function verifyProPaymentOnChain(params: {
     if (!/^0x[a-fA-F0-9]{64}$/.test(cleanHash)) {
       return { ok: false, error: "Invalid EVM transaction hash." };
     }
-    if (!isTreasuryConfigured("evm")) {
+    if (!hasTreasuryAddress("evm")) {
       return { ok: false, error: "EVM treasury address is not configured on this server." };
     }
     const cfg = PAYMENT_RAILS[rail];
+    const rpcs = EVM_PAYMENT_RPCS[rail];
     const treasury = FEE_CONFIG.treasury.evm.toLowerCase();
 
-    const res = await fetch(cfg.rpc, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "eth_getTransactionReceipt",
-        params: [cleanHash],
-      }),
-      signal: AbortSignal.timeout(7000),
-      cache: "no-store",
-    });
-    const j = (await res.json()) as {
-      result?: {
-        status?: string;
-        blockNumber?: string;
-        logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
-      } | null;
-    };
-    const receipt = j?.result;
+    const receiptHit = await fetchEvmRpcWithFailover<{
+      status?: string;
+      blockNumber?: string;
+      logs?: Array<{ address?: string; topics?: string[]; data?: string }>;
+    }>(rpcs, "eth_getTransactionReceipt", [cleanHash], 7000);
+    const receipt = receiptHit?.result;
     if (!receipt) {
       return {
         ok: false,
@@ -441,32 +508,37 @@ export async function verifyProPaymentOnChain(params: {
       return { ok: false, error: "Transaction reverted on-chain." };
     }
 
-    if (!receipt.blockNumber)
+    if (!receipt.blockNumber) {
       return { ok: false, pending: true, error: "Waiting for a confirmed payment block." };
-    if (receipt.blockNumber) {
-      const blkRes = await fetch(cfg.rpc, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 2,
-          method: "eth_getBlockByNumber",
-          params: [receipt.blockNumber, false],
-        }),
-        signal: AbortSignal.timeout(5000),
-        cache: "no-store",
-      });
-      const blkJson = (await blkRes.json().catch(() => null)) as {
-        result?: { timestamp?: string } | null;
-      } | null;
-      const blockTs = blkJson?.result?.timestamp ? Number(BigInt(blkJson.result.timestamp)) : 0;
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (!blockTs || nowSec - blockTs > PRO_PLAN.maxPaymentAgeSec) {
-        return {
-          ok: false,
-          error: "Payment transaction is older than 30 minutes and cannot activate a new Pass.",
-        };
+    }
+    const orderedRpcs = [receiptHit.rpc, ...rpcs.filter((r) => r !== receiptHit.rpc)];
+    const blkHit = await fetchEvmRpcWithFailover<{ timestamp?: string }>(
+      orderedRpcs,
+      "eth_getBlockByNumber",
+      [receipt.blockNumber, false],
+      5000,
+    );
+    let blockTs = 0;
+    if (blkHit?.result?.timestamp && /^0x[0-9a-fA-F]+$/.test(blkHit.result.timestamp)) {
+      try {
+        blockTs = Number(BigInt(blkHit.result.timestamp));
+      } catch {
+        blockTs = 0;
       }
+    }
+    if (!blockTs) {
+      return {
+        ok: false,
+        pending: true,
+        error: "Waiting for a confirmed payment block — retrying automatically…",
+      };
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (nowSec - blockTs > PRO_PLAN.maxPaymentAgeSec) {
+      return {
+        ok: false,
+        error: "Payment transaction is older than 30 minutes and cannot activate a new Pass.",
+      };
     }
 
     const expectedToTopic = `0x${treasury.slice(2).padStart(64, "0")}`;
@@ -493,7 +565,7 @@ export async function verifyProPaymentOnChain(params: {
     if (!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(cleanHash)) {
       return { ok: false, error: "Invalid Solana transaction signature." };
     }
-    if (!isTreasuryConfigured("solana")) {
+    if (!hasTreasuryAddress("solana")) {
       return { ok: false, error: "Solana treasury address is not configured on this server." };
     }
     const treasury = FEE_CONFIG.treasury.solana;
@@ -541,7 +613,7 @@ export async function verifyProPaymentOnChain(params: {
     if (!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(cleanHash)) {
       return { ok: false, error: "Invalid Solana transaction signature." };
     }
-    if (!isTreasuryConfigured("solana")) {
+    if (!hasTreasuryAddress("solana")) {
       return { ok: false, error: "Solana treasury address is not configured on this server." };
     }
     const treasury = FEE_CONFIG.treasury.solana;
@@ -611,7 +683,7 @@ export function isSandboxProAllowed(): boolean {
   return (
     process.env.DUSTZERO_LOCAL_MODE === "1" ||
     (process.env.NODE_ENV !== "production" &&
-      !isTreasuryConfigured("evm") &&
-      !isTreasuryConfigured("solana"))
+      !hasTreasuryAddress("evm") &&
+      !hasTreasuryAddress("solana"))
   );
 }

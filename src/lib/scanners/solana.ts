@@ -20,14 +20,65 @@ import type {
   SolanaTokenAccountItem,
 } from "@/lib/types";
 
+interface ParsedTokenExtension {
+  extension?: string;
+  state?: {
+    withheldAmount?: string | number;
+  };
+}
+
 interface ParsedTokenInfo {
   mint: string;
   state?: string;
+  extensions?: ParsedTokenExtension[];
   tokenAmount: {
     amount: string;
     decimals: number;
     uiAmount: number | null;
   };
+}
+
+function inspectToken2022Extensions(extensions?: ParsedTokenExtension[]): {
+  hasWithheldFee: boolean;
+  isNonTransferable: boolean;
+} {
+  let hasWithheldFee = false;
+  let isNonTransferable = false;
+  if (!Array.isArray(extensions)) return { hasWithheldFee, isNonTransferable };
+  for (const ext of extensions) {
+    if (ext?.extension === "transferFeeAmount") {
+      try {
+        if (BigInt(String(ext.state?.withheldAmount ?? "0")) > 0n) {
+          hasWithheldFee = true;
+        }
+      } catch {
+        // ignore malformed withheldAmount
+      }
+    } else if (
+      ext?.extension === "nonTransferableAccount" ||
+      ext?.extension === "nonTransferable"
+    ) {
+      isNonTransferable = true;
+    }
+  }
+  return { hasWithheldFee, isNonTransferable };
+}
+
+/**
+ * Create a Solana Connection whose underlying fetch rejects HTTP redirects (`redirect: "error"`)
+ * so BYOK RPC URLs cannot redirect server requests to internal/private hosts.
+ */
+function createSolanaConnection(url: string, timeoutMs = 8000): Connection {
+  return new Connection(url, {
+    commitment: "confirmed",
+    disableRetryOnRateLimit: true,
+    fetch: (input, init) =>
+      fetch(input, {
+        ...init,
+        redirect: "error",
+        signal: init?.signal ?? AbortSignal.timeout(timeoutMs),
+      }),
+  });
 }
 
 interface JupiterHoldingAccount {
@@ -56,6 +107,8 @@ interface RawSolTokenAcc {
   uiAmount: number;
   rentLamports: number;
   isFrozen: boolean;
+  hasWithheldFee?: boolean;
+  isNonTransferable?: boolean;
 }
 
 /**
@@ -284,11 +337,7 @@ async function scanEclipseSvm(
 ): Promise<SolanaProtocolPosition | null> {
   try {
     const ownerPk = new PublicKey(address);
-    const conn = new Connection("https://mainnetbeta-rpc.eclipse.xyz", {
-      commitment: "confirmed",
-      disableRetryOnRateLimit: true,
-      fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(4000) }),
-    });
+    const conn = createSolanaConnection("https://mainnetbeta-rpc.eclipse.xyz", 4000);
     const lamports = await conn.getBalance(ownerPk);
     if (lamports < 10_000) return null;
     const eth = lamports / 1e9;
@@ -402,10 +451,7 @@ async function fetchPdaAccountsFree(
   );
   for (const url of candidates) {
     try {
-      const conn = new Connection(url, {
-        commitment: "confirmed",
-        disableRetryOnRateLimit: true,
-      });
+      const conn = createSolanaConnection(url);
       const infos = await conn.getMultipleAccountsInfo(pdaBatch);
       return infos.map((inf) => (inf ? { data: inf.data, lamports: inf.lamports } : null));
     } catch {
@@ -413,6 +459,63 @@ async function fetchPdaAccountsFree(
     }
   }
   throw new Error("PDA account data unavailable");
+}
+
+async function enrichToken2022Extensions(
+  accounts: RawSolTokenAcc[],
+  preferredRpc?: string | null
+): Promise<void> {
+  const candidates = accounts.filter(
+    (a) =>
+      a.isToken2022 &&
+      a.rawAmount === "0" &&
+      !a.isFrozen &&
+      a.hasWithheldFee === undefined
+  );
+  if (candidates.length === 0) return;
+  const rpcs = Array.from(
+    new Set([...(preferredRpc ? [preferredRpc] : []), ...resolvePublicSolanaRpcs()])
+  );
+
+  for (let offset = 0; offset < candidates.length; offset += 100) {
+    const batch = candidates.slice(offset, offset + 100);
+    const keys = batch.map((a) => a.pubkey);
+    for (const rpc of rpcs) {
+      try {
+        const res = await fetch(rpc, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "getMultipleAccounts",
+            params: [keys, { encoding: "jsonParsed" }],
+          }),
+          redirect: "error",
+          signal: AbortSignal.timeout(5000),
+          cache: "no-store",
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          error?: unknown;
+          result?: {
+            value?: Array<{
+              data?: { parsed?: { info?: ParsedTokenInfo } };
+            } | null>;
+          };
+        };
+        if (json?.error || !Array.isArray(json?.result?.value)) continue;
+        json.result.value.forEach((acc, idx) => {
+          const ext = inspectToken2022Extensions(acc?.data?.parsed?.info?.extensions);
+          batch[idx].hasWithheldFee = ext.hasWithheldFee;
+          batch[idx].isNonTransferable = ext.isNonTransferable;
+        });
+        break;
+      } catch {
+        // try next RPC
+      }
+    }
+  }
 }
 
 async function fetchSolanaHoldingsViaRpc(
@@ -432,10 +535,7 @@ async function fetchSolanaHoldingsViaRpc(
   for (const url of candidates) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const conn = new Connection(url, {
-          commitment: "confirmed",
-          disableRetryOnRateLimit: true,
-        });
+        const conn = createSolanaConnection(url);
         const [lamports, splRes, t22Res] = await Promise.all([
           conn.getBalance(ownerPk),
           conn.getParsedTokenAccountsByOwner(ownerPk, { programId: tokenProg }),
@@ -451,6 +551,9 @@ async function fetchSolanaHoldingsViaRpc(
             const parsed = (item.account.data as { parsed?: { info?: ParsedTokenInfo } })?.parsed
               ?.info;
             if (!parsed?.mint || !parsed?.tokenAmount) continue;
+            const ext = isToken2022
+              ? inspectToken2022Extensions(parsed.extensions)
+              : { hasWithheldFee: false, isNonTransferable: false };
             accounts.push({
               pubkey: item.pubkey.toBase58(),
               mint: parsed.mint,
@@ -461,6 +564,8 @@ async function fetchSolanaHoldingsViaRpc(
               uiAmount: parsed.tokenAmount.uiAmount ?? 0,
               rentLamports: item.account.lamports || SOLANA_CONSTANTS.ATA_RENT_LAMPORTS,
               isFrozen: parsed.state === "frozen",
+              hasWithheldFee: ext.hasWithheldFee,
+              isNonTransferable: ext.isNonTransferable,
             });
           }
         };
@@ -531,72 +636,75 @@ async function fetchNativeSolStakeAccounts(
   const progId = StakeProgram.programId.toBase58();
   for (const rpc of rpcs) {
     try {
-      // Query BOTH withdrawer (offset 44) AND staker (offset 12) so split-authority stake accounts are never missed!
-      const queryOffset = async (offset: number) => {
-        const res = await fetch(rpc, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: offset,
-            method: "getProgramAccounts",
-            params: [
-              progId,
-              {
-                encoding: "jsonParsed",
-                filters: [
-                  { dataSize: 200 },
-                  { memcmp: { offset, bytes: address } },
-                ],
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(5500),
-          cache: "no-store",
-        });
-        if (!res.ok) return null;
-        const json = (await res.json()) as {
-          error?: unknown;
-          result?: Array<{
-            pubkey?: string;
-            account?: {
-              lamports?: number;
-              data?: {
-                parsed?: {
-                  type?: string;
-                  info?: {
-                    meta?: { authorized?: { withdrawer?: string; staker?: string }; lockup?:{epoch?:number;unixTimestamp?:number} };
-                    stake?: {
-                      delegation?: {
-                        stake?: string;
-                        deactivationEpoch?: string;
-                        voter?: string;
-                      };
+      // Query withdrawer authority (offset 44) directly — staker-only accounts cannot be withdrawn by this wallet.
+      const res = await fetch(rpc, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 44,
+          method: "getProgramAccounts",
+          params: [
+            progId,
+            {
+              encoding: "jsonParsed",
+              filters: [
+                { dataSize: 200 },
+                { memcmp: { offset: 44, bytes: address } },
+              ],
+            },
+          ],
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(5500),
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        error?: unknown;
+        result?: Array<{
+          pubkey?: string;
+          account?: {
+            lamports?: number;
+            data?: {
+              parsed?: {
+                type?: string;
+                info?: {
+                  meta?: { authorized?: { withdrawer?: string; staker?: string }; lockup?: { epoch?: number; unixTimestamp?: number } };
+                  stake?: {
+                    delegation?: {
+                      stake?: string;
+                      deactivationEpoch?: string;
+                      voter?: string;
                     };
                   };
                 };
               };
             };
-          }>;
-        };
-        if (json?.error || !Array.isArray(json?.result)) return null;
-        return json.result;
+          };
+        }>;
       };
+      if (json?.error || !Array.isArray(json?.result)) continue;
 
-      const [byWithdrawer, byStaker] = await Promise.all([queryOffset(44), queryOffset(12)]);
-      if (byWithdrawer === null) continue;
-
-      const byPubkey = new Map<string, NonNullable<typeof byWithdrawer>[number]>();
-      for (const acc of [...(byWithdrawer || []), ...(byStaker || [])]) {
+      const byPubkey = new Map<string, NonNullable<typeof json.result>[number]>();
+      for (const acc of json.result) {
         if (acc.pubkey && !byPubkey.has(acc.pubkey)) byPubkey.set(acc.pubkey, acc);
       }
 
       const positions: SolanaProtocolPosition[] = [];
-      const epoch = byPubkey.size ? await fetch(rpc, {
-        method: "POST", headers: {"content-type":"application/json"},
-        body: JSON.stringify({jsonrpc:"2.0",id:1,method:"getEpochInfo",params:[]}),
-        signal: AbortSignal.timeout(4000), cache: "no-store",
-      }).then(r => r.json()).then(r => Number(r.result?.epoch)).catch(()=> NaN) : NaN;
+      const epoch = byPubkey.size
+        ? await fetch(rpc, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getEpochInfo", params: [] }),
+            redirect: "error",
+            signal: AbortSignal.timeout(4000),
+            cache: "no-store",
+          })
+            .then((r) => r.json())
+            .then((r) => Number(r.result?.epoch))
+            .catch(() => NaN)
+        : NaN;
       for (const acc of byPubkey.values()) {
         const pubkey = acc.pubkey;
         const lamports = Number(acc.account?.lamports || 0);
@@ -794,7 +902,7 @@ export async function scanSolanaAddress(
       const rpcUrl = archiveRpc || "https://api.mainnet-beta.solana.com";
       const MARGINFI_PROG = new PublicKey("MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA");
       try {
-        const c = new Connection(rpcUrl, { commitment: "confirmed", disableRetryOnRateLimit: true });
+        const c = createSolanaConnection(rpcUrl);
         const [obAccs, pythAccs, mfiAccs] = await Promise.all([
           c
             .getProgramAccounts(OPENBOOK_V1_PROG, {
@@ -851,20 +959,15 @@ export async function scanSolanaAddress(
     })(),
     (async () => {
       const meStakes: Array<{ pubkey: PublicKey; lamports: number; meAmount: number; ataRentSol: number }> = [];
-      let pythStakes: Array<{ pubkey: PublicKey; lamports: number }> = [];
       const legacyOpenOrders: Array<{ dex: string; count: number; rentSol: number; first: string }> = [];
       const deepProtocolPositions: SolanaProtocolPosition[] = [];
 
       if (runDeep && archiveRpc) {
-        const archiveConn = new Connection(archiveRpc, {
-          commitment: "confirmed",
-          disableRetryOnRateLimit: true,
-        });
+        const archiveConn = createSolanaConnection(archiveRpc);
         const rayPrice = prices.raydium || 1.5;
         const driftPrice = prices["drift-protocol"] || 0.45;
         const [
           meAccs,
-          pythAccs,
           serumAccs,
           kFarms,
           solendAccs,
@@ -882,12 +985,6 @@ export async function scanSolanaAddress(
               filters: [{ memcmp: { offset: 40, bytes: address } }],
             })
             .catch(() => {errors.push("VE ME account search unavailable");return []}),
-          archiveConn
-            .getProgramAccounts(PYTH_STAKE, {
-              filters: [{ memcmp: { offset: 8, bytes: address } }],
-              dataSlice: { offset: 0, length: 0 },
-            })
-            .catch(() => {errors.push("PYTH STAKE account search unavailable");return []}),
           archiveConn
             .getProgramAccounts(SERUM_V3_PROG, {
               filters: [{ dataSize: 3228 }, { memcmp: { offset: 45, bytes: address } }],
@@ -970,7 +1067,6 @@ export async function scanSolanaAddress(
           });
         }
 
-        pythStakes = pythAccs.map((a) => ({ pubkey: a.pubkey, lamports: a.account.lamports }));
         if (serumAccs.length > 0) {
           legacyOpenOrders.push({
             dex: "Serum v3 OpenOrders",
@@ -1182,7 +1278,7 @@ export async function scanSolanaAddress(
         }
       }
 
-      return { meStakes, pythStakes, legacyOpenOrders, deepProtocolPositions };
+      return { meStakes, legacyOpenOrders, deepProtocolPositions };
     })(),
     runDeep ? runSolanaActivityArchaeology(address, archiveRpc) : Promise.resolve(null),
   ]);
@@ -1194,6 +1290,9 @@ export async function scanSolanaAddress(
   if (!holdings) {
     errors.push("Solana holdings endpoint temporarily rate-limited");
     holdings = { lamports: 0, accounts: [] };
+  } else {
+    // Check Token-2022 extensions (withheld transfer fees / nonTransferable) on any 0-balance Token-2022 ATAs
+    await enrichToken2022Extensions(holdings.accounts, archiveRpc);
   }
 
   // Check BONK VSR Voter vault token via Jupiter Holdings (zero 429!) if voter PDA exists
@@ -1212,12 +1311,10 @@ export async function scanSolanaAddress(
   const { lamports, accounts: rawAccounts } = holdings;
   const {
     meStakes,
-    pythStakes: deepPythStakes,
     legacyOpenOrders: deepOpenOrders,
     deepProtocolPositions,
   } = deepExtras;
-  const pythStakes =
-    freeOpenBookOrders.pythStakes.length > 0 ? freeOpenBookOrders.pythStakes : deepPythStakes;
+  const pythStakes = freeOpenBookOrders.pythStakes;
   const pythStakedTokens = freeOpenBookOrders.pythStakedTokens || 0;
   const marginfiAccs = freeOpenBookOrders.marginfiAccs || [];
   const legacyOpenOrders = [
@@ -1497,6 +1594,12 @@ export async function scanSolanaAddress(
     if (acc.isFrozen) {
       category = "nft_protected";
       protectedReason = "Frozen token account — cannot be closed on-chain";
+    } else if (acc.isToken2022 && acc.hasWithheldFee) {
+      category = "nft_protected";
+      protectedReason = "Token-2022 withheld transfer fee — cannot be closed until harvested";
+    } else if (acc.isToken2022 && acc.isNonTransferable) {
+      category = "nft_protected";
+      protectedReason = "Non-transferable Token-2022 account — protected";
     } else if (acc.rawAmount === "0") {
       category = "empty_ata";
     } else if (acc.decimals === 0 && acc.rawAmount === "1") {

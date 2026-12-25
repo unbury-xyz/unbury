@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AVNU_API_URL } from "@/config/chains";
-import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
+import { FEE_CONFIG, hasIntegratorFee } from "@/config/fees";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
     size: "1",
   });
 
-  if (isTreasuryConfigured("starknet") && FEE_CONFIG.integratorFeeBps > 0) {
+  if (hasIntegratorFee("starknet")) {
     params.set("integratorFees", `0x${FEE_CONFIG.integratorFeeBps.toString(16)}`);
     params.set("integratorFeeRecipient", FEE_CONFIG.treasury.starknet);
     params.set("integratorName", FEE_CONFIG.integrators.avnuName || "unbury");

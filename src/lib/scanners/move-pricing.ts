@@ -13,6 +13,8 @@ export interface MoveBalance {
 
 export const SUI_TYPE = "0x2::sui::SUI";
 export const APT_TYPE = "0x1::aptos_coin::AptosCoin";
+export const APTOS_USDC_FA = "0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b";
+export const APTOS_USDT_FA = "0x357b0b74bc833e95a115ad22604854d6b0fca151cecd94111770e5d6ffc9dc2b";
 const SUI_USDC = "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC";
 
 // Move module and struct names are case-sensitive. Only normalize the package address.
@@ -49,6 +51,8 @@ export async function priceMoveBalances(
     known.set(SUI_USDC, { price: prices["usd-coin"], decimals: 6, symbol: "USDC" });
   } else {
     known.set(APT_TYPE, { price: prices.aptos, decimals: 8, symbol: "APT" });
+    known.set(APTOS_USDC_FA, { price: prices["usd-coin"], decimals: 6, symbol: "USDC" });
+    known.set(APTOS_USDT_FA, { price: prices.tether, decimals: 6, symbol: "USDT" });
   }
 
   const coins = new Map<string, MoveBalance>();
@@ -107,7 +111,8 @@ export async function priceMoveBalances(
     const conflict = (validDecimals(row.decimals) && row.decimals !== decimals) ||
       (validDecimals(quote?.decimals) && quote.decimals !== decimals);
     if (conflict) mismatch = true;
-    const balance = Number(row.rawBalance) / 10 ** (decimals ?? 0);
+    // When decimals are unknown, never present raw base units (e.g. 8354489682) as a formatted token balance.
+    const balance = decimals != null ? Number(row.rawBalance) / 10 ** decimals : 0;
     const price = canonical?.price ?? (typeof quote?.confidence === "number" && quote.confidence >= 0.8
       ? quote.price : undefined);
     const usd = !row.frozen && !conflict && decimals != null && typeof price === "number" && price > 0

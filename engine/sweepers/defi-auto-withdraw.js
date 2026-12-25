@@ -69,6 +69,21 @@ const DEBANK_TO_KEY = {
   robinhood: 'robinhood',
 };
 
+const EVM_ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
+const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+const SAFE_DEFI_WITHDRAW_FN_RE =
+  /^(withdraw|exit|redeem|unstake|claim|claimReward|claimRewards|getReward|harvest|removeLiquidity|collect|burn|leave)[a-zA-Z0-9_]*\([^()]{0,220}\)/i;
+const BLOCKED_FN_NAME_RE =
+  /^(transfer|transferFrom|approve|increaseAllowance|setApprovalForAll|permit|multicall|execute|swap)/i;
+const BLOCKED_SELECTORS = new Set([
+  '0x095ea7b3', // approve
+  '0xa22cb465', // setApprovalForAll
+  '0xa9059cbb', // transfer
+  '0x23b872dd', // transferFrom
+  '0x39509351', // increaseAllowance
+  '0xd505accf', // permit
+]);
+
 function makeChainObj(ch) {
   return {
     id: ch.id,
@@ -171,6 +186,23 @@ export async function autoWithdrawDeFiPositions({
         continue;
       }
 
+      if (
+        !EVM_ADDR_RE.test(withdrawAct.contract_id) ||
+        withdrawAct.contract_id.toLowerCase() === ZERO_ADDR ||
+        !SAFE_DEFI_WITHDRAW_FN_RE.test(withdrawAct.func)
+      ) {
+        actionsDone.push({
+          chain: ch.name,
+          protocol: prot.name,
+          usd,
+          contract: withdrawAct.contract_id,
+          func: withdrawAct.func,
+          status: 'SKIP_UNSAFE_FUNCTION',
+          reason: 'Blocked by DeFi withdraw allowlist',
+        });
+        continue;
+      }
+
       const viemChain = makeChainObj(ch);
       const rpcs = config.rpcOverrides?.[chainKey] ? [config.rpcOverrides[chainKey], ...ch.rpcs] : ch.rpcs;
       const transport = fallback(rpcs.map((u) => http(u, { timeout: 15000, retryCount: 1 })));
@@ -178,8 +210,48 @@ export async function autoWithdrawDeFiPositions({
 
       try {
         const abiItem = parseRabbyFuncToAbiItem(withdrawAct.func);
+        if (abiItem.type !== 'function' || BLOCKED_FN_NAME_RE.test(abiItem.name)) {
+          actionsDone.push({
+            chain: ch.name,
+            protocol: prot.name,
+            usd,
+            contract: withdrawAct.contract_id,
+            func: withdrawAct.func,
+            status: 'SKIP_UNSAFE_FUNCTION',
+            reason: 'Blocked function name',
+          });
+          continue;
+        }
         const args = coerceParams(abiItem.inputs, withdrawAct.str_params ?? withdrawAct.params ?? []);
         const data = encodeFunctionData({ abi: [abiItem], functionName: abiItem.name, args });
+
+        if (BLOCKED_SELECTORS.has(data.slice(0, 10).toLowerCase())) {
+          actionsDone.push({
+            chain: ch.name,
+            protocol: prot.name,
+            usd,
+            contract: withdrawAct.contract_id,
+            func: withdrawAct.func,
+            status: 'SKIP_UNSAFE_FUNCTION',
+            reason: `Blocked dangerous selector ${data.slice(0, 10)}`,
+          });
+          continue;
+        }
+
+        // Verify deployed contract bytecode exists before simulating or sending
+        const bytecode = await publicClient.getBytecode({ address: withdrawAct.contract_id });
+        if (!bytecode || bytecode === '0x') {
+          actionsDone.push({
+            chain: ch.name,
+            protocol: prot.name,
+            usd,
+            contract: withdrawAct.contract_id,
+            func: withdrawAct.func,
+            status: 'SKIP_NO_CODE',
+            reason: 'Target contract has no deployed bytecode on-chain',
+          });
+          continue;
+        }
 
         // Simulate BEFORE broadcasting!
         const gasEst = await publicClient.estimateGas({

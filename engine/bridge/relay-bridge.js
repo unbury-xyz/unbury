@@ -4,7 +4,105 @@ import { EVM_CHAIN_BY_KEY } from '../chains/evm-chains.js';
 import { fetchJson } from '../utils/http.js';
 
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+const ETH_MAINNET_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7';
+const EVM_ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
 const RELAY_QUOTE_URL = 'https://api.relay.link/quote/v2';
+
+function validateRelayQuoteAndExtractTxs(quote, { sender, recipient, originChainId, targetChainId, originCurrency, isNative, bridgeAmount }) {
+  const d = quote?.details;
+  if (
+    !d ||
+    d.sender?.toLowerCase() !== sender.toLowerCase() ||
+    d.recipient?.toLowerCase() !== recipient.toLowerCase() ||
+    Number(d.currencyIn?.currency?.chainId) !== originChainId ||
+    Number(d.currencyOut?.currency?.chainId) !== targetChainId ||
+    String(d.currencyIn?.amount || '') !== bridgeAmount.toString()
+  ) {
+    throw new Error('Relay quote details mismatch (sender/recipient/chain/amount)');
+  }
+
+  const steps = Array.isArray(quote?.steps) ? quote.steps : [];
+  if (steps.length === 0 || steps[steps.length - 1]?.id !== 'deposit') {
+    throw new Error('Unexpected Relay step sequence');
+  }
+
+  const isMainnetUsdt = originChainId === 1 && originCurrency.toLowerCase() === ETH_MAINNET_USDT;
+  const validated = [];
+  const approvals = [];
+  let depositCount = 0;
+
+  for (const step of steps) {
+    if (step.kind && step.kind !== 'transaction') {
+      throw new Error(`Unsupported Relay step kind: ${step.kind}`);
+    }
+    for (const item of step.items || []) {
+      const tx = item?.data;
+      if (!tx || !EVM_ADDR_RE.test(String(tx.to || '')) || String(tx.to).toLowerCase() === ZERO_ADDR) {
+        throw new Error('Invalid Relay transaction target address');
+      }
+      const data = String(tx.data || '0x');
+      if (!/^0x([0-9a-f]{2})*$/i.test(data)) {
+        throw new Error('Invalid Relay transaction calldata');
+      }
+      if (tx.chainId !== undefined && Number(tx.chainId) !== originChainId) {
+        throw new Error('Relay transaction chainId mismatch');
+      }
+      if (tx.from && String(tx.from).toLowerCase() !== sender.toLowerCase()) {
+        throw new Error('Relay transaction sender mismatch');
+      }
+      const value = tx.value ? BigInt(tx.value) : 0n;
+      if (value < 0n) throw new Error('Negative Relay transaction value');
+
+      if (step.id === 'approve' || step.id === 'approval') {
+        if (
+          isNative ||
+          depositCount > 0 ||
+          value !== 0n ||
+          tx.to.toLowerCase() !== originCurrency.toLowerCase() ||
+          !/^0x095ea7b30{24}[a-f0-9]{104}$/i.test(data)
+        ) {
+          throw new Error('Unsafe Relay approval transaction');
+        }
+        const spender = ('0x' + data.slice(34, 74)).toLowerCase();
+        const amt = BigInt('0x' + data.slice(-64));
+        if (approvals.length === 0) {
+          if (amt !== bridgeAmount && !(isMainnetUsdt && amt === 0n)) {
+            throw new Error('Relay approval amount does not match exact bridge amount');
+          }
+        } else if (approvals.length === 1) {
+          if (!isMainnetUsdt || approvals[0].amt !== 0n || approvals[0].spender !== spender || amt !== bridgeAmount) {
+            throw new Error('Invalid Relay 2-step approval sequence');
+          }
+        } else {
+          throw new Error('Too many Relay approval transactions');
+        }
+        approvals.push({ spender, amt });
+      } else if (step.id === 'deposit') {
+        if (
+          depositCount > 0 ||
+          value !== (isNative ? bridgeAmount : 0n) ||
+          /^0x(095ea7b3|a22cb465|23b872dd|a9059cbb)/i.test(data) ||
+          (!isNative && tx.to.toLowerCase() === originCurrency.toLowerCase())
+        ) {
+          throw new Error('Unsafe Relay deposit transaction');
+        }
+        depositCount++;
+      } else {
+        throw new Error(`Unexpected Relay step id: ${step.id}`);
+      }
+      validated.push({ to: tx.to, data, value });
+    }
+  }
+
+  const approvalsOk =
+    approvals.length === 0 ||
+    (approvals.length === 1 && approvals[0].amt === bridgeAmount) ||
+    (approvals.length === 2 && approvals[0].amt === 0n && approvals[1].amt === bridgeAmount);
+  if (depositCount !== 1 || !approvalsOk || validated.length === 0 || validated.length > 3) {
+    throw new Error('Invalid validated Relay transaction sequence');
+  }
+  return validated;
+}
 
 const TARGET_TOKENS = {
   arbitrum: {
@@ -149,6 +247,28 @@ export async function bridgeCollectorChainViaRelay({
     };
   }
 
+  let validatedTxs;
+  try {
+    validatedTxs = validateRelayQuoteAndExtractTxs(quote, {
+      sender: account.address,
+      recipient,
+      originChainId: originChain.id,
+      targetChainId: targetChain.id,
+      originCurrency,
+      isNative,
+      bridgeAmount,
+    });
+  } catch (valErr) {
+    return {
+      originChainKey,
+      originChainName: originChain.name,
+      inUsd,
+      outUsd,
+      status: 'ERROR',
+      reason: valErr?.message || 'Relay quote validation failed',
+    };
+  }
+
   if (!execute) {
     return {
       originChainKey,
@@ -160,7 +280,7 @@ export async function bridgeCollectorChainViaRelay({
       inUsd,
       outUsd,
       feeUsd,
-      stepsCount: quote?.steps?.length || 0,
+      stepsCount: validatedTxs.length,
       status: 'DRY_RUN_READY',
     };
   }
@@ -173,20 +293,16 @@ export async function bridgeCollectorChainViaRelay({
 
   const txHashes = [];
   try {
-    for (const step of quote.steps || []) {
-      for (const item of step.items || []) {
-        const d = item.data;
-        if (!d || !d.to) continue;
-        const hash = await walletClient.sendTransaction({
-          account,
-          chain: viemChain,
-          to: d.to,
-          data: d.data || '0x',
-          value: d.value ? BigInt(d.value) : 0n,
-        });
-        await publicClient.waitForTransactionReceipt({ hash, timeout: 90000 });
-        txHashes.push(hash);
-      }
+    for (const tx of validatedTxs) {
+      const hash = await walletClient.sendTransaction({
+        account,
+        chain: viemChain,
+        to: tx.to,
+        data: tx.data,
+        value: tx.value,
+      });
+      await publicClient.waitForTransactionReceipt({ hash, timeout: 90000 });
+      txHashes.push(hash);
     }
     return {
       originChainKey,

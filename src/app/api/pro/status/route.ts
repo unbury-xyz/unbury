@@ -1,6 +1,6 @@
 import {hasLiveSolPrice} from "@/lib/prices";
 import { NextRequest, NextResponse } from "next/server";
-import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
+import { FEE_CONFIG, hasTreasuryAddress } from "@/config/fees";
 import {
   PAYMENT_RAILS,
   PRO_COOKIE_NAME,
@@ -48,20 +48,20 @@ export async function GET(req: NextRequest) {
     rails: {
       base_usdc: {
         ...PAYMENT_RAILS.base_usdc,
-        treasury: isTreasuryConfigured("evm") ? FEE_CONFIG.treasury.evm : null,
+        treasury: hasTreasuryAddress("evm") ? FEE_CONFIG.treasury.evm : null,
       },
       arb_usdc: {
         ...PAYMENT_RAILS.arb_usdc,
-        treasury: isTreasuryConfigured("evm") ? FEE_CONFIG.treasury.evm : null,
+        treasury: hasTreasuryAddress("evm") ? FEE_CONFIG.treasury.evm : null,
       },
       solana_usdc: {
         ...PAYMENT_RAILS.solana_usdc,
-        treasury: isTreasuryConfigured("solana") ? FEE_CONFIG.treasury.solana : null,
+        treasury: hasTreasuryAddress("solana") ? FEE_CONFIG.treasury.solana : null,
       },
       solana_sol: {
         ...PAYMENT_RAILS.solana_sol,
         displayAmount: `${solPricing.solAmount} SOL`,
-        treasury: hasLiveSolPrice() && isTreasuryConfigured("solana") ? FEE_CONFIG.treasury.solana : null,
+        treasury: hasLiveSolPrice() && hasTreasuryAddress("solana") ? FEE_CONFIG.treasury.solana : null,
       },
     },
     sandboxAvailable: isSandboxProAllowed(),

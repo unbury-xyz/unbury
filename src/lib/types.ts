@@ -28,6 +28,7 @@ export interface EvmTokenHolding {
   nativePriceUsd?:number;
   usdValue: number;
   isNative: boolean;
+  isUnverified?: boolean;
   relaySupported: boolean;
   explorerAddr: string;
 }
@@ -39,6 +40,8 @@ export interface HyperliquidSummary {
   vaultsUsd: number;
   stakedHype: number;
   stakedHypeUsd: number;
+  stakedHypeUndelegated?: number;
+  stakedHypeUndelegatedUsd?: number;
   hip3Dexs: Array<{ dex: string; usdValue: number }>;
   totalUsd: number;
 }
@@ -105,6 +108,7 @@ export interface EvmHiddenFinding {
   readyUsd?: number;
   lockedUsd?: number;
   proxyAddress?: string;
+  isSummary?: boolean;
   claimAction?: EvmHiddenClaimAction;
 }
 
@@ -133,7 +137,31 @@ export interface EvmDefiWithdrawAction {
   func: string;
   params: unknown[];
   label: string;
+  actionType?: "withdraw" | "claim";
+  needApprove?: {
+    tokenAddress: string;
+    spender: string;
+    rawAmount: string;
+  };
+  deadlineParamIndex?: number;
 }
+
+export interface TxReviewDetails {
+  title: string;
+  subtitle?: string;
+  chainName: string;
+  contractAddress?: string;
+  explorerUrl?: string;
+  grossLabel?: string;
+  gasLabel?: string;
+  feeLabel?: string;
+  netLabel?: string;
+  steps?: string[];
+  warning?: string;
+  confirmLabel?: string;
+}
+
+export type TxConfirmHandler = (details: TxReviewDetails) => Promise<boolean>;
 
 export interface EvmProtocolPosition {
   id: string;
@@ -392,6 +420,7 @@ export interface BitcoinAddressScan {
   inscriptionsCount: number;
   runes: Array<{ name: string; amount: string }>;
   fractalBtc: number;
+  fractalBtcUsd?: number;
   errors: string[];
 }
 
@@ -408,6 +437,7 @@ export interface SuiAddressScan {
   address: string;
   suiBalance: number;
   stakedSui: number;
+  stakingRewardsSui?: number;
   stakedUsd?: number;
   kioskProfitsSui?: number;
   tokens: MoveToken[];
@@ -458,6 +488,10 @@ export interface RecoveryActionItem {
   guidance: string;
   url?: string;
   ctaLabel?: string;
+  internalAction?:
+    | { kind: "claim"; eco: "evm" | "solana"; address?: string }
+    | { kind: "nfts" }
+    | { kind: "scroll"; targetId: string };
 }
 
 export interface AiContractVerdict {

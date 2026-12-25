@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { LAYERSWAP_API_URL, RELAY_API_URL } from "@/config/chains";
-import { FEE_CONFIG, isTreasuryConfigured } from "@/config/fees";
+import { FEE_CONFIG, hasIntegratorFee } from "@/config/fees";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const EVM_ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
+// Canonical Gas.zip v2 deposit routers (Direct Deposit v2 + Contract Deposit v2)
+const ALLOWED_GASZIP_ROUTERS = new Set([
+  "0x391e7c679d29bd940d63be94ad22a25d25b5a604",
+  "0x2a37d63eadfe4b4682a3c28c1c2cd4f109cc2762",
+]);
 
 function safeBigInt(val: unknown): bigint {
   try {
@@ -91,7 +96,7 @@ export async function POST(req: NextRequest) {
       payload.referrer = FEE_CONFIG.integrators.lifi || "unbury";
     }
     // Relay /quote/v2 supports native keyless `appFees` baked directly into the bridge quote (0 extra popups!)
-    if (isTreasuryConfigured("evm") && FEE_CONFIG.integratorFeeBps > 0) {
+    if (hasIntegratorFee("evm")) {
       payload.appFees = [
         {
           recipient: FEE_CONFIG.treasury.evm,
@@ -145,11 +150,7 @@ export async function POST(req: NextRequest) {
           toAddress: recipient,
           integrator: FEE_CONFIG.integrators.lifi || "unbury",
         });
-        if (
-          process.env.NEXT_PUBLIC_LIFI_INTEGRATOR?.trim() &&
-          isTreasuryConfigured("evm") &&
-          FEE_CONFIG.integratorFeeBps > 0
-        ) {
+        if (Boolean(FEE_CONFIG.integrators.lifi) && hasIntegratorFee("evm")) {
           qs.set("fee", (FEE_CONFIG.integratorFeeBps / 10_000).toFixed(4));
         }
         const lifiRes = await fetch(`https://li.quest/v1/quote?${qs}`, {
@@ -258,31 +259,42 @@ export async function POST(req: NextRequest) {
           };
           const dep = gz?.contractDepositTxn;
           const outUsd = Number(gz?.quotes?.[0]?.usd || 0);
-          if (dep?.to && EVM_ADDR_RE.test(dep.to) && dep.data && outUsd >= 0.03) {
+          const recipientBytes = recipient.toLowerCase().slice(2);
+          if (
+            dep?.to &&
+            EVM_ADDR_RE.test(dep.to) &&
+            ALLOWED_GASZIP_ROUTERS.has(dep.to.toLowerCase()) &&
+            typeof dep.data === "string" &&
+            /^0x([0-9a-f]{2})+$/i.test(dep.data) &&
+            dep.data.toLowerCase().includes(recipientBytes) &&
+            outUsd >= 0.03
+          ) {
             const txVal = dep.value ? BigInt(dep.value).toString() : amount;
-            return NextResponse.json({
-              routeProvider: "gas.zip",
-              steps: [
-                {
-                  id: "deposit",
-                  kind: "transaction",
-                  items: [
-                    {
-                      data: {
-                        to: dep.to,
-                        data: dep.data,
-                        value: txVal,
+            if (txVal === amount) {
+              return NextResponse.json({
+                routeProvider: "gas.zip",
+                steps: [
+                  {
+                    id: "deposit",
+                    kind: "transaction",
+                    items: [
+                      {
+                        data: {
+                          to: dep.to,
+                          data: dep.data,
+                          value: txVal,
+                        },
                       },
-                    },
-                  ],
+                    ],
+                  },
+                ],
+                details: {
+                  currencyOut: {
+                    amountUsd: outUsd,
+                  },
                 },
-              ],
-              details: {
-                currencyOut: {
-                  amountUsd: outUsd,
-                },
-              },
-            });
+              });
+            }
           }
         }
       } catch {

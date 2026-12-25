@@ -43,6 +43,83 @@ const STARKNET_TOKENS = {
 
 const USDC_NATIVE = STARKNET_TOKENS.USDC.addr;
 const USDC_E = STARKNET_TOKENS['USDC.e'].addr;
+const AVNU_EXCHANGE_ROUTER = '0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f';
+const STARKNET_HEX_RE = /^0x[0-9a-fA-F]{1,66}$/;
+
+function normFeltHex(h) {
+  try {
+    return '0x' + BigInt(String(h)).toString(16);
+  } catch {
+    return String(h || '').toLowerCase();
+  }
+}
+
+function validateAvnuCalls(calls, { takerAddress, sellToken, sellAmount }) {
+  if (!Array.isArray(calls) || calls.length === 0 || calls.length > 4) {
+    throw new Error('Unexpected AVNU call count');
+  }
+  const normSell = normFeltHex(sellToken);
+  const normRouter = normFeltHex(AVNU_EXCHANGE_ROUTER);
+  const normTaker = normFeltHex(takerAddress);
+  const expectedU256 = uint256.bnToUint256(sellAmount);
+  let sawSwap = false;
+
+  for (const c of calls) {
+    const addr = String(c?.contractAddress || c?.contract_address || '');
+    const ep = String(c?.entrypoint || c?.entry_point || '');
+    const cd = Array.isArray(c?.calldata) ? c.calldata.map((x) => String(x)) : [];
+    if (!STARKNET_HEX_RE.test(addr) || !ep) throw new Error('Malformed AVNU call');
+    if (ep === 'approve') {
+      if (normFeltHex(addr) !== normSell || cd.length < 3) {
+        throw new Error('AVNU approve call targets unexpected token');
+      }
+      if (normFeltHex(cd[0]) !== normRouter) {
+        throw new Error('AVNU approve spender is not canonical AVNU Exchange Router');
+      }
+      const amtLow = BigInt(cd[1]);
+      const amtHigh = BigInt(cd[2]);
+      if (amtLow !== BigInt(expectedU256.low) || amtHigh !== BigInt(expectedU256.high)) {
+        throw new Error('AVNU approve amount does not match exact sell amount');
+      }
+    } else if (ep === 'multi_route_swap') {
+      if (normFeltHex(addr) !== normRouter) {
+        throw new Error('AVNU swap targets unexpected router contract');
+      }
+      const hasTaker = cd.some((x) => normFeltHex(x) === normTaker);
+      if (!hasTaker) {
+        throw new Error('AVNU swap calldata does not reference taker beneficiary');
+      }
+      sawSwap = true;
+    } else {
+      throw new Error(`Blocked unexpected AVNU entrypoint: ${ep}`);
+    }
+  }
+  if (!sawSwap) throw new Error('AVNU calls missing multi_route_swap');
+}
+
+function validateLayerswapCalls(calls, maxUsdcRaw) {
+  if (!Array.isArray(calls) || calls.length === 0 || calls.length > 3) {
+    throw new Error('Unexpected Layerswap Starknet call count');
+  }
+  const normUsdc = normFeltHex(USDC_NATIVE);
+  for (const c of calls) {
+    const addr = String(c?.contractAddress || c?.contract_address || '');
+    const ep = String(c?.entrypoint || c?.entry_point || '');
+    const cd = Array.isArray(c?.calldata) ? c.calldata.map((x) => String(x)) : [];
+    if (!STARKNET_HEX_RE.test(addr) || !ep) throw new Error('Malformed Layerswap Starknet call');
+    if (ep === 'transfer' || ep === 'approve') {
+      if (normFeltHex(addr) !== normUsdc || cd.length < 3) {
+        throw new Error(`Layerswap ${ep} call targets unexpected Starknet contract`);
+      }
+      const amt = BigInt(cd[1]) + (BigInt(cd[2]) << 128n);
+      if (amt <= 0n || amt > maxUsdcRaw) {
+        throw new Error('Layerswap transfer/approve amount exceeds planned bridge amount');
+      }
+    } else if (/upgrade|__execute__|set_owner|transfer_from|transferFrom/i.test(ep)) {
+      throw new Error(`Blocked dangerous Layerswap entrypoint: ${ep}`);
+    }
+  }
+}
 
 async function getTokenBal(provider, tokenAddr, ownerAddr) {
   try {
@@ -151,6 +228,7 @@ export async function sweepStarknetAccount({
     try {
       const built = await buildAvnuSwap(address, meta.addr, USDC_NATIVE, bal);
       if (!built) continue;
+      validateAvnuCalls(built.calls, { takerAddress: address, sellToken: meta.addr, sellAmount: bal });
       const inUsd = Number(built.quote.sellAmountInUsd || 0);
       const outUsd = Number(built.quote.buyAmountInUsd || 0);
       if (inUsd < minUsd) continue;
@@ -235,6 +313,13 @@ export async function sweepStarknetAccount({
             }).then((r) => r.json());
             const act = sw?.data?.deposit_actions?.[0];
             if (!act) throw new Error(sw?.error?.message || 'Layerswap deposit action unavailable');
+            const swapDest = String(sw?.data?.swap?.destination_address || '');
+            if (swapDest.toLowerCase() !== destinationEvmAddress.toLowerCase()) {
+              throw new Error('Layerswap swap destination_address mismatch');
+            }
+            if (sw?.data?.swap?.source_network && sw.data.swap.source_network !== 'STARKNET_MAINNET') {
+              throw new Error('Layerswap source_network mismatch');
+            }
             let calls;
             try {
               const parsed = typeof act.call_data === 'string' ? JSON.parse(act.call_data) : act.call_data;
@@ -242,6 +327,8 @@ export async function sweepStarknetAccount({
             } catch {
               calls = [transferCall(USDC_NATIVE, act.to_address, BigInt(act.amount_in_base_units))];
             }
+            const maxUsdcRaw = BigInt(Math.ceil(bridgeAmt * 1e6)) + 1000n;
+            validateLayerswapCalls(calls, maxUsdcRaw);
             const hash = await execCalls(calls, USDC_NATIVE);
             const feeUsd = Number(sw?.data?.quote?.total_fee_in_usd || 0.02);
             actions.push({

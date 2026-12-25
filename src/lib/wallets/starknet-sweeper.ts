@@ -2,7 +2,7 @@
 
 import { uint256 } from "starknet";
 import { STARKNET_JEDISWAP_LPS, STARKNET_TOKENS } from "@/config/chains";
-import type { StarknetAddressScan } from "@/lib/types";
+import type { StarknetAddressScan, TxConfirmHandler, TxReviewDetails } from "@/lib/types";
 
 export interface StarknetCall {
   contractAddress: string;
@@ -19,7 +19,44 @@ export interface StarknetWalletProvider {
   account?: {
     address: string;
     execute: (calls: StarknetCall | StarknetCall[]) => Promise<{ transaction_hash: string }>;
+    estimateInvokeFee?: (
+      calls: StarknetCall | StarknetCall[]
+    ) => Promise<{ overall_fee?: bigint | string; suggestedMaxFee?: bigint | string }>;
   };
+}
+
+function formatStarknetReview(details: TxReviewDetails): string {
+  const lines = [details.title];
+  if (details.subtitle) lines.push(details.subtitle);
+  if (details.gasLabel) lines.push(`Estimated fee: ${details.gasLabel}`);
+  if (details.steps?.length) {
+    lines.push("Steps:");
+    details.steps.forEach((s, i) => lines.push(`  ${i + 1}. ${s}`));
+  }
+  if (details.warning) lines.push(`Warning: ${details.warning}`);
+  lines.push(details.confirmLabel ? `${details.confirmLabel}?` : "Review multicall in wallet?");
+  return lines.join("\n");
+}
+
+async function confirmOrPrompt(
+  details: TxReviewDetails,
+  confirmHandler?: TxConfirmHandler,
+): Promise<boolean> {
+  if (confirmHandler) return await confirmHandler(details);
+  if (typeof window !== "undefined" && typeof window.confirm === "function") {
+    return window.confirm(formatStarknetReview(details));
+  }
+  return false;
+}
+
+function scaledMinRaw(amountUi: number, decimals: number, slippageFactor = 0.95): bigint {
+  if (!Number.isFinite(amountUi) || amountUi <= 0) return 0n;
+  const microUnits = BigInt(Math.floor(amountUi * slippageFactor * 1_000_000));
+  if (microUnits <= 0n) return 0n;
+  if (decimals >= 6) {
+    return microUnits * 10n ** BigInt(decimals - 6);
+  }
+  return microUnits / 10n ** BigInt(6 - decimals);
 }
 
 export interface DiscoveredStarknetWallet {
@@ -113,8 +150,9 @@ export async function executeStarknetOneClickSweep(params: {
   scan: StarknetAddressScan;
   destinationEvmAddress?: string;
   includeBridge?: boolean;
+  confirmHandler?: TxConfirmHandler;
 }): Promise<StarknetMulticallResult> {
-  const { provider, scan, destinationEvmAddress, includeBridge = false } = params;
+  const { provider, scan, destinationEvmAddress, includeBridge = false, confirmHandler } = params;
 
   const cleanDest = (destinationEvmAddress || "").trim();
   if (includeBridge && !/^0x[a-fA-F0-9]{40}$/.test(cleanDest)) {
@@ -130,15 +168,19 @@ export async function executeStarknetOneClickSweep(params: {
 
   const calls: StarknetCall[] = [];
   const swappedSymbols: string[] = [];
+  const steps: string[] = [];
+  const avnuErrors: string[] = [];
   let removedLpCount = 0;
 
-  // 1. Remove any forgotten JediSwap LP positions
+  // 1. Remove any forgotten JediSwap LP positions with 5% slippage protection (never amountMin = 0!)
   for (const lp of scan.lpPositions) {
     const cfg = STARKNET_JEDISWAP_LPS.find((x) => x.pairAddress === lp.pairAddress);
     if (!cfg) continue;
     const rawLp = BigInt(lp.rawLpBalance);
     if (rawLp <= 0n) continue;
     const u = uint256.bnToUint256(rawLp);
+    const min0 = uint256.bnToUint256(scaledMinRaw(lp.token0Amount, cfg.token0Decimals, 0.95));
+    const min1 = uint256.bnToUint256(scaledMinRaw(lp.token1Amount, cfg.token1Decimals, 0.95));
     const deadline = Math.floor(Date.now() / 1000) + 1200;
     calls.push({
       contractAddress: cfg.pairAddress,
@@ -153,20 +195,22 @@ export async function executeStarknetOneClickSweep(params: {
         cfg.token1,
         u.low.toString(),
         u.high.toString(),
-        "0",
-        "0",
-        "0",
-        "0",
+        min0.low.toString(),
+        min0.high.toString(),
+        min1.low.toString(),
+        min1.high.toString(),
         scan.address,
         String(deadline),
       ],
     });
+    steps.push(`Remove ${lp.name} (5% slippage guard)`);
     removedLpCount++;
   }
 
   // 2. Build AVNU swap calls -> Native USDC (keep 0.5 STRK for gas if swapping STRK)
-  let expectedNativeUsdc =
-    scan.tokens.find((t) => t.symbol === "USDC")?.balance || 0;
+  const AVNU_SLIPPAGE = 0.03;
+  const existingUsdc = scan.tokens.find((t) => t.symbol === "USDC")?.balance || 0;
+  let guaranteedSwappedUsdc = 0;
 
   for (const tok of scan.tokens) {
     if (tok.symbol === "USDC") continue;
@@ -190,27 +234,36 @@ export async function executeStarknetOneClickSweep(params: {
         buyTokenAddress: USDC_NATIVE_ADDR,
         sellAmountHex: `0x${raw.toString(16)}`,
         takerAddress: scan.address,
-        slippage: 0.03,
+        slippage: AVNU_SLIPPAGE,
       }),
     });
-    const avnuData = await avnuRes.json();
-    if (avnuRes.ok && Array.isArray(avnuData?.calls)) {
+    const avnuData = await avnuRes.json().catch(() => ({ error: `AVNU HTTP ${avnuRes.status}` }));
+    if (avnuRes.ok && Array.isArray(avnuData?.calls) && avnuData.calls.length > 0) {
       calls.push(...normalizeStarknetCalls(avnuData.calls));
       swappedSymbols.push(tok.symbol);
-      expectedNativeUsdc += Number(avnuData?.quote?.buyAmountInUsd || sellUsd) * 0.99;
+      const quotedUsdc =
+        avnuData?.quote?.buyAmount && /^0x[0-9a-f]+$|^\d+$/i.test(String(avnuData.quote.buyAmount))
+          ? Number(BigInt(String(avnuData.quote.buyAmount))) / 1e6
+          : Number(avnuData?.quote?.buyAmountInUsd || sellUsd);
+      // Align bridgeable USDC with AVNU slippage (<= 1 - slippage - 0.005) so atomic multicall never reverts
+      guaranteedSwappedUsdc += quotedUsdc * (1 - AVNU_SLIPPAGE - 0.005);
+      steps.push(`Swap ${tok.symbol} → USDC via AVNU (~$${quotedUsdc.toFixed(2)}, 3% max slippage)`);
+    } else {
+      avnuErrors.push(`${tok.symbol}: ${avnuData?.error || "AVNU quote unavailable"}`);
     }
   }
 
   // 3. Optional Layerswap Native USDC -> Arbitrum ETH bridge in the same multicall
   let bridgedUsdcAmount: number | undefined;
   let layerswapId: string | undefined;
+  const maxSafeUsdc = existingUsdc * 0.995 + guaranteedSwappedUsdc;
   if (
     includeBridge &&
     cleanDest &&
-    expectedNativeUsdc >= 1.0 &&
+    maxSafeUsdc >= 1.0 &&
     removedLpCount === 0
   ) {
-    const safeBridgeAmt = Math.floor(expectedNativeUsdc * 0.985 * 100) / 100;
+    const safeBridgeAmt = Math.floor(maxSafeUsdc * 100) / 100;
     const lsRes = await fetch("/api/quote/bridge", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -225,7 +278,7 @@ export async function executeStarknetOneClickSweep(params: {
         createSwap: true,
       }),
     });
-    const lsData = await lsRes.json();
+    const lsData = await lsRes.json().catch(() => ({ error: `Layerswap HTTP ${lsRes.status}` }));
     const act = lsData?.data?.deposit_actions?.[0];
     if (lsRes.ok && act?.call_data) {
       const parsed =
@@ -235,17 +288,58 @@ export async function executeStarknetOneClickSweep(params: {
         calls.push(...bridgeCalls);
         bridgedUsdcAmount = safeBridgeAmt;
         layerswapId = lsData?.data?.swap?.id;
+        steps.push(`Bridge ${safeBridgeAmt.toFixed(2)} USDC → Arbitrum ETH (${cleanDest}) via Layerswap`);
       }
-    } else if (!lsRes.ok && calls.length === 0) {
-      throw new Error(lsData?.error || "Layerswap bridge quote unavailable for this amount");
+    } else if (!lsRes.ok) {
+      avnuErrors.push(`Layerswap: ${lsData?.error || "bridge quote unavailable"}`);
+      if (calls.length === 0) {
+        throw new Error(lsData?.error || "Layerswap bridge quote unavailable for this amount");
+      }
     }
   }
 
   if (calls.length === 0) {
+    if (avnuErrors.length > 0) {
+      throw new Error(`Starknet quotes failed — ${avnuErrors.join("; ")}`);
+    }
     throw new Error(
       "No Starknet LP positions, swappable tokens, or bridgeable USDC (>= $1) found."
     );
   }
+
+  // Estimate fee (when wallet provider supports estimateInvokeFee) & confirm before executing
+  let gasLabel = "Estimated by Starknet wallet";
+  if (typeof provider.account.estimateInvokeFee === "function") {
+    try {
+      const est = await provider.account.estimateInvokeFee(calls);
+      const feeRaw = est?.overall_fee ?? est?.suggestedMaxFee;
+      if (feeRaw !== undefined) {
+        const feeEthOrStrk = Number(BigInt(String(feeRaw))) / 1e18;
+        if (Number.isFinite(feeEthOrStrk) && feeEthOrStrk > 0) {
+          gasLabel = `~${feeEthOrStrk.toFixed(5)} STRK/ETH`;
+        }
+      }
+    } catch {
+      // let wallet compute fee on execution prompt
+    }
+  }
+
+  const ok = await confirmOrPrompt(
+    {
+      title: `Starknet 1-click multicall (${calls.length} calls)`,
+      subtitle: scan.address,
+      chainName: "Starknet",
+      gasLabel,
+      steps,
+      warning:
+        avnuErrors.length > 0
+          ? `Some tokens were skipped: ${avnuErrors.join("; ")}`
+          : undefined,
+      confirmLabel: "Review Starknet multicall in wallet",
+    },
+    confirmHandler,
+  );
+  if (!ok) throw new Error("Cancelled before signing.");
 
   const tx = await provider.account.execute(calls);
   return {

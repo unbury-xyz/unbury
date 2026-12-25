@@ -1,4 +1,5 @@
 import { encodeFunctionData, parseAbi } from "viem";
+import { ethRpcCallWithFailover, getEvmRpcUrls } from "@/config/chains";
 import { getCorePrices } from "@/lib/prices";
 import type { AirdropItem } from "@/lib/types";
 
@@ -7,27 +8,37 @@ const SPLIT_MAIN = "0x2ed6c4B5dA6378c7897AC67Ba9e43102Feb694EE";
 const SABLIER_ENVIO_GRAPHQL = "https://indexer.hyperindex.xyz/53b7e25/v1/graphql";
 
 const SPLIT_CHAINS = [
-  { chainId: 1, name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com" },
-  { chainId: 10, name: "Optimism", rpc: "https://optimism-rpc.publicnode.com" },
-  { chainId: 8453, name: "Base", rpc: "https://base-rpc.publicnode.com" },
-  { chainId: 42161, name: "Arbitrum", rpc: "https://arbitrum-one-rpc.publicnode.com" },
-  { chainId: 137, name: "Polygon", rpc: "https://polygon-bor-rpc.publicnode.com" },
-  { chainId: 7777777, name: "Zora", rpc: "https://rpc.zora.energy" },
+  { chainId: 1, name: "Ethereum" },
+  { chainId: 10, name: "Optimism" },
+  { chainId: 8453, name: "Base" },
+  { chainId: 42161, name: "Arbitrum" },
+  { chainId: 137, name: "Polygon" },
+  { chainId: 7777777, name: "Zora" },
 ];
 
 const CHAIN_ID_TO_NAME: Record<number, { name: string; llamaPrefix: string }> = {
   1: { name: "Ethereum", llamaPrefix: "ethereum" },
   10: { name: "Optimism", llamaPrefix: "optimism" },
+  14: { name: "Flare", llamaPrefix: "flare" },
+  25: { name: "Cronos", llamaPrefix: "cronos" },
   56: { name: "BNB Chain", llamaPrefix: "bsc" },
   100: { name: "Gnosis", llamaPrefix: "xdai" },
   130: { name: "Unichain", llamaPrefix: "unichain" },
   137: { name: "Polygon", llamaPrefix: "polygon" },
+  143: { name: "Monad", llamaPrefix: "monad" },
   146: { name: "Sonic", llamaPrefix: "sonic" },
+  250: { name: "Fantom", llamaPrefix: "fantom" },
   324: { name: "zkSync Era", llamaPrefix: "era" },
+  480: { name: "World Chain", llamaPrefix: "wc" },
   999: { name: "HyperEVM", llamaPrefix: "hyperliquid" },
+  1088: { name: "Metis", llamaPrefix: "metis" },
+  1101: { name: "Polygon zkEVM", llamaPrefix: "polygon_zkevm" },
+  1329: { name: "Sei", llamaPrefix: "sei" },
+  1868: { name: "Soneium", llamaPrefix: "soneium" },
   2741: { name: "Abstract", llamaPrefix: "abstract" },
   5000: { name: "Mantle", llamaPrefix: "mantle" },
   8453: { name: "Base", llamaPrefix: "base" },
+  33139: { name: "ApeChain", llamaPrefix: "apechain" },
   34443: { name: "Mode", llamaPrefix: "mode" },
   42161: { name: "Arbitrum", llamaPrefix: "arbitrum" },
   42220: { name: "Celo", llamaPrefix: "celo" },
@@ -40,6 +51,8 @@ const CHAIN_ID_TO_NAME: Record<number, { name: string; llamaPrefix: string }> = 
   7777777: { name: "Zora", llamaPrefix: "zora" },
 };
 
+const SABLIER_MAINNET_CHAIN_IDS = Object.keys(CHAIN_ID_TO_NAME).map(Number);
+
 const SUPERFLUID_SUBGRAPHS = [
   { name: "Optimism", llama: "optimism", url: "https://subgraph-endpoints.superfluid.dev/optimism-mainnet/protocol-v1" },
   { name: "Arbitrum", llama: "arbitrum", url: "https://subgraph-endpoints.superfluid.dev/arbitrum-one/protocol-v1" },
@@ -47,10 +60,77 @@ const SUPERFLUID_SUBGRAPHS = [
   { name: "Polygon", llama: "polygon", url: "https://subgraph-endpoints.superfluid.dev/polygon-mainnet/protocol-v1" },
 ];
 
-// Cache live Merkl EVM chain list for 1 hour (avoids dead-chain HTTP 400s!)
+const MAX_CACHE_ENTRIES = 500;
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_CACHE_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+// Cache live Merkl EVM chain list for 1 hour + remember chains rejected with HTTP 400 "not supported"
 let merklChainCache: { ts: number; ids: number[] } | null = null;
+const deadMerklChainIds = new Map<number, number>(); // chainId -> expiresAt
+const merklDistributorCodeCache = new Map<string, { ts: number; hasCode: boolean }>();
 const evmAirdropCache = new Map<string, { ts: number; items: AirdropItem[] }>();
+const sfMetaCache = new Map<string, { ts: number; priceUsd: number }>();
 const CACHE_TTL_MS = 90_000;
+const SF_PRICE_TTL_MS = 300_000;
+const CODE_CACHE_TTL_MS = 6 * 3_600_000;
+
+function isDeadMerklChain(chainId: number): boolean {
+  const exp = deadMerklChainIds.get(chainId);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    deadMerklChainIds.delete(chainId);
+    return false;
+  }
+  return true;
+}
+
+function markDeadMerklChain(chainId: number) {
+  setBoundedCache(deadMerklChainIds, chainId, Date.now() + 6 * 3_600_000, 200);
+  if (merklChainCache) {
+    merklChainCache = {
+      ts: merklChainCache.ts,
+      ids: merklChainCache.ids.filter((id) => id !== chainId),
+    };
+  }
+}
+
+async function verifyMerklDistributorDeployed(
+  chainId: number,
+  contractAddress: string
+): Promise<boolean> {
+  const cacheKey = `${chainId}:${contractAddress.toLowerCase()}`;
+  const cached = merklDistributorCodeCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CODE_CACHE_TTL_MS) {
+    return cached.hasCode;
+  }
+  if (getEvmRpcUrls(chainId).length === 0) {
+    // Unknown chain without verifiable RPC: refuse to emit 1-click claim to an unverified contract address
+    return false;
+  }
+  const res = await ethRpcCallWithFailover<{ result?: string }>(
+    chainId,
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "eth_getCode",
+      params: [contractAddress, "latest"],
+    },
+    3500
+  );
+  if (typeof res?.result !== "string" || !/^0x[0-9a-f]*$/i.test(res.result)) {
+    // RPC transiently unavailable: do not cache failure, fail closed on 1-click claim
+    return false;
+  }
+  const hasCode = res.result.length > 2 && !/^0x0+$/.test(res.result);
+  setBoundedCache(merklDistributorCodeCache, cacheKey, { ts: Date.now(), hasCode });
+  return hasCode;
+}
 
 async function fetchJsonSafe<T>(
   url: string,
@@ -72,17 +152,27 @@ async function fetchJsonSafe<T>(
 
 async function getLiveMerklChainIds(issues: string[]): Promise<number[]> {
   if (merklChainCache && Date.now() - merklChainCache.ts < 3_600_000) {
-    return merklChainCache.ids;
+    const active = merklChainCache.ids.filter((id) => !isDeadMerklChain(id));
+    if (active.length) return active;
   }
-  const chains = await fetchJsonSafe<Array<{ id?: number; name?: string }>>(
+  const chains = await fetchJsonSafe<Array<{ id?: number; name?: string; liveCampaigns?: number | string }>>(
     "https://api.merkl.xyz/v4/chains",
     4500
   );
   if (Array.isArray(chains) && chains.length > 0) {
-    // Filter out non-EVM chains (e.g. Stellar chain id 4)
-    const ids = [...new Set(chains
-      .filter((c) => typeof c.id === "number" && c.id > 0 && c.id !== 4)
-      .map((c) => c.id as number))];
+    // Filter to active EVM chains with live campaigns (excludes non-EVM Stellar id 4 and dead/deprecated chains like 324)
+    const ids = [...new Set(
+      chains
+        .filter(
+          (c) =>
+            typeof c.id === "number" &&
+            c.id > 0 &&
+            c.id !== 4 &&
+            Number(c.liveCampaigns) > 0 &&
+            !isDeadMerklChain(c.id)
+        )
+        .map((c) => c.id as number)
+    )];
     if (ids.length) {
       merklChainCache = { ts: Date.now(), ids };
       return ids;
@@ -90,13 +180,62 @@ async function getLiveMerklChainIds(issues: string[]): Promise<number[]> {
   }
   issues.push("Merkl network list unavailable. Checked fallback networks only.");
   // Safe verified EVM fallback list (zero deprecated IDs like 324)
-  return [1, 42161, 8453, 10, 137, 56, 43114, 59144, 534352, 5000, 100, 146, 80094, 57073, 130, 42220];
+  return [1, 42161, 8453, 10, 137, 56, 43114, 59144, 534352, 5000, 100, 146, 80094, 57073, 130, 42220]
+    .filter((id) => !isDeadMerklChain(id));
+}
+
+type MerklRewardRow = {
+  amount?: string;
+  claimed?: string;
+  proofs?: string[];
+  token?: { address?: string; symbol?: string; decimals?: number; price?: number };
+};
+type MerklChainGroup = {
+  chain?: { id?: number; name?: string };
+  rewards?: MerklRewardRow[];
+};
+
+async function fetchMerklRewardsChunk(
+  lower: string,
+  chunk: number[]
+): Promise<{ groups: MerklChainGroup[] | null; checkedIds: number[] }> {
+  let active = chunk.filter((id) => !isDeadMerklChain(id));
+  for (let attempt = 0; attempt < 4 && active.length > 0; attempt++) {
+    const qs = active.map((id) => `chainId=${id}`).join("&");
+    try {
+      const res = await fetch(
+        `https://api.merkl.xyz/v4/users/${encodeURIComponent(lower)}/rewards?${qs}`,
+        { signal: AbortSignal.timeout(5500), cache: "no-store" }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as MerklChainGroup[];
+        return { groups: Array.isArray(json) ? json : null, checkedIds: active };
+      }
+      if (res.status === 400) {
+        const text = await res.text().catch(() => "");
+        const badIds = new Set<number>();
+        for (const m of text.matchAll(/Chain\s+(\d+)\s+not\s+supported/gi)) {
+          const id = Number(m[1]);
+          if (Number.isInteger(id) && id > 0) badIds.add(id);
+        }
+        if (badIds.size > 0) {
+          for (const id of badIds) markDeadMerklChain(id);
+          active = active.filter((id) => !badIds.has(id));
+          continue;
+        }
+      }
+      return { groups: null, checkedIds: active };
+    } catch {
+      return { groups: null, checkedIds: active };
+    }
+  }
+  return { groups: [], checkedIds: [] };
 }
 
 /**
- * 1. Merkl v4 Unclaimed Airdrops & DeFi Incentives across ALL 70+ live EVM chains!
+ * 1. Merkl v4 Unclaimed Airdrops & DeFi Incentives across ALL live EVM chains!
  * Covers Morpho, Euler, Pendle, Uniswap, Aave, Aerodrome, Velodrome, Linea, Scroll, Berachain, etc.,
- * AND attaches 1-Click on-chain `Distributor.claim(...)` calldata for `02 Withdraw -> EVM`!
+ * AND attaches 1-Click on-chain `Distributor.claim(...)` calldata ONLY when distributor bytecode is verified on-chain!
  */
 export async function scanMerklAllChains(address: string, issues: string[]): Promise<AirdropItem[]> {
   const lower = address.toLowerCase();
@@ -106,44 +245,36 @@ export async function scanMerklAllChains(address: string, issues: string[]): Pro
     chunks.push(chainIds.slice(i, i + 12));
   }
 
-  type MerklRewardRow = {
-    amount?: string;
-    claimed?: string;
-    proofs?: string[];
-    token?: { address?: string; symbol?: string; decimals?: number; price?: number };
-  };
-  type MerklChainGroup = {
-    chain?: { id?: number; name?: string };
-    rewards?: MerklRewardRow[];
-  };
+  const settled = await Promise.all(chunks.map((chunk) => fetchMerklRewardsChunk(lower, chunk)));
 
-  const settled = await Promise.all(
-    chunks.map((chunk) => {
-      const qs = chunk.map((id) => `chainId=${id}`).join("&");
-      return fetchJsonSafe<MerklChainGroup[]>(
-        `https://api.merkl.xyz/v4/users/${encodeURIComponent(lower)}/rewards?${qs}`,
-        5500
-      );
-    })
-  );
+  // Collect all valid raw reward rows first so missing/NaN token prices can be batch-filled via DefiLlama
+  interface RawMerklEntry {
+    chainId: number;
+    chainName: string;
+    token: string;
+    symbol: string;
+    amount: number;
+    rawPrice: number | null;
+    total: string;
+    proofs: string[];
+  }
+  const rawEntries: RawMerklEntry[] = [];
+  const missingPriceLlamaKeys = new Set<string>();
 
-  const items: AirdropItem[] = [];
-  type Reward = { token: string; symbol: string; amount: number; usd: number; total: string; proofs: string[] };
-  for (const [index, res] of settled.entries()) {
+  for (const { groups: res, checkedIds } of settled) {
     if (!Array.isArray(res)) {
-      issues.push(`Merkl rewards unavailable for chain IDs ${chunks[index].join(", ")}.`);
+      if (checkedIds.length > 0) {
+        issues.push(`Merkl rewards unavailable for chain IDs ${checkedIds.join(", ")}.`);
+      }
       continue;
     }
-    const groups = new Map<number, { name: string; rewards: Map<string, Reward> }>();
     for (const grp of res) {
       const chainId = Number(grp?.chain?.id);
-      if (!chunks[index].includes(chainId) || !Array.isArray(grp.rewards)) {
+      if (!checkedIds.includes(chainId) || !Array.isArray(grp.rewards)) {
         issues.push("Merkl returned incomplete network data.");
         continue;
       }
       const name = grp.chain?.name || CHAIN_ID_TO_NAME[chainId]?.name || `Chain ${chainId}`;
-      const group = groups.get(chainId) ?? { name, rewards: new Map<string, Reward>() };
-      groups.set(chainId, group);
       for (const row of grp.rewards) {
         const token = row?.token?.address?.toLowerCase();
         const decimals = row?.token?.decimals;
@@ -157,55 +288,123 @@ export async function scanMerklAllChains(address: string, issues: string[]): Pro
         const remaining = total - BigInt(row.claimed ?? "0");
         if (remaining <= 0n || total >= 2n ** 256n) continue;
         const amount = Number(remaining) / 10 ** decimals;
-        const usd = amount * Number(row.token?.price);
-        if (!Number.isFinite(usd) || usd < 0) {
-          issues.push(`Merkl reward pricing incomplete on ${name}.`);
-          continue;
+        if (!Number.isFinite(amount) || amount <= 0) continue;
+        const rawPx = Number(row.token?.price);
+        const hasValidPx = Number.isFinite(rawPx) && rawPx >= 0;
+        if (!hasValidPx || rawPx === 0) {
+          const chMeta = CHAIN_ID_TO_NAME[chainId];
+          if (chMeta) missingPriceLlamaKeys.add(`${chMeta.llamaPrefix}:${token}`);
         }
-        if (usd < 0.1) continue;
         const proofs = Array.isArray(row.proofs) && row.proofs.every((v) =>
           typeof v === "string" && /^0x[0-9a-f]{64}$/i.test(v)) ? row.proofs : [];
-        const existing = group.rewards.get(token);
-        // Distributor amounts are cumulative per user and token, never additive.
-        if (existing && (BigInt(existing.total) > total ||
-            (BigInt(existing.total) === total && existing.proofs.length))) continue;
-        group.rewards.set(token, {
-          token, symbol: row.token?.symbol || "TOKEN", amount, usd, total: total.toString(), proofs,
+        rawEntries.push({
+          chainId,
+          chainName: name,
+          token,
+          symbol: row.token?.symbol || "TOKEN",
+          amount,
+          rawPrice: hasValidPx ? rawPx : null,
+          total: total.toString(),
+          proofs,
         });
       }
     }
+  }
 
-    for (const [chainId, { name: chainName, rewards }] of groups) {
-      for (const actionable of [true, false]) {
-        const rows = [...rewards.values()].filter((row) => Boolean(row.proofs.length) === actionable)
-          .sort((a, b) => b.usd - a.usd);
-        if (!rows.length) continue;
-        const usdValue = rows.reduce((sum, row) => sum + row.usd, 0);
-        const amounts = rows.slice(0, 4).map((r) => `${r.amount.toPrecision(4)} ${r.symbol}`).join(" · ");
-        items.push({
-          id: `merkl:${chainId}:${lower}${actionable ? "" : ":review"}`,
-          ecosystem: "evm",
-          project: `Merkl rewards (${chainName})`,
-          tokenSymbol: rows[0].symbol,
+  let llamaFallbackPrices: Record<string, { price?: number }> = {};
+  if (missingPriceLlamaKeys.size > 0) {
+    const pRes = await fetchJsonSafe<{ coins?: Record<string, { price?: number }> }>(
+      `https://coins.llama.fi/prices/current/${encodeURIComponent(Array.from(missingPriceLlamaKeys).slice(0, 60).join(","))}`,
+      4000
+    );
+    llamaFallbackPrices = pRes?.coins || {};
+  }
+
+  type Reward = { token: string; symbol: string; amount: number; usd: number; total: string; proofs: string[] };
+  const groups = new Map<number, { name: string; rewards: Map<string, Reward> }>();
+  for (const entry of rawEntries) {
+    const chMeta = CHAIN_ID_TO_NAME[entry.chainId];
+    const llamaKey = chMeta ? `${chMeta.llamaPrefix}:${entry.token}` : "";
+    const llamaPx = Number(llamaFallbackPrices[llamaKey]?.price);
+    const price =
+      entry.rawPrice !== null && entry.rawPrice > 0
+        ? entry.rawPrice
+        : Number.isFinite(llamaPx) && llamaPx > 0
+          ? llamaPx
+          : entry.rawPrice;
+    if (price === null || !Number.isFinite(price) || price < 0) {
+      issues.push(`Merkl reward pricing incomplete on ${entry.chainName}.`);
+      continue;
+    }
+    const usd = entry.amount * price;
+    if (!Number.isFinite(usd) || usd < 0.1) continue;
+
+    const group = groups.get(entry.chainId) ?? { name: entry.chainName, rewards: new Map<string, Reward>() };
+    groups.set(entry.chainId, group);
+    const existing = group.rewards.get(entry.token);
+    // Distributor amounts are cumulative per user and token, never additive.
+    if (existing && (BigInt(existing.total) > BigInt(entry.total) ||
+        (BigInt(existing.total) === BigInt(entry.total) && existing.proofs.length))) continue;
+    group.rewards.set(entry.token, {
+      token: entry.token,
+      symbol: entry.symbol,
+      amount: entry.amount,
+      usd,
+      total: entry.total,
+      proofs: entry.proofs,
+    });
+  }
+
+  // Verify Merkl Distributor bytecode on-chain per chain before attaching 1-click claimAction
+  const chainsWithActionable = [...groups.entries()]
+    .filter(([, g]) => [...g.rewards.values()].some((r) => r.proofs.length > 0))
+    .map(([cid]) => cid);
+  const distributorDeployedByChain = new Map<number, boolean>();
+  await Promise.all(
+    chainsWithActionable.map(async (cid) => {
+      distributorDeployedByChain.set(cid, await verifyMerklDistributorDeployed(cid, MERKL_DISTRIBUTOR));
+    })
+  );
+
+  const items: AirdropItem[] = [];
+  for (const [chainId, { name: chainName, rewards }] of groups) {
+    const canClaimOnChain = distributorDeployedByChain.get(chainId) === true;
+    for (const hasProofs of [true, false]) {
+      const rows = [...rewards.values()]
+        .filter((row) => Boolean(row.proofs.length) === hasProofs)
+        .sort((a, b) => b.usd - a.usd);
+      if (!rows.length) continue;
+      const actionable = hasProofs && canClaimOnChain;
+      const usdValue = rows.reduce((sum, row) => sum + row.usd, 0);
+      const amounts = rows.slice(0, 4).map((r) => `${r.amount.toPrecision(4)} ${r.symbol}`).join(" · ");
+      const details = actionable
+        ? amounts
+        : hasProofs
+          ? `${amounts} · Claim on app.merkl.xyz (custom distributor on ${chainName}).`
+          : `${amounts} · Missing claim proof. Check Merkl.`;
+      items.push({
+        id: `merkl:${chainId}:${lower}${actionable ? "" : ":review"}`,
+        ecosystem: "evm",
+        project: `Merkl rewards (${chainName})`,
+        tokenSymbol: rows[0].symbol,
+        chainName,
+        amount: rows[0].amount,
+        usdValue,
+        status: "claimable",
+        details,
+        url: "https://app.merkl.xyz/users/",
+        claimAction: actionable ? {
+          kind: "merkl_claim",
+          chainId,
           chainName,
-          amount: rows[0].amount,
-          usdValue,
-          status: "claimable",
-          details: actionable ? amounts : `${amounts} · Missing claim proof. Check Merkl.`,
-          url: "https://app.merkl.xyz/users/",
-          claimAction: actionable ? {
-            kind: "merkl_claim",
-            chainId,
-            chainName,
-            contractAddress: MERKL_DISTRIBUTOR,
-            buttonLabel: `Claim $${usdValue.toFixed(2)} Merkl on ${chainName}`,
-            merklUsers: rows.map(() => address),
-            merklTokens: rows.map((row) => row.token),
-            merklAmounts: rows.map((row) => row.total),
-            merklProofs: rows.map((row) => row.proofs),
-          } : undefined,
-        });
-      }
+          contractAddress: MERKL_DISTRIBUTOR,
+          buttonLabel: `Claim $${usdValue.toFixed(2)} Merkl on ${chainName}`,
+          merklUsers: rows.map(() => address),
+          merklTokens: rows.map((row) => row.token),
+          merklAmounts: rows.map((row) => row.total),
+          merklProofs: rows.map((row) => row.proofs),
+        } : undefined,
+      });
     }
   }
 
@@ -217,8 +416,9 @@ export async function scanMerklAllChains(address: string, issues: string[]): Pro
  */
 async function scanSablierMultichain(address: string, issues: string[]): Promise<AirdropItem[]> {
   const lower = address.toLowerCase();
+  const chainFilter = `[${SABLIER_MAINNET_CHAIN_IDS.join(", ")}]`;
   const query = `{
-    LockupStream(where: { recipient: { _eq: "${lower}" }, depleted: { _eq: false }, canceled: { _eq: false } }, limit: 20) {
+    LockupStream(where: { recipient: { _eq: "${lower}" }, chainId: { _in: ${chainFilter} }, depleted: { _eq: false }, canceled: { _eq: false } }, limit: 20) {
       id
       chainId
       tokenId
@@ -228,7 +428,7 @@ async function scanSablierMultichain(address: string, issues: string[]): Promise
       endTime
       asset { symbol decimals address }
     }
-    FlowStream(where: { recipient: { _eq: "${lower}" }, paused: { _eq: false } }, limit: 10) {
+    FlowStream(where: { recipient: { _eq: "${lower}" }, chainId: { _in: ${chainFilter} }, paused: { _eq: false } }, limit: 10) {
       id
       chainId
       tokenId
@@ -389,16 +589,16 @@ async function scanZeroXSplits(
 
   const hits = await Promise.all(
     SPLIT_CHAINS.map(async (c) => {
-      const r = await fetchJsonSafe<{ result?: string }>(c.rpc, 4000, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+      const r = await ethRpcCallWithFailover<{ result?: string }>(
+        c.chainId,
+        {
           jsonrpc: "2.0",
           id: 1,
           method: "eth_call",
           params: [{ to: SPLIT_MAIN, data }, "latest"],
-        }),
-      });
+        },
+        4000
+      );
       if (!r?.result || r.result === "0x") {
         issues.push(`Splits balance unavailable on ${c.name}.`);
         return null;
@@ -483,11 +683,29 @@ async function scanSuperfluidAndSafe(
 
   const items: AirdropItem[] = [];
   const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = Date.now();
+
+  interface SfCandidate {
+    chainName: string;
+    llama: string;
+    tokenId: string;
+    underlying: string;
+    sym: string;
+    amt: number;
+    rate: bigint;
+    llamaKey: string;
+  }
+  const sfCandidates: SfCandidate[] = [];
+  const keysToFetch = new Set<string>();
 
   for (const { sg, snaps } of sfHits) {
     for (const sn of snaps) {
       try {
-        const sym = sn.token?.symbol || "SUPER";
+        const sym = String(sn.token?.symbol || "SUPER")
+          .replace(/[^\x20-\x7E]/g, "")
+          .trim()
+          .slice(0, 20);
+        if (!sym) continue;
         const dec = sn.token?.decimals ?? 18;
         const base = BigInt(sn.balanceUntilUpdatedAt || "0");
         const rate = BigInt(sn.totalNetFlowRate || "0");
@@ -495,26 +713,74 @@ async function scanSuperfluidAndSafe(
         const curRaw = base + rate * elapsed;
         if (curRaw <= 0n) continue;
         const amt = Number(curRaw) / 10 ** dec;
+        // Filter dust (< 1e-6)
+        if (!Number.isFinite(amt) || amt < 1e-6) continue;
 
-        // SuperTokens are wallet holdings. Expose streams as context without
-        // pricing arbitrary symbols or re-counting the underlying wallet value.
-        if (amt <= 0 || !Number.isFinite(amt)) continue;
-        items.push({
-          id: `superfluid:${sg.name}:${sn.token?.id || sym}`,
-          ecosystem: "evm",
-          project: `Superfluid Stream (${sg.name})`,
-          tokenSymbol: sym,
+        const underlying = (sn.token?.underlyingAddress || "").toLowerCase();
+        const tokenId = (sn.token?.id || "").toLowerCase();
+        const validUnderlying =
+          /^0x[0-9a-f]{40}$/.test(underlying) && !/^0x0+$/.test(underlying) ? underlying : "";
+        const priceAddr = validUnderlying || (/^0x[0-9a-f]{40}$/.test(tokenId) ? tokenId : "");
+        const llamaKey = priceAddr ? `${sg.llama}:${priceAddr}` : "";
+
+        if (llamaKey) {
+          const cached = sfMetaCache.get(llamaKey);
+          if (!cached || nowMs - cached.ts >= SF_PRICE_TTL_MS) {
+            keysToFetch.add(llamaKey);
+          }
+        }
+        sfCandidates.push({
           chainName: sg.name,
-          amount: amt,
-          usdValue: 0,
-          status: "claimable",
-          details: `${amt < 0.01 ? amt.toFixed(5) : amt.toFixed(3)} ${sym}${rate > 0n ? " (active incoming stream)" : " unwrapped SuperToken"}`,
-          url: "https://app.superfluid.finance/",
+          llama: sg.llama,
+          tokenId: tokenId || sym,
+          underlying: validUnderlying,
+          sym,
+          amt,
+          rate,
+          llamaKey,
         });
       } catch {
         // ignore
       }
     }
+  }
+
+  if (keysToFetch.size > 0) {
+    const reqKeys = Array.from(keysToFetch).slice(0, 60);
+    const pRes = await fetchJsonSafe<{ coins?: Record<string, { price?: number }> }>(
+      `https://coins.llama.fi/prices/current/${encodeURIComponent(reqKeys.join(","))}`,
+      3800
+    );
+    if (pRes?.coins) {
+      for (const k of reqKeys) {
+        const px = Number(pRes.coins[k]?.price || 0);
+        setBoundedCache(sfMetaCache, k, { ts: nowMs, priceUsd: Number.isFinite(px) && px > 0 ? px : 0 });
+      }
+    }
+  }
+
+  for (const c of sfCandidates) {
+    const px = c.llamaKey ? sfMetaCache.get(c.llamaKey)?.priceUsd || 0 : 0;
+    const estUsd = c.amt * px;
+    const hasActiveFlow = c.rate > 0n;
+    // Require verified/priced underlying token (>= $0.01) or active incoming stream; never emit $0 spam as claimable
+    if (estUsd < 0.01 && !hasActiveFlow) continue;
+    const amtLabel = c.amt < 0.01 ? c.amt.toFixed(5) : c.amt.toFixed(3);
+    const usdNote = estUsd >= 0.01 ? ` (~$${estUsd.toFixed(2)})` : "";
+    items.push({
+      id: `superfluid:${c.chainName}:${c.tokenId}`,
+      ecosystem: "evm",
+      project: `Superfluid Stream (${c.chainName})`,
+      tokenSymbol: c.sym,
+      chainName: c.chainName,
+      amount: c.amt,
+      // SuperTokens are wallet holdings; keep usdValue 0 so wallet value is never double-counted
+      usdValue: 0,
+      // Never emit $0 Superfluid rows as status: "claimable"
+      status: "vesting",
+      details: `${amtLabel} ${c.sym}${usdNote}${hasActiveFlow ? " · active incoming stream" : " · unwrapped SuperToken"}`,
+      url: "https://app.superfluid.finance/",
+    });
   }
 
   if (Array.isArray(safeAlloc) && safeAlloc.length > 0) {
@@ -551,7 +817,7 @@ export async function scanEvmAirdrops(address: string, issues: string[] = []): P
   }
 
   const prices = await getCorePrices();
-  const ethPriceUsd = prices.ethereum || 1400;
+  const ethPriceUsd = prices.ethereum || 1560;
 
   const warnings: string[] = [];
   const [merkl, sablier, splits, sfSafe] = await Promise.all([
@@ -574,6 +840,6 @@ export async function scanEvmAirdrops(address: string, issues: string[] = []): P
   });
 
   if (warnings.length) issues.push(...new Set(warnings));
-  else evmAirdropCache.set(key, { ts: Date.now(), items });
+  else setBoundedCache(evmAirdropCache, key, { ts: Date.now(), items });
   return items;
 }

@@ -1,9 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowRight, Check, Copy, Download, ImageDown, Lock, Unlock } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  ImageDown,
+  Lock,
+  SearchCheck,
+  Sparkles,
+  Unlock,
+} from "lucide-react";
 import type { UnifiedScanSummary } from "@/lib/types";
-import {scanIssues} from "@/lib/recovery";
+import { scanIssues } from "@/lib/recovery";
 
 interface TreasureCardProps {
   summary: UnifiedScanSummary;
@@ -40,6 +51,93 @@ function useCountUp(target: number, durationMs = 680): number {
   return val;
 }
 
+/** Draws Unbury's warm dark radar mark directly on canvas (no external logo fetch) */
+function drawRadarMark(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number) {
+  ctx.save();
+
+  // Outer radar body
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = "#211915";
+  ctx.fill();
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = "rgba(238, 117, 73, 0.62)";
+  ctx.stroke();
+
+  // Concentric range rings & crosshairs
+  ctx.strokeStyle = "rgba(255, 152, 101, 0.32)";
+  ctx.lineWidth = 0.9;
+  for (const ratio of [0.66, 0.34]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * ratio, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx - radius, cy);
+  ctx.lineTo(cx + radius, cy);
+  ctx.moveTo(cx, cy - radius);
+  ctx.lineTo(cx, cy + radius);
+  ctx.stroke();
+
+  // Cardinal ticks
+  ctx.strokeStyle = "#ff9568";
+  ctx.lineWidth = 1.6;
+  const tickOut = radius + 2.5;
+  const tickIn = radius - 3;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - tickOut);
+  ctx.lineTo(cx, cy - tickIn);
+  ctx.moveTo(cx, cy + tickIn);
+  ctx.lineTo(cx, cy + tickOut);
+  ctx.moveTo(cx - tickOut, cy);
+  ctx.lineTo(cx - tickIn, cy);
+  ctx.moveTo(cx + tickIn, cy);
+  ctx.lineTo(cx + tickOut, cy);
+  ctx.stroke();
+
+  // Sweep sector wedge (pointing upper-right)
+  const beamAngle = -Math.PI / 4;
+  const sweepStart = beamAngle - Math.PI * 0.42;
+  const sweepGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+  sweepGrad.addColorStop(0, "rgba(255, 104, 56, 0.16)");
+  sweepGrad.addColorStop(1, "rgba(255, 104, 56, 0.44)");
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, radius - 1, sweepStart, beamAngle);
+  ctx.closePath();
+  ctx.fillStyle = sweepGrad;
+  ctx.fill();
+
+  // Leading sweep beam line
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(beamAngle) * (radius - 1), cy + Math.sin(beamAngle) * (radius - 1));
+  ctx.strokeStyle = "#ffad75";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Blip returns (BTC gold, ETH periwinkle, SOL mint)
+  const blips: Array<[number, number, string]> = [
+    [0.46, -0.44, "#ffb440"],
+    [0.14, 0.52, "#b5c2ff"],
+    [-0.58, -0.18, "#77ffd1"],
+  ];
+  for (const [dx, dy, color] of blips) {
+    ctx.beginPath();
+    ctx.arc(cx + dx * radius, cy + dy * radius, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  // Center emitter dot
+  ctx.beginPath();
+  ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffd2a7";
+  ctx.fill();
+
+  ctx.restore();
+}
+
 /** Generates a 1200x630 architectural Unbury Discovery PNG receipt via Canvas (zero exposed addresses!) */
 async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
   const W = 1200;
@@ -50,13 +148,6 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const logoImg = await new Promise<HTMLImageElement | null>((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = "/unbury-logo.png";
-  });
-
   const pad = 48;
   ctx.fillStyle = "#101112";
   ctx.fillRect(0, 0, W, H);
@@ -64,11 +155,13 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
   ctx.beginPath();
   ctx.roundRect(pad, pad, W - pad * 2, H - pad * 2, 20);
   ctx.stroke();
-  if (logoImg) ctx.drawImage(logoImg, pad + 34, pad + 34, 38, 38);
+
+  // Vector observatory radar mark
+  drawRadarMark(ctx, pad + 54, pad + 54, 20);
 
   ctx.fillStyle = "#f5f1e9";
   ctx.font = "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
-  ctx.fillText("Unbury", pad + 82, pad + 62);
+  ctx.fillText("Unbury", pad + 88, pad + 62);
 
   ctx.fillStyle = "#b8b6af";
   ctx.font = "500 16px ui-monospace, SFMono-Regular, monospace";
@@ -76,18 +169,38 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
   ctx.fillText(
     `ON-CHAIN RECOVERY RECEIPT · ${summary.totalAddresses} ${summary.totalAddresses === 1 ? "WALLET" : "WALLETS"} · READ-ONLY`,
     W - pad - 36,
-    pad + 60
+    pad + 60,
   );
   ctx.textAlign = "left";
 
-  // Headline Total USD
+  // Headline: lead with Ready to claim if available, alongside Total scanned
+  const isPartial = scanIssues(summary).length > 0;
+  const hasClaimable = summary.claimableUsd >= 0.05;
   ctx.fillStyle = "#ff7749";
   ctx.font = "500 18px ui-monospace, SFMono-Regular, monospace";
-  ctx.fillText(scanIssues(summary).length ? "PARTIAL SCAN · KNOWN VALUE ONLY" : "ESTIMATED PORTFOLIO VALUE", pad + 36, pad + 150);
+  ctx.fillText(
+    isPartial
+      ? "PARTIAL SCAN · KNOWN VALUE ONLY"
+      : hasClaimable
+        ? "READY TO CLAIM / RECLAIM NOW"
+        : "TOTAL SCANNED PORTFOLIO",
+    pad + 36,
+    pad + 150,
+  );
 
   ctx.fillStyle = "#ffffff";
-  ctx.font = "700 92px -apple-system, BlinkMacSystemFont, sans-serif";
-  ctx.fillText(scanIssues(summary).length && !summary.totalFoundUsd ? "Unknown" : fmtUsd(summary.totalFoundUsd), pad + 34, pad + 252);
+  ctx.font = "700 88px -apple-system, BlinkMacSystemFont, sans-serif";
+  const heroText =
+    isPartial && !summary.totalFoundUsd
+      ? "Unknown"
+      : fmtUsd(hasClaimable ? summary.claimableUsd : summary.totalFoundUsd);
+  ctx.fillText(heroText, pad + 34, pad + 248);
+
+  if (hasClaimable) {
+    ctx.fillStyle = "#b8b6af";
+    ctx.font = "500 20px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillText(`TOTAL SCANNED: ${fmtUsd(summary.totalFoundUsd)}`, pad + 36, pad + 292);
+  }
 
   // Metric strip
   const evmPlusHlUsd = summary.evmUsd + summary.hyperliquidUsd;
@@ -105,7 +218,7 @@ async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
     ["EVM & DEFI", fmtUsd(evmPlusHlUsd), "#fafafa"],
     ["SOLANA RENT", `+${summary.solanaRentSol.toFixed(4)} SOL`, "#87d7b0"],
     summary.nftOffersUsd > 0.05
-      ? ["NFT QUOTES (EXCLUDED)", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
+      ? ["NFT BIDS (SEPARATE)", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
       : ["STAKING & LOCKS", fmtUsd(solStakingUsd), "#fafafa"],
     ["BTC & ALT CHAINS", fmtUsd(altUsd), "#fafafa"],
   ];
@@ -156,38 +269,75 @@ export function TreasureCard({
     summary.aptosUsd +
     summary.cosmosUsd;
   const solStakingUsd = summary.solanaJupLockedUsd + summary.solanaProtocolsUsd;
-  const partial=scanIssues(summary).length>0;
+  const partial = scanIssues(summary).length > 0;
   const hiddenReclaimableUsd = summary.hiddenUsd;
   const regularWalletUsd = Math.max(0, summary.totalFoundUsd - hiddenReclaimableUsd);
-  const showHiddenHero = hiddenReclaimableUsd >= 0.05;
-  const heroUsd = showHiddenHero ? hiddenReclaimableUsd : summary.totalFoundUsd;
-  const animatedTotal = useCountUp(heroUsd, 640);
+  const hiddenClaimableNowUsd = summary.claimableUsd;
+  const regularLiquidUsd = summary.regularLiquidUsd;
+  const lockedUsd = Number(summary.lockedUsd || 0);
+
+  const leadWithClaimable = hiddenClaimableNowUsd >= 0.05;
+  const animatedPrimary = useCountUp(
+    leadWithClaimable ? hiddenClaimableNowUsd : summary.totalFoundUsd,
+    640,
+  );
 
   const unclaimedAirdropCount =
     summary.evm.reduce(
       (s, e) => s + (e.airdrops || []).filter((a) => a.status !== "claimed").length,
-      0
+      0,
     ) +
     summary.solana.reduce(
       (s, sol) => s + (sol.airdrops || []).filter((a) => a.status !== "claimed").length,
-      0
+      0,
     );
   const evmHiddenCount = summary.evm.reduce((s, e) => s + (e.hiddenPositions?.length || 0), 0);
   const liveNftOfferCount =
     summary.evm.reduce((s, e) => s + (e.nftOffers || []).filter((o) => o.isLiveOffer).length, 0) +
-    summary.solana.reduce((s, sol) => s + (sol.nftOffers || []).filter((o) => o.isLiveOffer).length, 0);
+    summary.solana.reduce(
+      (s, sol) => s + (sol.nftOffers || []).filter((o) => o.isLiveOffer).length,
+      0,
+    );
   const evmBalCount = summary.evm.reduce((s, e) => s + e.holdings.length, 0);
   const evmDefiCount = summary.evm.reduce((s, e) => s + (e.protocols?.length || 0), 0);
 
-  const lockedUsd = Number(summary.lockedUsd || 0);
-  const hiddenClaimableNowUsd = summary.claimableUsd;
-  const regularLiquidUsd = summary.regularLiquidUsd;
-  const withdrawableNowUsd = showHiddenHero ? hiddenClaimableNowUsd : summary.withdrawableNowUsd;
+  // Determine whether actionable claims / rent / DeFi exits / stuck nonces / instant NFT bids exist
+  const hasActionableClaims =
+    hiddenClaimableNowUsd >= 0.01 ||
+    summary.solanaRentSol > 0 ||
+    summary.evm.some(
+      (e) =>
+        (e.hiddenPositions || []).some((h) => Boolean(h.claimAction)) ||
+        (e.airdrops || []).some(
+          (a) => a.status === "claimable" && !a.feeWarning && Boolean(a.claimAction),
+        ) ||
+        (e.protocols || []).some((p) => !p.isLocked && Boolean(p.withdrawAction)) ||
+        (e.stuckNonces || []).length > 0 ||
+        (e.nftOffers || []).some((o) => o.isLiveOffer && Boolean(o.orderHash) && Boolean(o.tokenId)),
+    ) ||
+    summary.solana.some((s) =>
+      (s.protocolPositions || []).some((p) => p.stakeAction?.kind === "withdraw"),
+    );
+
+  // Build authentic Hyperliquid breakdown (never show NFT bids inside Hyperliquid tile!)
+  const hlParts: string[] = [];
+  const hlPerp = summary.evm.reduce((s, e) => s + (e.hyperliquid?.perpAccountUsd || 0), 0);
+  const hlSpot = summary.evm.reduce(
+    (s, e) =>
+      s + (e.hyperliquid?.spotBalances || []).reduce((n, b) => n + (b.usdValue || 0), 0),
+    0,
+  );
+  const hlVaults = summary.evm.reduce((s, e) => s + (e.hyperliquid?.vaultsUsd || 0), 0);
+  const hlStaked = summary.evm.reduce((s, e) => s + (e.hyperliquid?.stakedHypeUsd || 0), 0);
+  if (hlPerp >= 0.05) hlParts.push(`Perp ${fmtUsd(hlPerp)}`);
+  if (hlSpot >= 0.05) hlParts.push(`Spot ${fmtUsd(hlSpot)}`);
+  if (hlVaults >= 0.05) hlParts.push(`Vaults ${fmtUsd(hlVaults)}`);
+  if (hlStaked >= 0.05) hlParts.push(`Staked ${fmtUsd(hlStaked)}`);
 
   const handleCopy = async () => {
     const lines = [
-      `Unbury · ${summary.totalAddresses} wallet(s) · ${partial?"partial coverage":"scan estimate"}`,
-      `Known value ${partial && !summary.totalFoundUsd?"unknown":fmtUsd(summary.totalFoundUsd)} · Potential claims before fees ${fmtUsd(summary.claimableUsd)} · Review ${fmtUsd(summary.reviewUsd)} · Locked ${fmtUsd(summary.lockedUsd)}`,
+      `Unbury · ${summary.totalAddresses} wallet(s) · ${partial ? "partial coverage" : "scan estimate"}`,
+      `Ready to claim ${fmtUsd(summary.claimableUsd)} · Total scanned ${partial && !summary.totalFoundUsd ? "unknown" : fmtUsd(summary.totalFoundUsd)} · Review ${fmtUsd(summary.reviewUsd)} · Locked ${fmtUsd(summary.lockedUsd)}`,
       (summary.airdropsUsd || 0) + (summary.evmHiddenUsd || 0) > 0.01
         ? `Airdrops, bridges & Safes: ${fmtUsd((summary.airdropsUsd || 0) + (summary.evmHiddenUsd || 0))}`
         : null,
@@ -197,7 +347,7 @@ export function TreasureCard({
       solStakingUsd > 0.01 ? `Solana stakes & locks: ${fmtUsd(solStakingUsd)}` : null,
       summary.hyperliquidUsd > 0.01 ? `Hyperliquid: ${fmtUsd(summary.hyperliquidUsd)}` : null,
       (summary.nftOffersUsd || 0) > 0.01
-        ? `NFT bid estimates (excluded from total): ${fmtUsd(summary.nftOffersUsd)}`
+        ? `NFT bid estimates (separate): ${fmtUsd(summary.nftOffersUsd)}`
         : null,
       nonEvmAltUsd > 0.01 ? `BTC / Starknet / Sui / Aptos / Cosmos: ${fmtUsd(nonEvmAltUsd)}` : null,
     ]
@@ -252,12 +402,7 @@ export function TreasureCard({
     {
       label: "Hyperliquid",
       value: fmtUsd(summary.hyperliquidUsd),
-      sub:
-        liveNftOfferCount > 0
-          ? `NFTs separate · ${fmtUsd(summary.nftOffersUsd)} in bids`
-          : summary.hyperliquidUsd > 0
-            ? "Perp, Spot, Vaults"
-            : "Perp, spot and vaults",
+      sub: hlParts.length > 0 ? hlParts.join(" · ") : "Perp, spot, vaults & HYPE",
       accent: summary.hyperliquidUsd > 0.05,
     },
     {
@@ -272,19 +417,51 @@ export function TreasureCard({
     },
   ];
 
-  const safeTotal = Math.max(0.01, summary.totalFoundUsd);
-  const pctHiddenReady = Math.min(100, (hiddenClaimableNowUsd / safeTotal) * 100);
-  const pctLocked = Math.min(100 - pctHiddenReady, (lockedUsd / safeTotal) * 100);
-  const pctRegular = Math.min(100 - pctHiddenReady - pctLocked, (regularLiquidUsd / safeTotal) * 100);
+  // Composition bar segments with readable minimum width when > 0
+  const barSegments = [
+    {
+      key: "claimable",
+      label: `Ready to claim (${fmtUsd(hiddenClaimableNowUsd)})`,
+      usd: hiddenClaimableNowUsd,
+      dotCls: "bg-emerald-400/90",
+      barCls: "bg-emerald-400/90",
+    },
+    {
+      key: "locked",
+      label: `Locked / Staked (${fmtUsd(lockedUsd)})`,
+      usd: lockedUsd,
+      dotCls: "bg-amber-400/85",
+      barCls: "bg-amber-400/85",
+    },
+    {
+      key: "review",
+      label: `Needs review (${fmtUsd(summary.reviewUsd)})`,
+      usd: summary.reviewUsd,
+      dotCls: "bg-sky-400/80",
+      barCls: "bg-sky-400/80",
+    },
+    {
+      key: "regular",
+      label: `Liquid Wallet & DeFi (${fmtUsd(regularLiquidUsd)})`,
+      usd: regularLiquidUsd,
+      dotCls: "bg-indigo-400/75",
+      barCls: "bg-indigo-400/75",
+    },
+  ].filter((seg) => seg.usd >= 0.01);
+
+  const barSum = Math.max(
+    0.01,
+    barSegments.reduce((s, seg) => s + seg.usd, 0),
+  );
 
   return (
     <section className="relative dz-surface rounded-2xl overflow-hidden">
       <div className="p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-5">
-          <div>
-            <p className="text-[11px] uppercase tracking-[0.12em] text-sky-300/80 font-mono mb-2">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-5">
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] uppercase tracking-[0.12em] text-sky-300/85 font-mono mb-2">
               {partial && <span className="text-amber-300">Partial scan · </span>}
-              {showHiddenHero ? "Discoveries · before verification & fees" : "Wallet balance"} ·{" "}
+              {leadWithClaimable ? "Ready to claim / reclaim now" : "Total scanned"} ·{" "}
               {summary.totalAddresses} {summary.totalAddresses === 1 ? "wallet" : "wallets"}
               {summary.recoveryReport?.mode === "deepseek_ai"
                 ? " · Deep + AI"
@@ -292,127 +469,165 @@ export function TreasureCard({
                   ? " · Deep Research"
                   : ""}
             </p>
-            <div className="relative inline-block">
+
+            {/* Dual-metric header: primary hero + paired secondary metric */}
+            <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
               <h2 className="font-display text-4xl sm:text-[46px] font-semibold tracking-[-0.03em] text-white tabular-nums leading-none">
-                {partial && !summary.totalFoundUsd?"Unknown":fmtUsd(animatedTotal)}
+                {partial && !summary.totalFoundUsd ? "Unknown" : fmtUsd(animatedPrimary)}
               </h2>
+              <div className="flex items-baseline gap-2 border-l border-white/[0.12] pl-4">
+                <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                  {leadWithClaimable ? "Total scanned" : "Ready to claim"}
+                </span>
+                <span className="font-mono text-base sm:text-lg font-medium text-slate-200 tabular-nums">
+                  {leadWithClaimable
+                    ? partial && !summary.totalFoundUsd
+                      ? "Unknown"
+                      : fmtUsd(summary.totalFoundUsd)
+                    : fmtUsd(hiddenClaimableNowUsd)}
+                </span>
+              </div>
             </div>
 
             {/* Clear Status Pills */}
             <div className="flex flex-wrap items-center gap-2 mt-3.5">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-xs font-mono text-emerald-300 tabular-nums">
-                <Unlock className="w-3 h-3" />
-                <span>{showHiddenHero ? "Ready before fees" : "Liquid estimate"} · {fmtUsd(withdrawableNowUsd)}</span>
-              </span>
-              {summary.reviewUsd >= 0.01 && <span className="text-sky-200 text-xs font-mono">Needs review · {fmtUsd(summary.reviewUsd)}</span>}
-              {lockedUsd >= 0.05 && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-mono text-amber-300 tabular-nums">
-                  <Lock className="w-3 h-3" />
-                  <span>Locked / Staked: {fmtUsd(lockedUsd)}</span>
+              {leadWithClaimable ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-xs font-mono text-emerald-300 tabular-nums">
+                  <Unlock className="w-3 h-3 shrink-0" />
+                  <span>Before network fees</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-xs font-mono text-emerald-300 tabular-nums">
+                  <Unlock className="w-3 h-3 shrink-0" />
+                  <span>Liquid · {fmtUsd(summary.withdrawableNowUsd)}</span>
                 </span>
               )}
-              {showHiddenHero && regularWalletUsd >= 0.5 && (
+
+              {summary.reviewUsd >= 0.01 && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-400/10 border border-sky-400/25 text-xs font-mono text-sky-200 tabular-nums">
+                  <SearchCheck className="w-3 h-3 shrink-0" />
+                  <span>Needs review · {fmtUsd(summary.reviewUsd)}</span>
+                </span>
+              )}
+
+              {lockedUsd >= 0.05 && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-xs font-mono text-amber-300 tabular-nums">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>Locked / Staked · {fmtUsd(lockedUsd)}</span>
+                </span>
+              )}
+
+              {liveNftOfferCount > 0 && summary.nftOffersUsd >= 0.05 && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.1] text-xs font-mono text-emerald-300 tabular-nums"
+                  title="Indicative live NFT bids, tracked separately from wallet balance"
+                >
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>NFT bids (separate) · {fmtUsd(summary.nftOffersUsd)}</span>
+                </span>
+              )}
+
+              {leadWithClaimable && regularWalletUsd >= 0.5 && (
                 <button
                   type="button"
                   onClick={onEmptyWallet}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-mono text-indigo-100/82 hover:text-white transition cursor-pointer tabular-nums"
-                  title="Wallet and DeFi balances including amounts under review or locked"
+                  className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-xs font-mono text-slate-200 hover:text-white transition cursor-pointer tabular-nums text-left max-w-full"
+                  title="Wallet and DeFi balances separate from hidden claims"
                 >
-                  <span>Regular wallet: {fmtUsd(regularWalletUsd)} (separate)</span>
-                  <ArrowRight className="w-3 h-3" />
+                  <span className="break-words">Regular wallet · {fmtUsd(regularWalletUsd)}</span>
+                  <ArrowRight className="w-3 h-3 shrink-0" />
                 </button>
               )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleCopy}
-              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              {copied ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              <span>{copied ? "Copied" : "Copy"}</span>
-            </button>
+          {/* Right-aligned utility row + matching primary CTA */}
+          <div className="flex flex-col sm:items-end gap-2 shrink-0 w-full sm:w-auto">
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="flex-1 sm:flex-none h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copied ? "Copied" : "Copy"}</span>
+              </button>
 
-            <button
-              onClick={() => exportDiscoveryPng(summary)}
-              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
-              title="Download 1200×630 shareable PNG receipt (hides wallet addresses)"
-            >
-              <ImageDown className="w-3.5 h-3.5" />
-              <span>PNG</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => exportDiscoveryPng(summary)}
+                className="flex-1 sm:flex-none h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                title="Download 1200×630 shareable PNG receipt (hides wallet addresses)"
+              >
+                <ImageDown className="w-3.5 h-3.5" />
+                <span>PNG</span>
+              </button>
 
-            <button
-              onClick={handleDownloadJson}
-              className="h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>JSON</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleDownloadJson}
+                className="flex-1 sm:flex-none h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>JSON</span>
+              </button>
+            </div>
 
-            <button
-              onClick={onClaimHidden}
-              className="h-9 px-4 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <span>Claim &amp; Reclaim</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {hasActionableClaims ? (
+              <button
+                type="button"
+                onClick={onClaimHidden}
+                className="w-full h-9 px-4 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <span>Claim &amp; Reclaim</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : regularLiquidUsd > 1 ? (
+              <button
+                type="button"
+                onClick={onEmptyWallet}
+                className="w-full h-9 px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <span>Consolidate</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <div className="w-full h-9 px-3.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-mono inline-flex items-center justify-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Signal clear</span>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Clean Proportional Composition Bar (exact non-overlapping parts of total) */}
-        {summary.totalFoundUsd > 0.05 && (
+        {/* Proportional Composition Bar with readable min-width sliver for non-zero segments */}
+        {barSegments.length > 0 && (
           <div className="space-y-1.5">
-            <div className="h-1.5 w-full rounded-full bg-white/[0.05] overflow-hidden flex">
-              {pctHiddenReady > 0 && (
-                <div
-                  style={{ width: `${pctHiddenReady}%` }}
-                  title={`Ready to claim: ${fmtUsd(hiddenClaimableNowUsd)}`}
-                  className="h-full bg-emerald-400/90 transition-all duration-500"
-                />
-              )}
-              {pctLocked > 0 && (
-                <div
-                  style={{ width: `${pctLocked}%` }}
-                  title={`Locked / Staked: ${fmtUsd(lockedUsd)}`}
-                  className="h-full bg-amber-400/85 transition-all duration-500"
-                />
-              )}
-              {summary.reviewUsd>0 && <div style={{width:`${summary.reviewUsd/safeTotal*100}%`}}
-                title={`Needs review · ${fmtUsd(summary.reviewUsd)}`} className="h-full bg-sky-400/80"/>}
-              {pctRegular > 0 && (
-                <div
-                  style={{ width: `${pctRegular}%` }}
-                  title={`Liquid Wallet & DeFi: ${fmtUsd(regularLiquidUsd)}`}
-                  className="h-full bg-indigo-400/75 transition-all duration-500"
-                />
-              )}
+            <div className="h-2 w-full rounded-full bg-white/[0.05] overflow-hidden flex gap-px">
+              {barSegments.map((seg) => {
+                const rawPct = (seg.usd / barSum) * 100;
+                const displayPct = Math.max(rawPct, 1.5);
+                return (
+                  <div
+                    key={seg.key}
+                    style={{ width: `${displayPct}%`, minWidth: "8px" }}
+                    title={seg.label}
+                    className={`h-full ${seg.barCls} transition-all duration-500`}
+                  />
+                );
+              })}
             </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-indigo-200/70">
-              {hiddenClaimableNowUsd > 0.05 && (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400/90" />
-                  Claimable now ({fmtUsd(hiddenClaimableNowUsd)})
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-300/80">
+              {barSegments.map((seg) => (
+                <span key={seg.key} className="inline-flex items-center gap-1.5">
+                  <span className={`w-2 h-2 rounded-full ${seg.dotCls}`} />
+                  {seg.label}
                 </span>
-              )}
-              {lockedUsd > 0.05 && (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-amber-400/85" />
-                  Locked / Staked ({fmtUsd(lockedUsd)})
-                </span>
-              )}
-              {summary.reviewUsd>0.01 && <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-400/80"/>Needs review ({fmtUsd(summary.reviewUsd)})</span>}
-              {regularLiquidUsd > 0.05 && (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-indigo-400/75" />
-                  Liquid Wallet &amp; DeFi ({fmtUsd(regularLiquidUsd)})
-                </span>
-              )}
+              ))}
             </div>
           </div>
         )}
@@ -422,7 +637,7 @@ export function TreasureCard({
       <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-white/[0.07] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07]">
         {metrics.map((m) => (
           <div key={m.label} className="px-5 py-3.5">
-            <div className="text-[11px] font-mono text-indigo-200/70">{m.label}</div>
+            <div className="text-[11px] font-mono text-slate-300/75">{m.label}</div>
             <div
               className={`font-mono text-[15px] font-medium mt-1 tabular-nums ${
                 m.accent ? "text-emerald-400" : "text-slate-50"
@@ -430,7 +645,9 @@ export function TreasureCard({
             >
               {m.value}
             </div>
-            <div className="text-[11px] text-indigo-200/58 mt-0.5 truncate">{m.sub}</div>
+            <div className="text-[11px] text-slate-300/70 mt-0.5 truncate" title={m.sub}>
+              {m.sub}
+            </div>
           </div>
         ))}
       </div>

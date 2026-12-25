@@ -2,8 +2,13 @@ import type { NextRequest } from "next/server";
 import { resolveArchiveAlchemyKey, resolveArchiveSolanaRpc } from "@/config/chains";
 import { parsePublicAddressList } from "@/lib/address";
 import type { ParsedAddress, UnifiedScanSummary } from "./types";
-import { runAiOnChainDetective } from "./ai-detective";
-import { PRO_COOKIE_NAME, settleCompleted, unpaidCount, resolveActiveProPass } from "@/lib/pro-pass";
+import { buildDeterministicRecoveryReport, runAiOnChainDetective } from "./ai-detective";
+import {
+  PRO_COOKIE_NAME,
+  getSettledWallets,
+  settleCompleted,
+  resolveActiveProPass,
+} from "@/lib/pro-pass";
 import {
   checkDailyDeepLimit,
   checkRateLimit,
@@ -46,8 +51,11 @@ export interface PreparedScanContext {
   rlRemaining: number;
   turnstileSetCookie?: string;
   paid?: { passId: string; job: string };
+  settledArchiveWallets?: Set<string>;
   startedAt: number;
 }
+
+const MAX_SCAN_PAYLOAD_BYTES = 64 * 1024;
 
 export interface RejectedScanContext {
   ok: false;
@@ -77,9 +85,37 @@ export async function prepareScanRequest(
     };
   }
 
+  const contentLength = Number(req.headers.get("content-length") || "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_SCAN_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      body: { error: "Request payload too large (max 64 KB)." },
+    };
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await req.text();
+  } catch {
+    return { ok: false, status: 400, body: { error: "Invalid JSON payload" } };
+  }
+
+  if (Buffer.byteLength(rawBody, "utf8") > MAX_SCAN_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      body: { error: "Request payload too large (max 64 KB)." },
+    };
+  }
+
   let body: { text?: string; addresses?: string[]; deepHistory?: boolean };
   try {
-    body = await req.json();
+    const parsedJson = JSON.parse(rawBody);
+    if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+      return { ok: false, status: 400, body: { error: "Invalid JSON payload" } };
+    }
+    body = parsedJson as { text?: string; addresses?: string[]; deepHistory?: boolean };
   } catch {
     return { ok: false, status: 400, body: { error: "Invalid JSON payload" } };
   }
@@ -89,8 +125,16 @@ export async function prepareScanRequest(
     typeof body.text === "string"
       ? body.text
       : Array.isArray(body.addresses)
-        ? body.addresses.join("\n")
+        ? body.addresses.filter((x): x is string => typeof x === "string").join("\n")
         : "";
+
+  if (Buffer.byteLength(rawText, "utf8") > MAX_SCAN_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      body: { error: "Address input too large (max 64 KB)." },
+    };
+  }
 
   const parsed = parsePublicAddressList(rawText);
 
@@ -163,6 +207,7 @@ export async function prepareScanRequest(
   let archiveSolanaRpc: string | null = null;
   let deepHistoryNote: string | undefined;
   let paid: PreparedScanContext["paid"];
+  let settledArchiveWallets: Set<string> | undefined;
   const jobHeader = req.headers.get("x-scan-id") || "";
   const job = /^[a-z0-9-]{12,64}$/i.test(jobHeader) ? jobHeader : crypto.randomUUID();
 
@@ -182,31 +227,47 @@ export async function prepareScanRequest(
         const eligible = parsed.addresses.filter((a) =>
           a.ecosystem === "evm" ? archiveAlchemyKey : a.ecosystem === "solana" && archiveSolanaRpc,
         );
-        if (
-          eligible.length > activePro.creditsRemaining &&
-          (await unpaidCount(
-            activePro.passId,
-            job,
-            eligible.map((a) => a.normalized),
-          )) > activePro.creditsRemaining
-        ) {
+        const alreadySettled = eligible.length
+          ? await getSettledWallets(
+              activePro.passId,
+              job,
+              eligible.map((a) => a.normalized),
+            )
+          : new Set<string>();
+        const freshEligible = eligible.filter((a) => !alreadySettled.has(a.normalized));
+        if (freshEligible.length > activePro.creditsRemaining) {
           return {
             ok: false,
             status: 402,
             body: {
-              error: `Only ${activePro.creditsRemaining} credits left for ${eligible.length} archive addresses.`,
+              error: `Only ${activePro.creditsRemaining} credits left for ${freshEligible.length} archive addresses.`,
               upgradeRequired: true,
             },
           };
         }
-        if (eligible.length) {
+        if (freshEligible.length > 0) {
           rpcMode = "pro_pass";
           deepHistoryEnabled = true;
           paid = { passId: activePro.passId, job };
+          if (alreadySettled.size > 0) {
+            settledArchiveWallets = alreadySettled;
+            deepHistoryNote =
+              "Already-settled wallet(s) in this scan session skipped archive re-queries.";
+          }
+        } else if (eligible.length > 0 && alreadySettled.size > 0) {
+          // Block replay of already-settled scan jobs from burning free archive RPC calls
+          archiveAlchemyKey = "";
+          archiveSolanaRpc = null;
+          deepHistoryNote =
+            "Archive history for these wallet(s) was already settled in this scan session. Start a new scan to run fresh archive checks.";
         }
         if (eligible.length < parsed.addresses.length)
-          deepHistoryNote =
-            "Only supported EVM and Solana archives use credits. Other addresses use standard coverage.";
+          deepHistoryNote = [
+            deepHistoryNote,
+            "Only supported EVM and Solana archives use credits. Other addresses use standard coverage.",
+          ]
+            .filter(Boolean)
+            .join(" ");
       } else {
         deepHistoryNote =
           "Standard 100+ chain scan completed. Server Archive RPC is not configured on this instance.";
@@ -247,6 +308,7 @@ export async function prepareScanRequest(
     rlRemaining: rl.remaining,
     turnstileSetCookie: turnstileCheck.setCookieHeader,
     paid,
+    settledArchiveWallets,
     startedAt,
   };
 }
@@ -288,9 +350,19 @@ export async function finishScan(
       .filter(Boolean)
       .join(" ");
   if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
-  s.recoveryReport = await runAiOnChainDetective(s, { userAiKey: req.headers.get("x-user-ai-key") });
-  if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
+  // Settle credits BEFORE invoking server-sponsored AI so zero-credit replays can never burn AI tokens
   s.creditsUsed = prep.paid ? await settleCompleted(prep.paid.passId, prep.paid.job, done) : 0;
+  if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
+  const userAiKey = req.headers.get("x-user-ai-key");
+  const isLocalDev = process.env.DUSTZERO_LOCAL_MODE === "1";
+  const allowAiDetective =
+    Boolean(userAiKey?.trim()) ||
+    isLocalDev ||
+    prep.rpcMode === "server_quota" ||
+    (prep.rpcMode === "pro_pass" && (s.creditsUsed || 0) > 0);
+  s.recoveryReport = allowAiDetective
+    ? await runAiOnChainDetective(s, { userAiKey })
+    : buildDeterministicRecoveryReport(s);
   const archiveCalls = [...s.evm, ...s.solana].reduce(
     (n, r) => n + (r.activityArchaeology?.requests || 0),
     0,

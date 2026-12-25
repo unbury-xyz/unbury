@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, LoaderCircle } from "lucide-react";
+import { Check, LoaderCircle, X } from "lucide-react";
 import { RadarMark } from "./RadarMark";
 
 export interface TelemetryJob {
@@ -19,6 +19,7 @@ interface ScanTelemetryStageProps {
   totalAddresses: number;
   deepResearch: boolean;
   startedAt: number;
+  onCancel?: () => void;
 }
 
 const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -28,19 +29,30 @@ export function ScanTelemetryStage({
   totalAddresses,
   deepResearch,
   startedAt,
+  onCancel,
 }: ScanTelemetryStageProps) {
   const [elapsed, setElapsed] = useState(0);
+
   useEffect(() => {
-    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    const timer = setInterval(
+      () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000))),
+      1000,
+    );
     return () => clearInterval(timer);
   }, [startedAt]);
 
   const finished = jobs.filter((j) => j.status === "done").length;
-  const active = jobs.find((j) => j.status === "probing")?.key || (jobs.length ? "Finishing" : "Starting");
+  const active =
+    jobs.find((j) => j.status === "probing")?.key || (jobs.length ? "Finishing" : "Starting");
+  const isIndeterminate = finished === 0;
+
   return (
-    <section className="scanner progress-panel" aria-label="Scan progress">
+    <section className="scanner progress-panel is-scanning" aria-label="Scan progress">
       <div className="progress-heading">
-        <RadarMark />
+        <span className="radar-mark is-scanning">
+          <RadarMark />
+        </span>
         <strong>
           {deepResearch ? "Deep scan" : "Scanning"} · {totalAddresses}{" "}
           {totalAddresses === 1 ? "wallet" : "wallets"}
@@ -48,6 +60,16 @@ export function ScanTelemetryStage({
         <time>
           {String(Math.floor(elapsed / 60)).padStart(2, "0")}:{String(elapsed % 60).padStart(2, "0")}
         </time>
+        {onCancel && (
+          <button
+            type="button"
+            className="progress-cancel"
+            onClick={onCancel}
+            aria-label="Cancel scan"
+          >
+            <X size={13} /> Cancel
+          </button>
+        )}
       </div>
       <div className="signal-status" aria-live="polite">
         <span className="signal-pip" /> {finished} of {jobs.length} checks complete
@@ -58,9 +80,16 @@ export function ScanTelemetryStage({
         role="progressbar"
         aria-label="Completed networks"
         aria-valuemax={Math.max(1, jobs.length)}
-        aria-valuenow={finished}
+        aria-valuenow={isIndeterminate ? undefined : finished}
       >
-        <i style={{ width: `${(100 * finished) / Math.max(1, jobs.length)}%` }} />
+        <i
+          className={isIndeterminate ? "progress-fill is-indeterminate" : "progress-fill"}
+          style={
+            isIndeterminate
+              ? undefined
+              : { width: `${(100 * finished) / Math.max(1, jobs.length)}%` }
+          }
+        />
       </div>
       <div aria-live="polite">
         {jobs.map((job) => (

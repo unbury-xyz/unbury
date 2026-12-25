@@ -59,7 +59,7 @@ async function fetchJupV3Prices(
     { usdPrice?: number; decimals?: number; liquidity?: number; symbol?: string }
   > = {};
 
-  // Query BOTH DefiLlama (zero-429, high-confidence pricing + exact decimals/symbol) AND Jupiter v3 in parallel!
+  // Query BOTH DefiLlama (zero-429, high-confidence pricing + exact decimals/symbol) AND Jupiter v3 ONCE per chunk!
   const chunks: string[][] = [];
   for (let i = 0; i < clean.length; i += 25) chunks.push(clean.slice(i, i + 25));
 
@@ -109,6 +109,25 @@ async function fetchJupV3Prices(
     })
   );
 
+  // Only fall back to getSolanaMintPrices (DexScreener / core fallback) for mints NOT already priced
+  const missing = clean.filter((m) => {
+    const p = merged[m];
+    return !p || !p.usdPrice || p.usdPrice <= 0;
+  });
+  if (missing.length > 0) {
+    const fallback = await getSolanaMintPrices(missing);
+    for (const mint of missing) {
+      const fb = fallback[mint];
+      if (!fb || fb.price <= 0) continue;
+      merged[mint] = {
+        usdPrice: fb.price,
+        decimals: merged[mint]?.decimals,
+        liquidity: fb.live ? 10_000 : merged[mint]?.liquidity ?? 0,
+        symbol: merged[mint]?.symbol || fb.symbol,
+      };
+    }
+  }
+
   return merged;
 }
 
@@ -131,11 +150,37 @@ interface StreamflowDistMeta {
   endVestingTs: number;
 }
 
-// Permanent in-memory cache of Streamflow distributor metadata (immutable per distributor)
+// Bounded in-memory caches to prevent unbounded memory growth in long-running servers
+const MAX_SF_META_CACHE = 500;
+const MAX_SOL_AIRDROP_CACHE = 200;
 const sfMetaCache = new Map<string, StreamflowDistMeta>();
 // Short 90s per-wallet cache for rapid re-scans
 const solAirdropCache = new Map<string, { ts: number; items: AirdropItem[] }>();
 const CACHE_TTL_MS = 90_000;
+
+function setSfMetaBounded(key: string, value: StreamflowDistMeta) {
+  if (sfMetaCache.has(key)) sfMetaCache.delete(key);
+  while (sfMetaCache.size >= MAX_SF_META_CACHE) {
+    const oldest = sfMetaCache.keys().next().value;
+    if (oldest === undefined) break;
+    sfMetaCache.delete(oldest);
+  }
+  sfMetaCache.set(key, value);
+}
+
+function setSolAirdropCacheBounded(key: string, items: AirdropItem[]) {
+  const now = Date.now();
+  for (const [k, v] of solAirdropCache) {
+    if (now - v.ts >= CACHE_TTL_MS) solAirdropCache.delete(k);
+  }
+  if (solAirdropCache.has(key)) solAirdropCache.delete(key);
+  while (solAirdropCache.size >= MAX_SOL_AIRDROP_CACHE) {
+    const oldest = solAirdropCache.keys().next().value;
+    if (oldest === undefined) break;
+    solAirdropCache.delete(oldest);
+  }
+  solAirdropCache.set(key, { ts: now, items });
+}
 
 async function fetchJsonSafe<T>(
   url: string,
@@ -155,30 +200,144 @@ async function fetchJsonSafe<T>(
   }
 }
 
+interface RawSolAccount {
+  lamports: number;
+  owner: string;
+  data?: Buffer;
+}
+
+/**
+ * Batched Solana `getMultipleAccounts` that FAILS CLOSED (throws on total RPC outage)
+ * instead of silently returning `[null, ...]`, so RPC failures never flip claimed airdrops
+ * into false-positive `"claimable"` items.
+ */
 async function getMultipleAccountsRaw(
-  pubkeys: string[]
-): Promise<Array<{ lamports: number; owner: string } | null>> {
+  pubkeys: string[],
+  opts: { withData?: boolean } = {}
+): Promise<Array<RawSolAccount | null>> {
   if (pubkeys.length === 0) return [];
-  for (const rpc of SOLANA_PUBLIC_RPCS) {
-    const res = await fetchJsonSafe<{
-      result?: { value?: Array<{ lamports?: number; owner?: string } | null> };
-    }>(rpc, 5000, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getMultipleAccounts",
-        params: [pubkeys, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }],
-      }),
-    });
-    if (Array.isArray(res?.result?.value)) {
-      return res.result.value.map((acc) =>
-        acc && acc.owner ? { lamports: Number(acc.lamports || 0), owner: acc.owner } : null
-      );
+  const withData = Boolean(opts.withData);
+  const out: Array<RawSolAccount | null> = [];
+
+  for (let offset = 0; offset < pubkeys.length; offset += 100) {
+    const batch = pubkeys.slice(offset, offset + 100);
+    let batchResult: Array<RawSolAccount | null> | null = null;
+    const rpcConfig = withData
+      ? { encoding: "base64" }
+      : { encoding: "base64", dataSlice: { offset: 0, length: 0 } };
+
+    for (const rpc of SOLANA_PUBLIC_RPCS) {
+      const res = await fetchJsonSafe<{
+        error?: unknown;
+        result?: {
+          value?: Array<{
+            lamports?: number;
+            owner?: string;
+            data?: [string, string] | string;
+          } | null>;
+        };
+      }>(rpc, 5500, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getMultipleAccounts",
+          params: [batch, rpcConfig],
+        }),
+      });
+      if (!res?.error && Array.isArray(res?.result?.value) && res.result.value.length === batch.length) {
+        batchResult = res.result.value.map((acc) => {
+          if (!acc || !acc.owner) return null;
+          let buf: Buffer | undefined;
+          if (withData && acc.data) {
+            const b64 = Array.isArray(acc.data) ? acc.data[0] : acc.data;
+            if (typeof b64 === "string" && b64.length > 0) {
+              buf = Buffer.from(b64, "base64");
+            }
+          }
+          return { lamports: Number(acc.lamports || 0), owner: acc.owner, data: buf };
+        });
+        break;
+      }
+    }
+
+    if (!batchResult) {
+      throw new Error("Solana RPC getMultipleAccounts unavailable across all endpoints");
+    }
+    out.push(...batchResult);
+  }
+  return out;
+}
+
+interface DecodedJupDistributor {
+  tokenVault: string;
+  maxTotalClaim: bigint;
+  maxNumNodes: bigint;
+  totalAmountClaimed: bigint;
+  numNodesClaimed: bigint;
+  startTs: number;
+  endTs: number;
+  clawbackStartTs: number;
+  clawedBack: boolean;
+}
+
+/**
+ * Decode Jupiter / Jito Anchor `MerkleDistributor` state account:
+ *   8 disc + 1 bump + 8 version (or 1 version in older forks) + 32 root
+ *   + 32 mint + 32 token_vault + 8 max_total_claim + 8 max_num_nodes
+ *   + 8 total_amount_claimed + 8 num_nodes_claimed + 8 start_ts + 8 end_ts
+ *   + 8 clawback_start_ts + 32 clawback_receiver + 32 admin + 1 clawed_back
+ * Locating `expectedMint` dynamically handles both `version: u64` (offset 49, verified on
+ * Jupiter mainnet) and `version: u8` (offset 42) variants safely without misreading offsets.
+ */
+function decodeJupiterDistributor(
+  data: Buffer | undefined,
+  expectedMint: string
+): DecodedJupDistributor | null {
+  if (!data || data.length < 227) return null;
+  let mintBytes: Buffer;
+  try {
+    mintBytes = new PublicKey(expectedMint).toBuffer();
+  } catch {
+    return null;
+  }
+
+  let mintIdx = -1;
+  for (const candidate of [49, 42, 81]) {
+    if (data.length >= candidate + 185 && data.subarray(candidate, candidate + 32).equals(mintBytes)) {
+      mintIdx = candidate;
+      break;
     }
   }
-  return pubkeys.map(() => null);
+  if (mintIdx === -1) return null;
+
+  try {
+    const tokenVault = new PublicKey(data.subarray(mintIdx + 32, mintIdx + 64)).toBase58();
+    const off = mintIdx + 64;
+    const maxTotalClaim = data.readBigUInt64LE(off);
+    const maxNumNodes = data.readBigUInt64LE(off + 8);
+    const totalAmountClaimed = data.readBigUInt64LE(off + 16);
+    const numNodesClaimed = data.readBigUInt64LE(off + 24);
+    const startTs = Number(data.readBigInt64LE(off + 32));
+    const endTs = Number(data.readBigInt64LE(off + 40));
+    const clawbackStartTs = Number(data.readBigInt64LE(off + 48));
+    const clawedBack = data[off + 120] !== 0;
+
+    return {
+      tokenVault,
+      maxTotalClaim,
+      maxNumNodes,
+      totalAmountClaimed,
+      numNodesClaimed,
+      startTs,
+      endTs,
+      clawbackStartTs,
+      clawedBack,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -252,7 +411,7 @@ async function scanStreamflowAirdrops(
       );
       for (const info of Array.isArray(list) ? list : []) {
         if (info?.address && info?.mint) {
-          sfMetaCache.set(info.address, {
+          setSfMetaBounded(info.address, {
             name: String(info.name || "Streamflow Airdrop").trim(),
             mint: info.mint,
             isActive: Boolean(info.isActive),
@@ -275,12 +434,9 @@ async function scanStreamflowAirdrops(
   }
   if (candidates.length === 0) return [];
 
-  // Batch price ALL unique mints via Jupiter Price API v3 (literal commas + liquidity guard!)
+  // Batch price ALL unique mints ONCE via DefiLlama + Jupiter Price API v3 (with fallback only for misses)
   const uniqueMints = Array.from(new Set(candidates.map((c) => c.meta.mint)));
-  const [jupV3, knownPrices] = await Promise.all([
-    fetchJupV3Prices(uniqueMints),
-    getSolanaMintPrices(uniqueMints),
-  ]);
+  const jupV3 = await fetchJupV3Prices(uniqueMints);
 
   const items: AirdropItem[] = [];
   const feeUsd = STREAMFLOW_FEE_SOL * solPriceUsd;
@@ -290,17 +446,15 @@ async function scanStreamflowAirdrops(
     const curated = CURATED_STREAMFLOW_DISTRIBUTORS[distAddr];
     const knownMeta = KNOWN_AIRDROP_TOKEN_SYMBOLS[meta.mint];
     const p3 = jupV3?.[meta.mint];
-    const kp = knownPrices[meta.mint];
     // Require real DEX liquidity (>= $2,500) before trusting a third-party token price!
     const liquidity = Number(p3?.liquidity ?? 0);
-    const trustedJupPrice = liquidity >= 2500 || Boolean(knownMeta) ? Number(p3?.usdPrice || 0) : 0;
-    const priceUsd = trustedJupPrice || Number(kp?.price || 0);
+    const priceUsd = liquidity >= 2500 || Boolean(knownMeta) ? Number(p3?.usdPrice || 0) : 0;
     const decimals =
       typeof p3?.decimals === "number"
         ? p3.decimals
         : curated?.decimals ?? knownMeta?.decimals ?? 9;
     const symbol =
-      curated?.symbol || knownMeta?.symbol || p3?.symbol || kp?.symbol || meta.mint.slice(0, 5);
+      curated?.symbol || knownMeta?.symbol || p3?.symbol || meta.mint.slice(0, 5);
 
     const unlocked = BigInt(item.amountUnlocked || "0");
     const locked = BigInt(item.amountLocked || "0");
@@ -379,7 +533,7 @@ async function scanStreamflowAirdrops(
  * Fetches live Merkle proofs from worker.jup.ag, resolves exact distributor program owners on-chain,
  * and checks ClaimStatus PDAs in 1 batched RPC call (zero false positives!).
  */
-async function scanJupiterAirdrops(address: string): Promise<AirdropItem[]> {
+async function scanJupiterAirdrops(address: string, issues: string[]): Promise<AirdropItem[]> {
   let ownerPk: PublicKey;
   try {
     ownerPk = new PublicKey(address);
@@ -396,6 +550,7 @@ async function scanJupiterAirdrops(address: string): Promise<AirdropItem[]> {
     mint: string;
     symbol: string;
     amount: number;
+    rawAmount: bigint;
     merkleTree: string;
     url: string;
   };
@@ -428,44 +583,63 @@ async function scanJupiterAirdrops(address: string): Promise<AirdropItem[]> {
       if (!c.merkle_tree || !c.mint) continue;
       const meta = mintMetaByAddr.get(c.mint);
       const dec = meta?.decimals ?? 6;
-      const amt = Number(c.amount || 0) / 10 ** dec;
-      if (amt <= 0) continue;
+      const rawStr = String(c.amount ?? "0").split(".")[0];
+      const rawAmount = /^\d+$/.test(rawStr) ? BigInt(rawStr) : 0n;
+      const amt = Number(rawAmount) / 10 ** dec;
+      if (rawAmount <= 0n || amt <= 0) continue;
       hits.push({
         id: `jup-asr:${tl.slug}:${c.mint}`,
         label: `Jupiter ASR (${tl.label})`,
         mint: c.mint,
         symbol: meta?.symbol || "JUP",
         amount: amt,
+        rawAmount,
         merkleTree: c.merkle_tree,
         url: "https://jup.ag/rewards",
       });
     }
   }
 
-  if (jupOrig?.merkle_tree && Number(jupOrig.amount || 0) > 0) {
-    hits.push({
-      id: `jup-genesis:${jupOrig.merkle_tree}`,
-      label: "Jupiter Genesis Airdrop",
-      mint: JUP_MINT,
-      symbol: "JUP",
-      amount: Number(jupOrig.amount) / 1e6,
-      merkleTree: jupOrig.merkle_tree,
-      url: "https://jup.ag/rewards",
-    });
+  if (jupOrig?.merkle_tree) {
+    const rawStr = String(jupOrig.amount ?? "0").split(".")[0];
+    const rawAmount = /^\d+$/.test(rawStr) ? BigInt(rawStr) : 0n;
+    if (rawAmount > 0n) {
+      hits.push({
+        id: `jup-genesis:${jupOrig.merkle_tree}`,
+        label: "Jupiter Genesis Airdrop",
+        mint: JUP_MINT,
+        symbol: "JUP",
+        amount: Number(rawAmount) / 1e6,
+        rawAmount,
+        merkleTree: jupOrig.merkle_tree,
+        url: "https://jup.ag/rewards",
+      });
+    }
   }
 
   if (hits.length === 0) return [];
 
-  // Step A: Fetch on-chain distributor accounts (1 RPC call) to confirm vault exists & get true program owner
+  // Step A: Fetch FULL on-chain MerkleDistributor account bytes (no dataSlice!) so we can verify
+  // clawed_back, clawback_start_ts, end_ts, and token_vault balance before ever marking claimable.
   const treeAddrs = hits.map((h) => h.merkleTree);
   const uniqueHitMints = Array.from(new Set(hits.map((h) => h.mint)));
-  const [treeAccs, jupPrices, mintPrices] = await Promise.all([
-    getMultipleAccountsRaw(treeAddrs),
-    fetchJupV3Prices(uniqueHitMints),
-    getSolanaMintPrices(uniqueHitMints),
-  ]);
+  let treeAccs: Array<RawSolAccount | null>;
+  let jupPrices: Record<string, { usdPrice?: number; decimals?: number; liquidity?: number; symbol?: string }>;
+  try {
+    [treeAccs, jupPrices] = await Promise.all([
+      getMultipleAccountsRaw(treeAddrs, { withData: true }),
+      fetchJupV3Prices(uniqueHitMints),
+    ]);
+  } catch {
+    issues.push("Jupiter airdrop on-chain verification unavailable.");
+    return [];
+  }
 
-  // Step B: Derive exact ClaimStatus PDA per tree & verify claimed/unclaimed in 1 batched RPC call
+  const decodedDistributors = hits.map((h, i) =>
+    decodeJupiterDistributor(treeAccs[i]?.data, h.mint)
+  );
+
+  // Step B: Derive exact ClaimStatus PDA per tree AND check token_vault balances in parallel
   const claimPdas: Array<string | null> = hits.map((h, i) => {
     const owner = treeAccs[i]?.owner;
     if (!owner) return null;
@@ -483,21 +657,62 @@ async function scanJupiterAirdrops(address: string): Promise<AirdropItem[]> {
   const validPdaIndices = claimPdas
     .map((p, i) => (p ? { p, i } : null))
     .filter((x): x is { p: string; i: number } => x !== null);
-  const claimAccs = await getMultipleAccountsRaw(validPdaIndices.map((x) => x.p));
+  const uniqueVaults = Array.from(
+    new Set(
+      decodedDistributors
+        .map((d) => d?.tokenVault)
+        .filter((v): v is string => Boolean(v))
+    )
+  );
+
+  let claimAccs: Array<RawSolAccount | null>;
+  let vaultAccs: Array<RawSolAccount | null>;
+  try {
+    [claimAccs, vaultAccs] = await Promise.all([
+      getMultipleAccountsRaw(validPdaIndices.map((x) => x.p)),
+      getMultipleAccountsRaw(uniqueVaults, { withData: true }),
+    ]);
+  } catch {
+    issues.push("Jupiter airdrop claim status verification unavailable.");
+    return [];
+  }
+
   const claimedByIdx = new Map<number, boolean>();
   validPdaIndices.forEach((entry, k) => {
     claimedByIdx.set(entry.i, Boolean(claimAccs[k]));
   });
 
+  const vaultBalanceByAddr = new Map<string, bigint>();
+  uniqueVaults.forEach((vaultAddr, k) => {
+    const buf = vaultAccs[k]?.data;
+    const bal = buf && buf.length >= 72 ? buf.readBigUInt64LE(64) : 0n;
+    vaultBalanceByAddr.set(vaultAddr, bal);
+  });
+
+  const nowSec = Math.floor(Date.now() / 1000);
   const items: AirdropItem[] = [];
   for (let i = 0; i < hits.length; i++) {
     const h = hits[i];
     const treeExists = Boolean(treeAccs[i]);
-    const isClaimed = claimedByIdx.get(i) ?? true;
+    const isClaimed = claimedByIdx.get(i) ?? false;
+    const dist = decodedDistributors[i];
+
     // If distributor tree was closed on-chain and not claimed, it's expired — skip false positive
     if (!treeExists && !isClaimed) continue;
 
-    const priceUsd = Number(jupPrices[h.mint]?.usdPrice || mintPrices[h.mint]?.price || 0);
+    if (!isClaimed) {
+      // Fail closed on any distributor that cannot be decoded, is clawed back, expired, exhausted, or empty vault
+      if (!dist) continue;
+      if (dist.clawedBack) continue;
+      const vaultBal = vaultBalanceByAddr.get(dist.tokenVault) ?? 0n;
+      if (vaultBal <= 0n || vaultBal < h.rawAmount) continue;
+      if (dist.maxNumNodes > 0n && dist.numNodesClaimed >= dist.maxNumNodes) continue;
+      if (dist.maxTotalClaim > 0n && dist.totalAmountClaimed >= dist.maxTotalClaim) continue;
+      if (dist.clawbackStartTs > 0 && nowSec >= dist.clawbackStartTs) continue;
+      if (dist.clawbackStartTs === 0 && dist.endTs > 0 && dist.endTs > dist.startTs && nowSec >= dist.endTs) continue;
+    }
+
+    const priceUsd = Number(jupPrices[h.mint]?.usdPrice || 0);
     const usdValue = h.amount * priceUsd;
     items.push({
       id: h.id,
@@ -510,7 +725,7 @@ async function scanJupiterAirdrops(address: string): Promise<AirdropItem[]> {
       status: isClaimed ? "claimed" : "claimable",
       details: isClaimed
         ? `${h.amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${h.symbol} · already claimed on-chain (~$${usdValue.toFixed(2)})`
-        : `${h.amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${h.symbol} unclaimed ASR reward ready on Jupiter`,
+        : `${h.amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${h.symbol} unclaimed reward ready on Jupiter`,
       url: h.url,
     });
   }
@@ -523,7 +738,8 @@ async function scanJupiterAirdrops(address: string): Promise<AirdropItem[]> {
  */
 async function scanSolsticeAndPumpVault(
   address: string,
-  solPriceUsd: number
+  solPriceUsd: number,
+  issues: string[]
 ): Promise<AirdropItem[]> {
   let ownerPk: PublicKey;
   try {
@@ -542,7 +758,10 @@ async function scanSolsticeAndPumpVault(
       `https://claim.solstice.finance/api/eligibility?address=${encodeURIComponent(address)}`,
       4000
     ),
-    getMultipleAccountsRaw([creatorVault.toBase58()]),
+    getMultipleAccountsRaw([creatorVault.toBase58()]).catch(() => {
+      issues.push("Pump.fun creator vault check unavailable.");
+      return [null];
+    }),
   ]);
 
   const items: AirdropItem[] = [];
@@ -605,8 +824,8 @@ export async function scanSolanaAirdrops(
   const warnings: string[] = [];
   const [streamflow, jupiter, extra] = await Promise.all([
     scanStreamflowAirdrops(address, solPriceUsd, warnings),
-    scanJupiterAirdrops(address),
-    scanSolsticeAndPumpVault(address, solPriceUsd),
+    scanJupiterAirdrops(address, warnings),
+    scanSolsticeAndPumpVault(address, solPriceUsd, warnings),
   ]);
 
   const statusOrder: Record<AirdropItem["status"], number> = {
@@ -622,6 +841,6 @@ export async function scanSolanaAirdrops(
   });
 
   if (warnings.length) issues.push(...new Set(warnings));
-  else solAirdropCache.set(address, { ts: Date.now(), items });
+  else setSolAirdropCacheBounded(address, items);
   return items;
 }

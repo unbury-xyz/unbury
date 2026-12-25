@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { VAULT_FILE, assertLocalRequest, loadFarmEngine } from "@/lib/farm-local";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,11 +41,24 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Use a password with at least 8 characters" }, { status: 400 });
       }
       fs.mkdirSync(path.dirname(VAULT_FILE), { recursive: true });
-      fs.writeFileSync(VAULT_FILE, engine.encryptVault(keysText, password), { mode: 0o600 });
+      const encrypted = engine.encryptVault(keysText, password);
+      if (typeof engine.writeVaultFileAtomic === "function") {
+        engine.writeVaultFileAtomic(VAULT_FILE, encrypted);
+      } else {
+        fs.writeFileSync(VAULT_FILE, encrypted, { mode: 0o600 });
+      }
       return NextResponse.json({ ok: true });
     }
 
     if (body.action === "unlock") {
+      const ip = extractClientIp(req.headers);
+      const rl = await checkRateLimit(`farm-vault-unlock:${ip}`, 5);
+      if (!rl.allowed) {
+        return NextResponse.json(
+          { error: `Too many unlock attempts. Please wait ${rl.retryAfterSec}s before retrying.` },
+          { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+        );
+      }
       if (!fs.existsSync(VAULT_FILE)) {
         return NextResponse.json({ error: "No saved vault on this computer" }, { status: 404 });
       }

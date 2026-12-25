@@ -60,13 +60,21 @@ export const FEE_CONFIG: FeeConfig = {
 const ZERO_EVM = "0x0000000000000000000000000000000000000000";
 const SYSTEM_SOL = "11111111111111111111111111111111";
 
-export function isTreasuryConfigured(chain: "evm" | "solana" | "starknet"): boolean {
+export function hasTreasuryAddress(chain: "evm" | "solana" | "starknet"): boolean {
   const addr = FEE_CONFIG.treasury[chain];
-  if (!addr || FEE_CONFIG.protocolFeeBps <= 0) return false;
+  if (!addr) return false;
   if (chain === "evm") return /^0x[a-fA-F0-9]{40}$/.test(addr) && addr.toLowerCase() !== ZERO_EVM;
   if (chain === "solana") return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr) && addr !== SYSTEM_SOL;
   if (chain === "starknet") return /^0x[a-fA-F0-9]{50,66}$/.test(addr);
   return false;
+}
+
+export function isTreasuryConfigured(chain: "evm" | "solana" | "starknet"): boolean {
+  return FEE_CONFIG.protocolFeeBps > 0 && hasTreasuryAddress(chain);
+}
+
+export function hasIntegratorFee(chain: "evm" | "solana" | "starknet"): boolean {
+  return FEE_CONFIG.integratorFeeBps > 0 && hasTreasuryAddress(chain);
 }
 
 /**

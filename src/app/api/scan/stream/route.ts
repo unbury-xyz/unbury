@@ -51,6 +51,7 @@ export async function POST(req: NextRequest) {
     deepHistoryNote,
     rlRemaining,
     turnstileSetCookie,
+    settledArchiveWallets,
   } = prep;
 
   const evmAddrs = addresses.filter((a) => a.ecosystem === "evm").map((a) => a.normalized);
@@ -92,17 +93,51 @@ export async function POST(req: NextRequest) {
   }
 
   const encoder = new TextEncoder();
+  let disconnected = false;
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  const stopHeartbeat = () => {
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+  };
+  const onAbort = () => {
+    disconnected = true;
+    stopHeartbeat();
+  };
 
   const stream = new ReadableStream({
     async start(controller) {
-      let disconnected = false;
-      const send = (payload: unknown) => {
+      if (req.signal.aborted) {
+        disconnected = true;
         try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+        return;
+      }
+      req.signal.addEventListener("abort", onAbort, { once: true });
+
+      const enqueueRaw = (chunk: string) => {
+        if (disconnected || req.signal.aborted) return;
+        try {
+          controller.enqueue(encoder.encode(chunk));
         } catch {
           disconnected = true;
+          stopHeartbeat();
         }
       };
+
+      const send = (payload: unknown) => {
+        enqueueRaw(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      heartbeat = setInterval(() => {
+        enqueueRaw(": keepalive\n\n");
+      }, 15_000);
+      heartbeat.unref?.();
 
       const t0 = Date.now();
       send({
@@ -126,16 +161,66 @@ export async function POST(req: NextRequest) {
         apt: AptosAddressScan;
       }> = [];
 
+      let snExplicitDone = explicitSn.length === 0;
+      let suiExplicitDone = explicitSui.length === 0;
+      let aptExplicitDone = explicitApt.length === 0;
+      let hex64Done = hex64Addrs.length === 0;
+
+      const emitStarknetProgress = () => {
+        if (!snExplicitDone || !hex64Done || (!explicitSn.length && !hex64Addrs.length)) return;
+        const foundUsd =
+          snExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
+          hex64Resolved.reduce((s, r) => s + r.sn.totalUsd, 0);
+        send({
+          type: "progress",
+          key: "starknet",
+          foundUsd,
+          detail: hex64Addrs.length
+            ? "Tokens & DeFi checked"
+            : `${snExplicitRes.reduce((s, r) => s + r.tokens.length + r.defiPositions.length, 0)} items`,
+          elapsedMs: Date.now() - t0,
+        });
+      };
+
+      const emitSuiProgress = () => {
+        if (!suiExplicitDone || !hex64Done || (!explicitSui.length && !hex64Addrs.length)) return;
+        const foundUsd =
+          suiExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
+          hex64Resolved.reduce((s, r) => s + r.sui.totalUsd, 0);
+        send({
+          type: "progress",
+          key: "sui",
+          foundUsd,
+          detail: hex64Addrs.length ? "GraphQL checked" : `${suiExplicitRes.length} checked`,
+          elapsedMs: Date.now() - t0,
+        });
+      };
+
+      const emitAptosProgress = () => {
+        if (!aptExplicitDone || !hex64Done || (!explicitApt.length && !hex64Addrs.length)) return;
+        const foundUsd =
+          aptExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
+          hex64Resolved.reduce((s, r) => s + r.apt.totalUsd, 0);
+        send({
+          type: "progress",
+          key: "aptos",
+          foundUsd,
+          detail: hex64Addrs.length ? "Resources checked" : `${aptExplicitRes.length} checked`,
+          elapsedMs: Date.now() - t0,
+        });
+      };
+
       try {
         await Promise.all([
           evmAddrs.length
-            ? mapWithConcurrency(evmAddrs, 3, (addr) =>
-                scanEvmAddress(addr, {
-                  deepHistory: deepHistoryEnabled,
-                  archiveAlchemyKey,
+            ? mapWithConcurrency(evmAddrs, 3, (addr) => {
+                const runDeepForAddr = deepHistoryEnabled && !settledArchiveWallets?.has(addr);
+                return scanEvmAddress(addr, {
+                  deepHistory: runDeepForAddr,
+                  archiveAlchemyKey: runDeepForAddr ? archiveAlchemyKey : "",
                   openseaApiKey,
-                })
-              ).then((res) => {
+                });
+              }).then((res) => {
                 evm = res;
                 const usd = res.reduce((s, r) => s + r.totalUsd, 0);
                 const chains = res.reduce((s, r) => s + r.chainsWithBalance, 0);
@@ -161,9 +246,13 @@ export async function POST(req: NextRequest) {
             : Promise.resolve(),
 
           solAddrs.length
-            ? mapWithConcurrency(solAddrs, 3, (addr) =>
-                scanSolanaAddress(addr, { deepHistory: deepHistoryEnabled, archiveSolanaRpc })
-              ).then((res) => {
+            ? mapWithConcurrency(solAddrs, 3, (addr) => {
+                const runDeepForAddr = deepHistoryEnabled && !settledArchiveWallets?.has(addr);
+                return scanSolanaAddress(addr, {
+                  deepHistory: runDeepForAddr,
+                  archiveSolanaRpc: runDeepForAddr ? archiveSolanaRpc : null,
+                });
+              }).then((res) => {
                 solana = res;
                 const usd = res.reduce((s, r) => s + r.totalRecoverableUsd, 0);
                 const rentSol = res.reduce((s, r) => s + r.reclaimableRentSol, 0);
@@ -221,45 +310,24 @@ export async function POST(req: NextRequest) {
           explicitSn.length
             ? mapWithConcurrency(explicitSn, 3, (addr) => scanStarknetAddress(addr)).then((res) => {
                 snExplicitRes = res;
-                if (hex64Addrs.length === 0) {
-                  send({
-                    type: "progress",
-                    key: "starknet",
-                    foundUsd: res.reduce((s, r) => s + r.totalUsd, 0),
-                    detail: `${res.reduce((s, r) => s + r.tokens.length + r.defiPositions.length, 0)} items`,
-                    elapsedMs: Date.now() - t0,
-                  });
-                }
+                snExplicitDone = true;
+                emitStarknetProgress();
               })
             : Promise.resolve(),
 
           explicitSui.length
             ? mapWithConcurrency(explicitSui, 4, (addr) => scanSuiAddress(addr)).then((res) => {
                 suiExplicitRes = res;
-                if (hex64Addrs.length === 0) {
-                  send({
-                    type: "progress",
-                    key: "sui",
-                    foundUsd: res.reduce((s, r) => s + r.totalUsd, 0),
-                    detail: `${res.length} checked`,
-                    elapsedMs: Date.now() - t0,
-                  });
-                }
+                suiExplicitDone = true;
+                emitSuiProgress();
               })
             : Promise.resolve(),
 
           explicitApt.length
             ? mapWithConcurrency(explicitApt, 4, (addr) => scanAptosAddress(addr)).then((res) => {
                 aptExplicitRes = res;
-                if (hex64Addrs.length === 0) {
-                  send({
-                    type: "progress",
-                    key: "aptos",
-                    foundUsd: res.reduce((s, r) => s + r.totalUsd, 0),
-                    detail: `${res.length} checked`,
-                    elapsedMs: Date.now() - t0,
-                  });
-                }
+                aptExplicitDone = true;
+                emitAptosProgress();
               })
             : Promise.resolve(),
 
@@ -273,36 +341,15 @@ export async function POST(req: NextRequest) {
                 return { sn, sui, apt };
               }).then((res) => {
                 hex64Resolved = res;
-                send({
-                  type: "progress",
-                  key: "starknet",
-                  foundUsd:
-                    snExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
-                    res.reduce((s, r) => s + r.sn.totalUsd, 0),
-                  detail: "Tokens & DeFi checked",
-                  elapsedMs: Date.now() - t0,
-                });
-                send({
-                  type: "progress",
-                  key: "sui",
-                  foundUsd:
-                    suiExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
-                    res.reduce((s, r) => s + r.sui.totalUsd, 0),
-                  detail: "GraphQL checked",
-                  elapsedMs: Date.now() - t0,
-                });
-                send({
-                  type: "progress",
-                  key: "aptos",
-                  foundUsd:
-                    aptExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
-                    res.reduce((s, r) => s + r.apt.totalUsd, 0),
-                  detail: "Resources checked",
-                  elapsedMs: Date.now() - t0,
-                });
+                hex64Done = true;
+                emitStarknetProgress();
+                emitSuiProgress();
+                emitAptosProgress();
               })
             : Promise.resolve(),
         ]);
+
+        if (disconnected || req.signal.aborted) return;
 
         const starknet: StarknetAddressScan[] = [...snExplicitRes];
         const sui: SuiAddressScan[] = [...suiExplicitRes];
@@ -343,17 +390,29 @@ export async function POST(req: NextRequest) {
           cosmos,
         });
 
-        await finishScan(req,prep,summary,()=>disconnected);
+        await finishScan(req, prep, summary, () => disconnected);
         send({ type: "complete", summary, elapsedMs: Date.now() - t0 });
       } catch (e) {
-
         send({
           type: "error",
           error: e instanceof Error ? e.message : "Unexpected scan failure",
         });
       } finally {
-        if (!disconnected) { try { controller.close(); } catch { /* cancelled */ } }
+        stopHeartbeat();
+        req.signal.removeEventListener("abort", onAbort);
+        if (!disconnected) {
+          try {
+            controller.close();
+          } catch {
+            /* cancelled */
+          }
+        }
       }
+    },
+    cancel() {
+      disconnected = true;
+      stopHeartbeat();
+      req.signal.removeEventListener("abort", onAbort);
     },
   });
 

@@ -1,4 +1,3 @@
-import { bech32 } from "bech32";
 import {
   decodeFunctionResult,
   encodeAbiParameters,
@@ -9,10 +8,21 @@ import {
   toBytes,
   toHex,
 } from "viem";
+import { ethRpcCallWithFailover, rabbyFetch } from "@/config/chains";
 import { getCorePrices } from "@/lib/prices";
 import type { EvmHiddenFinding, StuckNonceItem } from "@/lib/types";
 
 const EVM_ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
+
+const MAX_CACHE_ENTRIES = 500;
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_CACHE_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 function padAddr(addr: string): string {
   return addr.toLowerCase().replace(/^0x/, "").padStart(64, "0");
@@ -37,21 +47,21 @@ async function fetchJsonSafe<T>(
 }
 
 async function ethCallBatch(
-  rpcUrl: string,
-  calls: Array<{ to: string; data: string }>,
+  chainId: number,
+  calls: Array<{ to: string; data: string; from?: string }>,
   timeoutMs = 4200
 ): Promise<Array<string | null>> {
   const payload = calls.map((c, i) => ({
     jsonrpc: "2.0",
     id: i,
     method: "eth_call",
-    params: [{ to: c.to, data: c.data }, "latest"],
+    params: [c.from ? { from: c.from, to: c.to, data: c.data } : { to: c.to, data: c.data }, "latest"],
   }));
-  const res = await fetchJsonSafe<Array<{ id?: number; result?: string }>>(rpcUrl, timeoutMs, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const res = await ethRpcCallWithFailover<Array<{ id?: number; result?: string }>>(
+    chainId,
+    payload,
+    timeoutMs
+  );
   if (!Array.isArray(res)) return calls.map(() => null);
   const byId = new Map<number, string>();
   for (const item of res) {
@@ -91,7 +101,7 @@ async function probePolymarket(address: string): Promise<EvmHiddenFinding | null
       `https://data-api.polymarket.com/v2/value?user=${encodeURIComponent(proxy)}`,
       4200
     ),
-    ethCallBatch("https://polygon-bor-rpc.publicnode.com", [
+    ethCallBatch(137, [
       // Polymarket pUSD (migrated collateral)
       { to: "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb", data: `0x70a08231${pPad}` },
       // Polygon USDC.e
@@ -150,11 +160,13 @@ async function probeZkSyncLite(
     LDO: 18,
   };
   const priceMap: Record<string, number> = {
-    ETH: prices.ethereum || 1400,
+    ETH: prices.ethereum || 1560,
     DAI: 1,
     USDC: 1,
     USDT: 1,
-    WBTC: prices.bitcoin || 45000,
+    WBTC: prices.bitcoin || 49200,
+    LINK: prices.chainlink || 7.9,
+    LDO: prices["lido-dao"] || 0.22,
   };
 
   let totalUsd = 0;
@@ -294,55 +306,17 @@ async function probeOrderlyEvmExactBalances(address: string): Promise<EvmHiddenF
   }
 }
 
-async function probeVertexProtocol(address: string): Promise<EvmHiddenFinding | null> {
-  try {
-    const addrHex = address.toLowerCase().replace(/^0x/, "");
-    const defaultSuffix = Buffer.from("default").toString("hex").padEnd(24, "0");
-    const subaccount = `0x${addrHex}${defaultSuffix}`;
-    const res = await fetchJsonSafe<{
-      data?: {
-        exists?: boolean;
-        healths?: Array<{ assets?: string; liabilities?: string }>;
-      };
-    }>("https://gateway.prod.vertexprotocol.com/v1/query", 4200, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ type: "subaccount_info", subaccount }),
-    });
-    const d = res?.data;
-    if (!d?.exists) return null;
-    const assetsX18 = BigInt(d.healths?.[0]?.assets || "0");
-    const liabX18 = BigInt(d.healths?.[0]?.liabilities || "0");
-    const eqUsd = Number(assetsX18 - liabX18) / 1e18;
-    if (!Number.isFinite(eqUsd) || eqUsd < 0.1) return null;
-    return {
-      id: `vertex:${address.toLowerCase()}`,
-      protocol: "Vertex Protocol (Arbitrum)",
-      category: "perp_dex",
-      details: `$${eqUsd.toFixed(2)} net Perp/Spot subaccount equity`,
-      usdValue: eqUsd,
-      url: "https://app.vertexprotocol.com/portfolio/overview",
-    };
-  } catch {
-    return null;
-  }
-}
-
 async function probePerpDexes(address: string): Promise<EvmHiddenFinding[]> {
   const findings: EvmHiddenFinding[] = [];
   const p = padAddr(address);
 
-  const [lighter, dydx, vertex, orderlyExact, avantis, gainsArb, gainsBase, snxOp, snxBase] =
+  // Note: dYdX v4 indexer requires bech32 `dydx1...` (0x... never matches) and Vertex Arbitrum gateway is shut down.
+  const [lighter, orderlyExact, avantis, gainsArb, gainsBase, snxOp, snxBase] =
     await Promise.all([
       fetchJsonSafe<{ accounts?: Array<{ total_asset_value?: string; collateral?: string }> }>(
         `https://mainnet.zklighter.elliot.ai/api/v1/account?by=l1_address&value=${encodeURIComponent(address)}`,
         4000
       ),
-      fetchJsonSafe<{ subaccounts?: Array<{ equity?: string }> }>(
-        `https://indexer.dydx.trade/v4/addresses/${encodeURIComponent(address)}`,
-        3800
-      ),
-      probeVertexProtocol(address),
       probeOrderlyEvmExactBalances(address),
       fetchJsonSafe<{ positions?: unknown[]; limitOrders?: unknown[] }>(
         `https://core.avantisfi.com/user-data?trader=${encodeURIComponent(address)}`,
@@ -356,10 +330,10 @@ async function probePerpDexes(address: string): Promise<EvmHiddenFinding[]> {
         `https://backend-base.gains.trade/open-trades/${encodeURIComponent(address)}`,
         3500
       ),
-      ethCallBatch("https://optimism-rpc.publicnode.com", [
+      ethCallBatch(10, [
         { to: "0x0E429603D3Cb1DFae4E6F52Add5fE82d96d77Dac", data: `0x70a08231${p}` },
       ]),
-      ethCallBatch("https://base-rpc.publicnode.com", [
+      ethCallBatch(8453, [
         { to: "0x63f4Dd0434BEB5baeCD27F3778a909278d8cf5b8", data: `0x70a08231${p}` },
       ]),
     ]);
@@ -378,19 +352,6 @@ async function probePerpDexes(address: string): Promise<EvmHiddenFinding[]> {
     });
   }
 
-  const dydxEq = (dydx?.subaccounts || []).reduce((s, a) => s + Number(a.equity || 0), 0);
-  if (Number.isFinite(dydxEq) && dydxEq >= 0.1) {
-    findings.push({
-      id: "dydx-v4",
-      protocol: "dYdX v4",
-      category: "perp_dex",
-      details: `$${dydxEq.toFixed(2)} subaccount equity`,
-      usdValue: dydxEq,
-      url: "https://dydx.trade",
-    });
-  }
-
-  if (vertex) findings.push(vertex);
   if (orderlyExact) findings.push(orderlyExact);
 
   const avPos = (avantis?.positions?.length || 0) + (avantis?.limitOrders?.length || 0);
@@ -432,73 +393,6 @@ async function probePerpDexes(address: string): Promise<EvmHiddenFinding[]> {
   }
 
   return findings;
-}
-
-/**
- * 3B. ZetaHub (ZetaChain Cosmos Layer `zeta1...` derived from EVM address)
- * Rabby only inspects the EVM side and completely misses ZetaHub delegations/unbonding/rewards!
- */
-async function probeZetaHub(
-  address: string,
-  prices: Record<string, number>
-): Promise<EvmHiddenFinding | null> {
-  try {
-    const clean = address.toLowerCase().replace(/^0x/, "");
-    const zetaAddr = bech32.encode("zeta", bech32.toWords(Uint8Array.from(Buffer.from(clean, "hex"))));
-    const lcds = [
-      "https://zetachain-rest.publicnode.com",
-      "https://zetachain.blockpi.network/lcd/v1/public",
-    ];
-    for (const lcd of lcds) {
-      const [delRes, unbRes, rewRes] = await Promise.all([
-        fetchJsonSafe<{ delegation_responses?: Array<{ balance?: { amount?: string } }> }>(
-          `${lcd}/cosmos/staking/v1beta1/delegations/${zetaAddr}`,
-          3800
-        ),
-        fetchJsonSafe<{
-          unbonding_responses?: Array<{ entries?: Array<{ balance?: string }> }>;
-        }>(`${lcd}/cosmos/staking/v1beta1/delegators/${zetaAddr}/unbonding_delegations`, 3800),
-        fetchJsonSafe<{ total?: Array<{ denom?: string; amount?: string }> }>(
-          `${lcd}/cosmos/distribution/v1beta1/delegators/${zetaAddr}/rewards`,
-          3800
-        ),
-      ]);
-      if (!delRes && !unbRes && !rewRes) continue;
-      let stakedRaw = 0n;
-      for (const d of delRes?.delegation_responses || []) {
-        stakedRaw += BigInt(d.balance?.amount || "0");
-      }
-      let unbRaw = 0n;
-      for (const u of unbRes?.unbonding_responses || []) {
-        for (const e of u.entries || []) unbRaw += BigInt(e.balance || "0");
-      }
-      let rewRaw = 0n;
-      for (const t of rewRes?.total || []) {
-        if (t.denom === "azeta") {
-          rewRaw += BigInt(String(t.amount || "0").split(".")[0] || "0");
-        }
-      }
-      const totalZeta = Number(stakedRaw + unbRaw + rewRaw) / 1e18;
-      if (totalZeta < 0.1) return null;
-      const usd = totalZeta * (prices.zetachain || 0.25);
-      if (usd < 0.05) return null;
-      const parts: string[] = [];
-      if (stakedRaw > 0n) parts.push(`${(Number(stakedRaw) / 1e18).toFixed(2)} ZETA staked`);
-      if (unbRaw > 0n) parts.push(`${(Number(unbRaw) / 1e18).toFixed(2)} unbonding`);
-      if (rewRaw > 0n) parts.push(`+${(Number(rewRaw) / 1e18).toFixed(3)} rewards`);
-      return {
-        id: `zetahub:${zetaAddr}`,
-        protocol: "ZetaHub (ZetaChain Cosmos Staking)",
-        category: "staking",
-        details: `${parts.join(" · ")} (${zetaAddr.slice(0, 10)}…${zetaAddr.slice(-4)})`,
-        usdValue: usd,
-        url: "https://hub.zetachain.com/stake",
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -609,7 +503,7 @@ async function probeOnChainVaults(
   });
 
   const [ethRes, opRes, absAgwRes, hyperLendRes, beraBgtRes] = await Promise.all([
-    ethCallBatch("https://ethereum-rpc.publicnode.com", [
+    ethCallBatch(1, [
       // Layer3 L3 Staking stakers(user) -> first uint256 is staked amount
       { to: "0x8E02d37b6Cad86039BDd11095b8c879B907F7D10", data: `0x9168ae72${p}` },
       // Galxe GAL/G Staking contracts
@@ -617,53 +511,56 @@ async function probeOnChainVaults(
       { to: "0x7bBE09E066077b3888432EedEC958F64B2E47239", data: galxeCall },
       { to: "0xf6CEE79e0F96e4A20A558766A7ca43950aB345C3", data: galxeCall },
     ]),
-    ethCallBatch("https://optimism-rpc.publicnode.com", [
+    ethCallBatch(10, [
       // SuperChain Safe userSuperChainAccount(address) selector 0xf54e714c
       { to: "0x1Ee397850c3CA629d965453B3cF102E9A8806Ded", data: `0xf54e714c${p}` },
     ]),
-    fetchJsonSafe<{ result?: string }>("https://api.mainnet.abs.xyz", 3500, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    ethRpcCallWithFailover<{ result?: string }>(
+      2741,
+      {
         jsonrpc: "2.0",
         id: 1,
         method: "eth_call",
         params: [{ to: "0x9B947df68D35281C972511B3E7BC875926f26C1A", data: agwCall }, "latest"],
-      }),
-    }),
-    fetchJsonSafe<{ result?: string }>("https://rpc.hyperliquid.xyz/evm", 3500, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+      },
+      3500
+    ),
+    ethRpcCallWithFailover<{ result?: string }>(
+      999,
+      {
         jsonrpc: "2.0",
         id: 1,
         method: "eth_call",
         params: [{ to: "0x00A89d7a5A02160f20150EbEA7a2b5E4879A1A8b", data: hyperLendCall }, "latest"],
-      }),
-    }),
-    fetchJsonSafe<{ result?: string }>("https://rpc.berachain.com", 3200, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+      },
+      3500
+    ),
+    ethRpcCallWithFailover<{ result?: string }>(
+      80094,
+      {
         jsonrpc: "2.0",
         id: 1,
         method: "eth_call",
         params: [{ to: "0x656b95E550C07a9ffe548bd4085c72418Ceb1dba", data: `0x70a08231${p}` }, "latest"],
-      }),
-    }),
+      },
+      3200
+    ),
   ]);
 
   const l3Staked = Number(parseHexUint(ethRes[0])) / 1e18;
   if (l3Staked >= 5) {
-    const l3Usd = l3Staked * 0.04;
-    findings.push({
-      id: "layer3-staking",
-      protocol: "Layer3 Staking",
-      category: "staking",
-      details: `${l3Staked.toLocaleString("en-US", { maximumFractionDigits: 1 })} L3 staked`,
-      usdValue: l3Usd,
-      url: "https://app.layer3.xyz/staking",
-    });
+    const l3Px = prices.layer3 || 0.04;
+    const l3Usd = l3Staked * l3Px;
+    if (l3Usd >= 0.1) {
+      findings.push({
+        id: "layer3-staking",
+        protocol: "Layer3 Staking",
+        category: "staking",
+        details: `${l3Staked.toLocaleString("en-US", { maximumFractionDigits: 1 })} L3 staked`,
+        usdValue: l3Usd,
+        url: "https://app.layer3.xyz/staking",
+      });
+    }
   }
 
   const galStaked =
@@ -672,7 +569,7 @@ async function probeOnChainVaults(
       Number(parseHexUint(ethRes[3]))) /
     1e18;
   if (galStaked >= 1) {
-    const gPx = prices["g-token"] || 0.015;
+    const gPx = prices["g-token"] || 0.0025;
     const galUsd = galStaked * gPx;
     if (galUsd >= 0.2 || galStaked >= 25) {
       findings.push({
@@ -715,7 +612,7 @@ async function probeOnChainVaults(
   // Berachain Soulbound BGT (1:1 redeemable for BERA)
   const bgtAmt = Number(parseHexUint(beraBgtRes?.result || null)) / 1e18;
   if (bgtAmt >= 0.05) {
-    const bgtUsd = bgtAmt * (prices["berachain-bera"] || 2.0);
+    const bgtUsd = bgtAmt * (prices["berachain-bera"] || 0.07);
     if (bgtUsd >= 0.15) {
       findings.push({
         id: `bera-bgt:${address.toLowerCase()}`,
@@ -734,23 +631,23 @@ async function probeOnChainVaults(
     const agwAddr = `0x${agwHex.slice(26, 66)}`;
     if (EVM_ADDR_RE.test(agwAddr) && !/^0x0+$/.test(agwAddr)) {
       const [balRes, rb] = await Promise.all([
-        fetchJsonSafe<{ result?: string }>("https://api.mainnet.abs.xyz", 3200, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+        ethRpcCallWithFailover<{ result?: string }>(
+          2741,
+          {
             jsonrpc: "2.0",
             id: 1,
             method: "eth_getBalance",
             params: [agwAddr, "latest"],
-          }),
-        }),
-        fetchJsonSafe<{ total_usd_value?: number }>(
+          },
+          3200
+        ),
+        rabbyFetch<{ total_usd_value?: number }>(
           `https://api.rabby.io/v1/user/total_balance?id=${agwAddr}`,
           3500
         ),
       ]);
       const agwEth = Number(parseHexUint(balRes?.result || null)) / 1e18;
-      const agwUsd = Math.max(agwEth * (prices.ethereum || 1400), Number(rb?.total_usd_value || 0));
+      const agwUsd = Math.max(agwEth * (prices.ethereum || 1560), Number(rb?.total_usd_value || 0));
       if (agwUsd >= 0.25) {
         findings.push({
           id: `agw:${agwAddr.toLowerCase()}`,
@@ -769,22 +666,18 @@ async function probeOnChainVaults(
   if (scHex && scHex.length >= 66) {
     const scAddr = `0x${scHex.slice(26, 66)}`;
     if (EVM_ADDR_RE.test(scAddr) && !/^0x0+$/.test(scAddr)) {
-      const balRes = await fetchJsonSafe<{ result?: string }>(
-        "https://optimism-rpc.publicnode.com",
-        3500,
+      const balRes = await ethRpcCallWithFailover<{ result?: string }>(
+        10,
         {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "eth_getBalance",
-            params: [scAddr, "latest"],
-          }),
-        }
+          jsonrpc: "2.0",
+          id: 1,
+          method: "eth_getBalance",
+          params: [scAddr, "latest"],
+        },
+        3500
       );
       const scEth = Number(parseHexUint(balRes?.result || null)) / 1e18;
-      const scUsd = scEth * (prices.ethereum || 1400);
+      const scUsd = scEth * (prices.ethereum || 1560);
       if (scUsd >= 0.25) {
         findings.push({
           id: `superchain:${scAddr}`,
@@ -819,7 +712,6 @@ export async function probeLidoWithdrawals(
   prices: Record<string, number>,
   issues: string[] = []
 ): Promise<EvmHiddenFinding | null> {
-  const rpc = "https://ethereum-rpc.publicnode.com";
   const call = (data: string) => ({ to: LIDO_QUEUE_ADDR, data });
   const issue = (message: string) => {
     if (!issues.includes(message)) issues.push(message);
@@ -829,13 +721,13 @@ export async function probeLidoWithdrawals(
     functionName: "getWithdrawalRequests",
     args: [address as `0x${string}`],
   });
-  const reqRes = await fetchJsonSafe<{ result?: `0x${string}` }>(rpc, 4000, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
+  const reqRes = await ethRpcCallWithFailover<{ result?: `0x${string}` }>(
+    1,
+    {
       jsonrpc: "2.0", id: 1, method: "eth_call", params: [call(reqData), "latest"],
-    }),
-  });
+    },
+    4000
+  );
   let ids: bigint[];
   try {
     const all = decodeFunctionResult({
@@ -854,7 +746,7 @@ export async function probeLidoWithdrawals(
   for (let i = 0; i < Math.min(ids.length, LIDO_LIMIT); i += LIDO_BATCH) {
     batches.push(ids.slice(i, i + LIDO_BATCH));
   }
-  const [lastHex, ...statusRows] = await ethCallBatch(rpc, [
+  const [lastHex, ...statusRows] = await ethCallBatch(1, [
     call(encodeFunctionData({ abi: LIDO_QUEUE_ABI, functionName: "getLastCheckpointIndex" })),
     ...batches.map((batch) => call(encodeFunctionData({
       abi: LIDO_QUEUE_ABI, functionName: "getWithdrawalStatus", args: [batch],
@@ -892,7 +784,7 @@ export async function probeLidoWithdrawals(
   const last = parseHexUint(lastHex);
   const quoted: { ids: bigint[]; hints: readonly bigint[] }[] = [];
   if (finalized.length && last > 0n) {
-    const hintRows = await ethCallBatch(rpc, finalized.map((batch) => call(encodeFunctionData({
+    const hintRows = await ethCallBatch(1, finalized.map((batch) => call(encodeFunctionData({
       abi: LIDO_QUEUE_ABI, functionName: "findCheckpointHints", args: [batch, 1n, last],
     }))));
     for (const [i, batch] of finalized.entries()) {
@@ -911,7 +803,7 @@ export async function probeLidoWithdrawals(
   const readyHints: string[] = [];
   let readyWei = 0n;
   if (quoted.length) {
-    const amountRows = await ethCallBatch(rpc, quoted.map(({ ids, hints }) => call(encodeFunctionData({
+    const amountRows = await ethCallBatch(1, quoted.map(({ ids, hints }) => call(encodeFunctionData({
       abi: LIDO_QUEUE_ABI, functionName: "getClaimableEther", args: [ids, hints],
     }))));
     for (const [i, batch] of quoted.entries()) {
@@ -966,17 +858,62 @@ export async function probeLidoWithdrawals(
 }
 
 const SAFE_TX_CHAINS = [
-  { prefix: "eth", name: "Ethereum", base: "https://safe-transaction-mainnet.safe.global" },
-  { prefix: "matic", name: "Polygon", base: "https://safe-transaction-polygon.safe.global" },
-  { prefix: "arb1", name: "Arbitrum", base: "https://safe-transaction-arbitrum.safe.global" },
-  { prefix: "oeth", name: "Optimism", base: "https://safe-transaction-optimism.safe.global" },
-  { prefix: "base", name: "Base", base: "https://safe-transaction-base.safe.global" },
+  { prefix: "eth", name: "Ethereum", base: "https://api.safe.global/tx-service/eth" },
+  { prefix: "matic", name: "Polygon", base: "https://api.safe.global/tx-service/pol" },
+  { prefix: "arb1", name: "Arbitrum", base: "https://api.safe.global/tx-service/arb1" },
+  { prefix: "oeth", name: "Optimism", base: "https://api.safe.global/tx-service/oeth" },
+  { prefix: "base", name: "Base", base: "https://api.safe.global/tx-service/base" },
 ] as const;
 
+const SAFE_BALANCE_LIMIT = 5;
 const ownedSafesCache = new Map<string, { ts: number; findings: EvmHiddenFinding[] }>();
 
-// A signer may have only one vote in a multisig. Keep the Safe discoverable
-// without assigning its assets to each signer or valuing arbitrary ERC-20 symbols.
+// Lightweight pacing queue for api.safe.global (enforces ~5 req/s burst cap without blocking chains sequentially)
+let safeNextSlotAt = 0;
+let safeCooldownUntil = 0;
+let safeQueueTail: Promise<void> = Promise.resolve();
+
+function acquireSafeSlot(): Promise<void> {
+  const ticket = safeQueueTail.then(async () => {
+    const now = Date.now();
+    const target = Math.max(now, safeNextSlotAt, safeCooldownUntil);
+    safeNextSlotAt = target + 210;
+    const waitMs = target - now;
+    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  });
+  safeQueueTail = ticket.catch(() => undefined);
+  return ticket;
+}
+
+async function fetchSafeApiJson<T>(url: string, timeoutMs = 4500): Promise<T | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await acquireSafeSlot();
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      });
+      if (res.ok) return (await res.json()) as T;
+      if (res.status === 429 && attempt < 2) {
+        const after = Number(res.headers.get("retry-after"));
+        const backoff =
+          Number.isFinite(after) && after > 0
+            ? Math.min(after * 1000, 2000)
+            : 450 * (attempt + 1);
+        safeCooldownUntil = Math.max(safeCooldownUntil, Date.now() + backoff);
+        await new Promise((r) => setTimeout(r, backoff + Math.random() * 120));
+        continue;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+// A signer may have only one vote in a multisig. Keep Safes discoverable
+// without assigning assets to each signer, flooding rows, or stalling sequentially.
 export async function probeOwnedGnosisSafes(
   address: string,
   excludeAddrs: Set<string>,
@@ -984,67 +921,116 @@ export async function probeOwnedGnosisSafes(
 ): Promise<EvmHiddenFinding[]> {
   const lower = address.toLowerCase();
   const visible = (f: EvmHiddenFinding) => !excludeAddrs.has(f.id);
-  const hit = ownedSafesCache.get(lower);
-  if (hit && Date.now() - hit.ts < 90_000) return hit.findings.filter(visible);
-
   const checksum = getAddress(address);
   const findings: EvmHiddenFinding[] = [];
   const failures: string[] = [];
-  for (const ch of SAFE_TX_CHAINS) {
-    const owned = await fetchJsonSafe<{ safes?: string[] }>(
-      `${ch.base}/api/v1/owners/${checksum}/safes/`, 3500
-    );
-    if (!Array.isArray(owned?.safes)) {
-      failures.push(`Safe signer lookup unavailable on ${ch.name}`);
-      continue;
-    }
-    const valid = owned.safes.filter(s => typeof s === "string" && EVM_ADDR_RE.test(s));
-    if (valid.length !== owned.safes.length) failures.push(`Invalid Safe list on ${ch.name}`);
-    const safes = [...new Set(valid.map(s => s.toLowerCase()))];
-    // Bound expensive balance lookups, but keep links to other known accounts.
-    if (safes.length > 4) failures.push(`Safe balances on ${ch.name} limited to 4 of ${safes.length}`);
-    for (const [index, addr] of safes.entries()) {
-      const safeAddr = getAddress(addr);
-      let details = "Balances not checked";
-      if (index < 4) {
-        await new Promise((r) => setTimeout(r, 120));
-        const bals = await fetchJsonSafe<Array<{ tokenAddress?: string | null; balance?: string }>>(
-          `${ch.base}/api/v1/safes/${safeAddr}/balances/`, 3500
-        );
-        if (!Array.isArray(bals) || !bals.every(b => typeof b?.balance === "string" && /^\d+$/.test(b.balance))) {
-          failures.push(`Safe balances unavailable on ${ch.name} for ${safeAddr}`);
-          details = "Balances unavailable";
-        } else {
-          const assets = bals.filter(b => BigInt(b.balance!) > 0n);
-          if (!assets.length) continue;
-          details = `${assets.length} nonzero balance(s)`;
-        }
+  const nowMs = Date.now();
+  const balDeadline = nowMs + 8500;
+
+  const settled = await Promise.allSettled(
+    SAFE_TX_CHAINS.map(async (ch) => {
+      const chainCacheKey = `${lower}:${ch.prefix}`;
+      const hit = ownedSafesCache.get(chainCacheKey);
+      if (hit && nowMs - hit.ts < 90_000) {
+        return { rows: hit.findings, errs: [] as string[] };
       }
-      findings.push({
-        id: `safe:${ch.prefix}:${addr}`,
-        protocol: `Safe{Wallet} (${ch.name})`,
-        category: "smart_wallet",
-        details: `Signer on Safe ${safeAddr} · ${details}. Check signing threshold. Excluded from personal totals.`,
-        usdValue: 0,
-        url: `https://app.safe.global/home?safe=${ch.prefix}:${safeAddr}`,
-        proxyAddress: safeAddr,
-      });
+
+      const chainRows: EvmHiddenFinding[] = [];
+      const chainErrs: string[] = [];
+      const owned = await fetchSafeApiJson<{ safes?: string[] }>(
+        `${ch.base}/api/v1/owners/${checksum}/safes/`,
+        4500
+      );
+      if (!Array.isArray(owned?.safes)) {
+        chainErrs.push(`Safe signer lookup unavailable on ${ch.name}`);
+        return { rows: chainRows, errs: chainErrs };
+      }
+      const valid = owned.safes.filter((s) => typeof s === "string" && EVM_ADDR_RE.test(s));
+      if (valid.length !== owned.safes.length) chainErrs.push(`Invalid Safe list on ${ch.name}`);
+      const safes = [...new Set(valid.map((s) => s.toLowerCase()))];
+      const checked = safes.slice(0, SAFE_BALANCE_LIMIT);
+      let skippedByBudget = 0;
+
+      const balResults = await Promise.allSettled(
+        checked.map(async (addr) => {
+          if (Date.now() > balDeadline) {
+            skippedByBudget++;
+            return null;
+          }
+          const safeAddr = getAddress(addr);
+          const bals = await fetchSafeApiJson<Array<{ tokenAddress?: string | null; balance?: string }>>(
+            `${ch.base}/api/v1/safes/${safeAddr}/balances/`,
+            4500
+          );
+          if (!Array.isArray(bals) || !bals.every((b) => typeof b?.balance === "string" && /^\d+$/.test(b.balance))) {
+            chainErrs.push(`Safe balances unavailable on ${ch.name} for ${safeAddr}`);
+            return {
+              id: `safe:${ch.prefix}:${addr}`,
+              protocol: `Safe{Wallet} (${ch.name})`,
+              category: "smart_wallet" as const,
+              details: `Signer on Safe ${safeAddr} · Balances unavailable. Check signing threshold. Excluded from personal totals.`,
+              usdValue: 0,
+              url: `https://app.safe.global/home?safe=${ch.prefix}:${safeAddr}`,
+              proxyAddress: safeAddr,
+            } satisfies EvmHiddenFinding;
+          }
+          const assets = bals.filter((b) => BigInt(b.balance!) > 0n);
+          if (!assets.length) return null;
+          return {
+            id: `safe:${ch.prefix}:${addr}`,
+            protocol: `Safe{Wallet} (${ch.name})`,
+            category: "smart_wallet" as const,
+            details: `Signer on Safe ${safeAddr} · ${assets.length} nonzero balance(s). Check signing threshold. Excluded from personal totals.`,
+            usdValue: 0,
+            url: `https://app.safe.global/home?safe=${ch.prefix}:${safeAddr}`,
+            proxyAddress: safeAddr,
+          } satisfies EvmHiddenFinding;
+        })
+      );
+
+      for (const r of balResults) {
+        if (r.status === "fulfilled" && r.value) chainRows.push(r.value);
+      }
+
+      // Never emit unchecked $0 Safes individually — collapse overflow into at most ONE summary item per chain
+      const uncheckedCount = safes.length - checked.length + skippedByBudget;
+      if (uncheckedCount > 0) {
+        chainRows.push({
+          id: `safe-summary:${ch.prefix}:${lower}`,
+          protocol: `Safe{Wallet} (${ch.name})`,
+          category: "smart_wallet",
+          details: `${uncheckedCount} additional Safe(s) on ${ch.name} (${safes.length} total) — view in Safe{Wallet}. Excluded from personal totals.`,
+          usdValue: 0,
+          isSummary: true,
+          url: "https://app.safe.global/welcome/accounts",
+        });
+      }
+
+      if (!chainErrs.length && skippedByBudget === 0) {
+        setBoundedCache(ownedSafesCache, chainCacheKey, { ts: nowMs, findings: chainRows });
+      }
+      return { rows: chainRows, errs: chainErrs };
+    })
+  );
+
+  for (const res of settled) {
+    if (res.status === "fulfilled") {
+      findings.push(...res.value.rows);
+      failures.push(...res.value.errs);
     }
-    await new Promise((r) => setTimeout(r, 140));
   }
-  if (!failures.length) ownedSafesCache.set(lower, { ts: Date.now(), findings });
   issues.push(...failures);
   return findings.filter(visible);
 }
 
 const BLUR_POOL_ETH = "0x0000000000A39bb272e79075ade125fd351887Ac" as const;
 const EIGENLAYER_DELEGATION = "0x39053D51B77DC0d36036Fc1fCc8Cb819df8Ef37A" as const;
-const UNIV3_MANAGERS: Array<{ chainId: number; name: string; rpc: string; nfpm: `0x${string}` }> = [
-  { chainId: 1, name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
-  { chainId: 42161, name: "Arbitrum", rpc: "https://arbitrum-one-rpc.publicnode.com", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
-  { chainId: 10, name: "Optimism", rpc: "https://optimism-rpc.publicnode.com", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
-  { chainId: 137, name: "Polygon", rpc: "https://polygon-bor-rpc.publicnode.com", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
-  { chainId: 8453, name: "Base", rpc: "https://base-rpc.publicnode.com", nfpm: "0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1" },
+const UNIV3_MANAGERS: Array<{ chainId: number; name: string; nfpm: `0x${string}` }> = [
+  { chainId: 1, name: "Ethereum", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
+  { chainId: 42161, name: "Arbitrum", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
+  { chainId: 10, name: "Optimism", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
+  { chainId: 137, name: "Polygon", nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
+  { chainId: 8453, name: "Base", nfpm: "0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1" },
 ];
 
 /**
@@ -1060,25 +1046,21 @@ async function probeBlurPoolEth(
       functionName: "balanceOf",
       args: [address as `0x${string}`],
     });
-    const res = await fetchJsonSafe<{ result?: string }>(
-      "https://ethereum-rpc.publicnode.com",
-      3200,
+    const res = await ethRpcCallWithFailover<{ result?: string }>(
+      1,
       {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "eth_call",
-          params: [{ to: BLUR_POOL_ETH, data: calldata }, "latest"],
-        }),
-      }
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: BLUR_POOL_ETH, data: calldata }, "latest"],
+      },
+      3200
     );
     if (!res?.result || res.result === "0x") return null;
     const wei = BigInt(res.result);
     const eth = Number(wei) / 1e18;
     if (eth < 0.0005) return null;
-    const usd = eth * (prices.ethereum || 1500);
+    const usd = eth * (prices.ethereum || 1560);
     return {
       id: `blur-pool:${address.toLowerCase()}`,
       protocol: "Blur Bidding Pool",
@@ -1135,19 +1117,15 @@ async function probeEigenLayerWithdrawals(address: string): Promise<EvmHiddenFin
       functionName: "getQueuedWithdrawals",
       args: [address as `0x${string}`],
     });
-    const res = await fetchJsonSafe<{ result?: string }>(
-      "https://ethereum-rpc.publicnode.com",
-      3500,
+    const res = await ethRpcCallWithFailover<{ result?: string }>(
+      1,
       {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "eth_call",
-          params: [{ to: EIGENLAYER_DELEGATION, data: calldata }, "latest"],
-        }),
-      }
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ to: EIGENLAYER_DELEGATION, data: calldata }, "latest"],
+      },
+      3500
     );
     if (!res?.result || res.result === "0x") return null;
     const [withdrawals] = decodeFunctionResult({
@@ -1171,8 +1149,9 @@ async function probeEigenLayerWithdrawals(address: string): Promise<EvmHiddenFin
 }
 
 /**
- * Uniswap v3 Uncollected LP Fees (`tokensOwed0 / tokensOwed1`) across 5 major chains (100% free RPC).
- * Surfaces forgotten fees left behind inside position NFTs even after LP liquidity was withdrawn!
+ * Uniswap v3 Uncollected LP Fees across 5 major chains (100% free RPC with failover).
+ * Inspects up to 10 most recent NFTs AND simulates `collect()` via eth_call when `tokensOwed == 0`
+ * on active `liquidity > 0` positions so accrued-but-uncheckpointed trading fees are also detected!
  */
 async function probeUniswapV3UncollectedFees(address: string): Promise<EvmHiddenFinding[]> {
   const balAbi = parseAbi(["function balanceOf(address owner) view returns (uint256)"]);
@@ -1201,6 +1180,30 @@ async function probeUniswapV3UncollectedFees(address: string): Promise<EvmHidden
       ],
     },
   ] as const;
+  const collectAbi = [
+    {
+      name: "collect",
+      type: "function",
+      stateMutability: "payable",
+      inputs: [
+        {
+          name: "params",
+          type: "tuple",
+          components: [
+            { name: "tokenId", type: "uint256" },
+            { name: "recipient", type: "address" },
+            { name: "amount0Max", type: "uint128" },
+            { name: "amount1Max", type: "uint128" },
+          ],
+        },
+      ],
+      outputs: [
+        { name: "amount0", type: "uint256" },
+        { name: "amount1", type: "uint256" },
+      ],
+    },
+  ] as const;
+  const MAX_UINT128 = (1n << 128n) - 1n;
 
   const balData = encodeFunctionData({
     abi: balAbi,
@@ -1211,88 +1214,108 @@ async function probeUniswapV3UncollectedFees(address: string): Promise<EvmHidden
   const results = await Promise.all(
     UNIV3_MANAGERS.map(async (m) => {
       try {
-        const bRes = await fetchJsonSafe<{ result?: string }>(m.rpc, 2800, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+        const bRes = await ethRpcCallWithFailover<{ result?: string }>(
+          m.chainId,
+          {
             jsonrpc: "2.0",
             id: 1,
             method: "eth_call",
             params: [{ to: m.nfpm, data: balData }, "latest"],
-          }),
-        });
+          },
+          2800
+        );
         if (!bRes?.result || bRes.result === "0x") return null;
         const count = Number(BigInt(bRes.result));
         if (!Number.isFinite(count) || count <= 0) return null;
 
-        const checkCount = Math.min(count, 6);
-        const idxBatch = Array.from({ length: checkCount }, (_, i) => ({
-          jsonrpc: "2.0",
-          id: i + 1,
-          method: "eth_call",
-          params: [
-            {
-              to: m.nfpm,
-              data: encodeFunctionData({
-                abi: idxAbi,
-                functionName: "tokenOfOwnerByIndex",
-                args: [address as `0x${string}`, BigInt(i)],
-              }),
-            },
-            "latest",
-          ],
+        // Inspect up to 10 most recent NFTs (descending indices)
+        const checkCount = Math.min(count, 10);
+        const startIdx = count - 1;
+        const idxCalls = Array.from({ length: checkCount }, (_, i) => ({
+          to: m.nfpm,
+          data: encodeFunctionData({
+            abi: idxAbi,
+            functionName: "tokenOfOwnerByIndex",
+            args: [address as `0x${string}`, BigInt(startIdx - i)],
+          }),
         }));
-        const idsRes = await fetchJsonSafe<Array<{ id?: number; result?: string }>>(m.rpc, 3000, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(idxBatch),
-        });
-        if (!Array.isArray(idsRes)) return null;
+        const idsRes = await ethCallBatch(m.chainId, idxCalls, 3200);
         const tokenIds = idsRes
-          .filter((r) => r.result && r.result !== "0x")
-          .map((r) => BigInt(r.result!));
+          .filter((r): r is string => Boolean(r && r !== "0x"))
+          .map((r) => BigInt(r));
         if (tokenIds.length === 0) return null;
 
-        const posBatch = tokenIds.map((id, i) => ({
-          jsonrpc: "2.0",
-          id: i + 1,
-          method: "eth_call",
-          params: [
-            {
-              to: m.nfpm,
-              data: encodeFunctionData({
-                abi: posAbi,
-                functionName: "positions",
-                args: [id],
-              }),
-            },
-            "latest",
-          ],
+        const posCalls = tokenIds.map((id) => ({
+          to: m.nfpm,
+          data: encodeFunctionData({
+            abi: posAbi,
+            functionName: "positions",
+            args: [id],
+          }),
         }));
-        const posRes = await fetchJsonSafe<Array<{ id?: number; result?: string }>>(m.rpc, 3200, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(posBatch),
-        });
-        if (!Array.isArray(posRes)) return null;
+        const posRes = await ethCallBatch(m.chainId, posCalls, 3400);
 
         let owedCount = 0;
-        for (const r of posRes) {
-          if (!r.result || r.result === "0x") continue;
+        const activeToSimulate: bigint[] = [];
+        for (let i = 0; i < posRes.length; i++) {
+          const r = posRes[i];
+          if (!r || r === "0x") continue;
           const decoded = decodeFunctionResult({
             abi: posAbi,
             functionName: "positions",
-            data: r.result as `0x${string}`,
+            data: r as `0x${string}`,
           });
-          if (decoded[10] > 0n || decoded[11] > 0n) owedCount++;
+          const liquidity = decoded[7];
+          const tokensOwed0 = decoded[10];
+          const tokensOwed1 = decoded[11];
+          if (tokensOwed0 > 0n || tokensOwed1 > 0n) {
+            owedCount++;
+          } else if (liquidity > 0n) {
+            activeToSimulate.push(tokenIds[i]);
+          }
         }
+
+        // Simulate collect() via eth_call on active positions with tokensOwed == 0 to catch accrued fees
+        if (activeToSimulate.length > 0) {
+          const simCalls = activeToSimulate.map((tokenId) => ({
+            from: address,
+            to: m.nfpm,
+            data: encodeFunctionData({
+              abi: collectAbi,
+              functionName: "collect",
+              args: [
+                {
+                  tokenId,
+                  recipient: address as `0x${string}`,
+                  amount0Max: MAX_UINT128,
+                  amount1Max: MAX_UINT128,
+                },
+              ],
+            }),
+          }));
+          const simRes = await ethCallBatch(m.chainId, simCalls, 3400);
+          for (const sr of simRes) {
+            if (!sr || sr === "0x") continue;
+            try {
+              const [amt0, amt1] = decodeFunctionResult({
+                abi: collectAbi,
+                functionName: "collect",
+                data: sr as `0x${string}`,
+              });
+              if (amt0 > 0n || amt1 > 0n) owedCount++;
+            } catch {
+              // ignore reverted collect simulation
+            }
+          }
+        }
+
         if (owedCount === 0) return null;
 
         return {
           id: `univ3-owed:${m.chainId}:${address.toLowerCase()}`,
           protocol: `Uniswap v3 Uncollected Fees (${m.name})`,
           category: "rewards" as const,
-          details: `${owedCount} LP position${owedCount === 1 ? "" : "s"} with uncollected fees (tokensOwed > 0) — collect on Uniswap`,
+          details: `${owedCount} LP position${owedCount === 1 ? "" : "s"} with uncollected fees — collect on Uniswap`,
           usdValue: 0,
           url: "https://app.uniswap.org/positions",
         };
@@ -1365,12 +1388,11 @@ export async function scanEvmHiddenPositions(
   issues: string[] = []
 ): Promise<EvmHiddenFinding[]> {
   const prices = await getCorePrices();
-  const [pm, zkl, perps, zetahub, morpho, vaults, lido, blur, eigen, uniFees, pendle] =
+  const [pm, zkl, perps, morpho, vaults, lido, blur, eigen, uniFees, pendle, rawOwnedSafes] =
     await Promise.all([
       probePolymarket(address),
       probeZkSyncLite(address, prices),
       probePerpDexes(address),
-      probeZetaHub(address, prices),
       probeMorphoBlue(address),
       probeOnChainVaults(address, prices),
       probeLidoWithdrawals(address, prices, issues),
@@ -1378,6 +1400,7 @@ export async function scanEvmHiddenPositions(
       probeEigenLayerWithdrawals(address),
       probeUniswapV3UncollectedFees(address),
       probePendlePositions(address),
+      probeOwnedGnosisSafes(address, new Set(), issues),
     ]);
 
   const excludeSafes = new Set<string>();
@@ -1387,12 +1410,11 @@ export async function scanEvmHiddenPositions(
       excludeSafes.add(`safe:oeth:${v.proxyAddress.toLowerCase()}`);
     }
   }
-  const ownedSafes = await probeOwnedGnosisSafes(address, excludeSafes, issues);
+  const ownedSafes = rawOwnedSafes.filter((f) => !excludeSafes.has(f.id));
 
   const all: EvmHiddenFinding[] = [
     ...(pm ? [pm] : []),
     ...(blur ? [blur] : []),
-    ...(zetahub ? [zetahub] : []),
     ...ownedSafes,
     ...(lido ? [lido] : []),
     ...(eigen ? [eigen] : []),
@@ -1411,63 +1433,32 @@ export async function scanEvmHiddenPositions(
 const STUCK_NONCE_CHAINS: Array<{
   chainId: number;
   name: string;
-  rpc: string;
   explorerAddr: string;
 }> = [
-  {
-    chainId: 1,
-    name: "Ethereum",
-    rpc: "https://ethereum-rpc.publicnode.com",
-    explorerAddr: "https://etherscan.io/address/",
-  },
-  {
-    chainId: 42161,
-    name: "Arbitrum",
-    rpc: "https://arbitrum-one-rpc.publicnode.com",
-    explorerAddr: "https://arbiscan.io/address/",
-  },
-  {
-    chainId: 8453,
-    name: "Base",
-    rpc: "https://base-rpc.publicnode.com",
-    explorerAddr: "https://basescan.org/address/",
-  },
-  {
-    chainId: 10,
-    name: "Optimism",
-    rpc: "https://optimism-rpc.publicnode.com",
-    explorerAddr: "https://optimistic.etherscan.io/address/",
-  },
-  {
-    chainId: 137,
-    name: "Polygon",
-    rpc: "https://polygon-bor-rpc.publicnode.com",
-    explorerAddr: "https://polygonscan.com/address/",
-  },
-  {
-    chainId: 56,
-    name: "BNB Chain",
-    rpc: "https://bsc-rpc.publicnode.com",
-    explorerAddr: "https://bscscan.com/address/",
-  },
+  { chainId: 1, name: "Ethereum", explorerAddr: "https://etherscan.io/address/" },
+  { chainId: 42161, name: "Arbitrum", explorerAddr: "https://arbiscan.io/address/" },
+  { chainId: 8453, name: "Base", explorerAddr: "https://basescan.org/address/" },
+  { chainId: 10, name: "Optimism", explorerAddr: "https://optimistic.etherscan.io/address/" },
+  { chainId: 137, name: "Polygon", explorerAddr: "https://polygonscan.com/address/" },
+  { chainId: 56, name: "BNB Chain", explorerAddr: "https://bscscan.com/address/" },
 ];
 
 /**
  * Detects stuck/pending EVM transactions in the mempool (`pendingNonce > latestNonce`)
- * across the 6 highest-traffic EVM networks using 100% free public RPC calls.
+ * across the 6 highest-traffic EVM networks using 100% free public RPC calls with failover.
  * A single stuck nonce blocks every subsequent swap or bridge on that network!
  */
 export async function scanEvmStuckNonces(address: string): Promise<StuckNonceItem[]> {
   const results = await Promise.all(
     STUCK_NONCE_CHAINS.map(async (c) => {
-      const res = await fetchJsonSafe<Array<{ id?: number; result?: string }>>(c.rpc, 3200, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify([
+      const res = await ethRpcCallWithFailover<Array<{ id?: number; result?: string }>>(
+        c.chainId,
+        [
           { jsonrpc: "2.0", id: 1, method: "eth_getTransactionCount", params: [address, "latest"] },
           { jsonrpc: "2.0", id: 2, method: "eth_getTransactionCount", params: [address, "pending"] },
-        ]),
-      });
+        ],
+        3200
+      );
       if (!Array.isArray(res)) return null;
       const latestHex = res.find((x) => x.id === 1)?.result;
       const pendingHex = res.find((x) => x.id === 2)?.result;

@@ -345,11 +345,36 @@ export async function POST(req: NextRequest) {
     const input = tx.input_data || {};
 
     let data: `0x${string}`;
+    const expectedSeller = fulfillerAddress.toLowerCase();
     if (fn.startsWith("matchAdvancedOrders")) {
       const orders = ((input.orders || []) as Array<Record<string, unknown>>).map(normalizeOrder);
       const criteriaResolvers = normalizeCriteriaResolvers(input.criteriaResolvers);
       const fulfillments = normalizeFulfillments(input.fulfillments);
       const recipient = String(input.recipient || fulfillerAddress) as `0x${string}`;
+
+      // Verify Seaport matchAdvancedOrders routes currency consideration payout directly to fulfillerAddress
+      if (recipient.toLowerCase() !== expectedSeller) {
+        return NextResponse.json(
+          { error: "Seaport fulfillment recipient does not match seller wallet." },
+          { status: 400 }
+        );
+      }
+      const hasSellerPayout = orders.some((o) =>
+        o.parameters.consideration.some(
+          (c) =>
+            (c.itemType === 0 || c.itemType === 1) &&
+            c.recipient.toLowerCase() === expectedSeller &&
+            c.startAmount > 0n &&
+            c.endAmount > 0n
+        )
+      );
+      if (!hasSellerPayout) {
+        return NextResponse.json(
+          { error: "Seaport order consideration does not include a payout to the seller." },
+          { status: 400 }
+        );
+      }
+
       data = encodeFunctionData({
         abi: SEAPORT_ABI,
         functionName: "matchAdvancedOrders",
@@ -360,6 +385,43 @@ export async function POST(req: NextRequest) {
       const criteriaResolvers = normalizeCriteriaResolvers(input.criteriaResolvers);
       const conduitKey = String(input.fulfillerConduitKey || "0x" + "0".repeat(64)) as `0x${string}`;
       const recipient = String(input.recipient || fulfillerAddress) as `0x${string}`;
+
+      // Verify Seaport fulfillAdvancedOrder sends positive net currency payout to fulfillerAddress
+      if (recipient.toLowerCase() !== expectedSeller) {
+        return NextResponse.json(
+          { error: "Seaport fulfillment recipient does not match seller wallet." },
+          { status: 400 }
+        );
+      }
+      const currencyOffer = adv.parameters.offer.filter(
+        (it) => (it.itemType === 0 || it.itemType === 1) && it.startAmount > 0n && it.endAmount > 0n
+      );
+      const explicitSellerConsideration = adv.parameters.consideration.some(
+        (c) =>
+          (c.itemType === 0 || c.itemType === 1) &&
+          c.recipient.toLowerCase() === expectedSeller &&
+          c.startAmount > 0n &&
+          c.endAmount > 0n
+      );
+      const hasNetOfferPayout = currencyOffer.some((offerItem) => {
+        const feeTaken = adv.parameters.consideration
+          .filter(
+            (c) =>
+              c.itemType === offerItem.itemType &&
+              c.token.toLowerCase() === offerItem.token.toLowerCase() &&
+              c.recipient.toLowerCase() !== expectedSeller
+          )
+          .reduce((sum, c) => sum + (c.startAmount > c.endAmount ? c.startAmount : c.endAmount), 0n);
+        const minOffer = offerItem.startAmount < offerItem.endAmount ? offerItem.startAmount : offerItem.endAmount;
+        return minOffer > feeTaken;
+      });
+      if (!explicitSellerConsideration && !hasNetOfferPayout) {
+        return NextResponse.json(
+          { error: "Seaport order does not deliver a positive payout to the seller." },
+          { status: 400 }
+        );
+      }
+
       data = encodeFunctionData({
         abi: SEAPORT_ABI,
         functionName: "fulfillAdvancedOrder",

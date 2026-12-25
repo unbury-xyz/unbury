@@ -84,7 +84,130 @@ const COSMOS_CHAINS: Record<string, CosmosChainDef> = {
       "https://rest.cosmos.directory/neutron",
     ],
   },
+  noble: {
+    key: "noble",
+    name: "Noble",
+    symbol: "USDC",
+    denom: "uusdc",
+    decimals: 6,
+    coingeckoId: "usd-coin",
+    lcdUrls: [
+      "https://noble-api.polkachu.com",
+      "https://rest.cosmos.directory/noble",
+    ],
+  },
+  stride: {
+    key: "stride",
+    name: "Stride",
+    symbol: "STRD",
+    denom: "ustrd",
+    decimals: 6,
+    coingeckoId: "stride",
+    lcdUrls: [
+      "https://api-stride.cosmos-spaces.cloud",
+      "https://rest.cosmos.directory/stride",
+    ],
+  },
+  akash: {
+    key: "akash",
+    name: "Akash",
+    symbol: "AKT",
+    denom: "uakt",
+    decimals: 6,
+    coingeckoId: "akash-network",
+    lcdUrls: [
+      "https://akash-rest.publicnode.com",
+      "https://rest.cosmos.directory/akash",
+    ],
+  },
+  kava: {
+    key: "kava",
+    name: "Kava",
+    symbol: "KAVA",
+    denom: "ukava",
+    decimals: 6,
+    coingeckoId: "kava",
+    lcdUrls: [
+      "https://api.data.kava.io",
+      "https://kava-rest.publicnode.com",
+      "https://rest.cosmos.directory/kava",
+    ],
+  },
+  axelar: {
+    key: "axelar",
+    name: "Axelar",
+    symbol: "AXL",
+    denom: "uaxl",
+    decimals: 6,
+    coingeckoId: "axelar",
+    lcdUrls: [
+      "https://axelar-rest.publicnode.com",
+      "https://rest.cosmos.directory/axelar",
+    ],
+  },
+  dymension: {
+    key: "dymension",
+    name: "Dymension",
+    symbol: "DYM",
+    denom: "adym",
+    decimals: 18,
+    coingeckoId: "dymension",
+    lcdUrls: [
+      "https://rest.cosmos.directory/dymension",
+      "https://api.dymension.nodestake.org",
+      "https://rest.lavenderfive.com:443/dymension",
+    ],
+  },
 };
+
+const KNOWN_COSMOS_BASE_DENOMS: Record<
+  string,
+  { symbol: string; decimals: number; coingeckoId: string }
+> = {
+  uusdc: { symbol: "USDC", decimals: 6, coingeckoId: "usd-coin" },
+  uusdt: { symbol: "USDT", decimals: 6, coingeckoId: "tether" },
+  uatom: { symbol: "ATOM", decimals: 6, coingeckoId: "cosmos" },
+  utia: { symbol: "TIA", decimals: 6, coingeckoId: "celestia" },
+  uosmo: { symbol: "OSMO", decimals: 6, coingeckoId: "osmosis" },
+  wosmo: { symbol: "WOSMO", decimals: 6, coingeckoId: "osmosis" },
+  usei: { symbol: "SEI", decimals: 6, coingeckoId: "sei-network" },
+  untrn: { symbol: "NTRN", decimals: 6, coingeckoId: "neutron-3" },
+  ustrd: { symbol: "STRD", decimals: 6, coingeckoId: "stride" },
+  uakt: { symbol: "AKT", decimals: 6, coingeckoId: "akash-network" },
+  ukava: { symbol: "KAVA", decimals: 6, coingeckoId: "kava" },
+  uaxl: { symbol: "AXL", decimals: 6, coingeckoId: "axelar" },
+  adym: { symbol: "DYM", decimals: 18, coingeckoId: "dymension" },
+  inj: { symbol: "INJ", decimals: 18, coingeckoId: "injective-protocol" },
+  "weth-wei": { symbol: "WETH", decimals: 18, coingeckoId: "ethereum" },
+  "wbtc-satoshi": { symbol: "WBTC", decimals: 8, coingeckoId: "bitcoin" },
+};
+
+async function fetchExtraCosmosPrice(cgId: string): Promise<number> {
+  try {
+    const res = await fetch(`https://coins.llama.fi/prices/current/coingecko:${encodeURIComponent(cgId)}`, {
+      signal: AbortSignal.timeout(3500),
+      cache: "no-store",
+    });
+    if (!res.ok) return 0;
+    const json = (await res.json()) as { coins?: Record<string, { price?: number }> };
+    const px = Number(json?.coins?.[`coingecko:${cgId}`]?.price || 0);
+    return Number.isFinite(px) && px > 0 ? px : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function matchKnownDenom(rawDenom: string): { symbol: string; decimals: number; coingeckoId: string } | null {
+  const lower = rawDenom.toLowerCase();
+  if (KNOWN_COSMOS_BASE_DENOMS[lower]) return KNOWN_COSMOS_BASE_DENOMS[lower];
+  if (lower.startsWith("factory/")) {
+    const tail = lower.split("/").pop() || "";
+    if (KNOWN_COSMOS_BASE_DENOMS[tail]) return KNOWN_COSMOS_BASE_DENOMS[tail];
+    if (tail === "usdc") return KNOWN_COSMOS_BASE_DENOMS.uusdc;
+    if (tail === "usdt") return KNOWN_COSMOS_BASE_DENOMS.uusdt;
+  }
+  return null;
+}
 
 async function fetchLcd<T>(urls: string[], path: string): Promise<T | null> {
   for (const base of urls) {
@@ -107,7 +230,10 @@ export async function scanCosmosAddress(
 ): Promise<CosmosAddressScan> {
   const cfg = COSMOS_CHAINS[chainKey] || COSMOS_CHAINS.cosmoshub;
   const prices = await getCorePrices();
-  const priceUsd = prices[cfg.coingeckoId] || 0;
+  let priceUsd = prices[cfg.coingeckoId] || 0;
+  if (priceUsd <= 0) {
+    priceUsd = await fetchExtraCosmosPrice(cfg.coingeckoId);
+  }
   const div = 10 ** cfg.decimals;
   const errors: string[] = [];
 
@@ -187,9 +313,69 @@ export async function scanCosmosAddress(
     }
   }
 
+  const rawOthers = balRes?.balances.filter((b) => b.denom !== cfg.denom) || [];
+
+  // Resolve top 8 ibc/<hash> denoms via denom_traces and recognize common factory/base denoms
+  const resolveTargets = rawOthers.slice(0, 8);
+  const resolvedMap = new Map<string, { label: string; usdValue: number }>();
+
+  await Promise.all(
+    resolveTargets.map(async (entry) => {
+      let baseDenom = entry.denom;
+      let isSingleHopIbc = false;
+      const ibcMatch = entry.denom.match(/^ibc\/([A-Fa-f0-9]{64})$/);
+      if (ibcMatch) {
+        const trace = await fetchLcd<{
+          denom_trace?: { path?: string; base_denom?: string };
+        }>(cfg.lcdUrls, `/ibc/apps/transfer/v1/denom_traces/${ibcMatch[1]}`);
+        const tracedBase = trace?.denom_trace?.base_denom;
+        const tracedPath = trace?.denom_trace?.path || "";
+        if (typeof tracedBase === "string" && tracedBase) {
+          baseDenom = tracedBase;
+          isSingleHopIbc = /^transfer\/channel-\d+$/.test(tracedPath);
+        }
+      }
+
+      const known = matchKnownDenom(baseDenom);
+      if (known) {
+        let px = prices[known.coingeckoId] || 0;
+        if (px <= 0) px = await fetchExtraCosmosPrice(known.coingeckoId);
+        const ui = Number(entry.amount) / 10 ** known.decimals;
+        const usd = Number.isFinite(ui) && px > 0 ? ui * px : 0;
+        const shortTag = ibcMatch
+          ? `ibc/${ibcMatch[1].slice(0, 6)}`
+          : entry.denom.startsWith("factory/")
+            ? "factory"
+            : baseDenom;
+        const formattedAmt = ui < 0.0001 ? ui.toExponential(2) : ui.toFixed(4);
+        const usdTag = usd >= 0.01 ? ` · ~$${usd.toFixed(2)}` : "";
+        // Only count in totalUsd when verified direct/single-hop canonical asset and sane magnitude
+        const trustedForTotal =
+          (!ibcMatch || isSingleHopIbc) && usd > 0 && usd < 10_000_000;
+        resolvedMap.set(entry.denom, {
+          label: `${known.symbol} (~${formattedAmt} ${known.symbol}${usdTag} · ${shortTag})`,
+          usdValue: trustedForTotal ? usd : 0,
+        });
+      } else if (ibcMatch && baseDenom !== entry.denom) {
+        resolvedMap.set(entry.denom, {
+          label: `${baseDenom} (ibc/${ibcMatch[1].slice(0, 8)})`,
+          usdValue: 0,
+        });
+      }
+    })
+  );
+
+  let otherBalancesUsd = 0;
+  const otherBalances = rawOthers.map((entry) => {
+    const resolved = resolvedMap.get(entry.denom);
+    if (!resolved) return entry;
+    otherBalancesUsd += resolved.usdValue;
+    return { denom: resolved.label, amount: entry.amount };
+  });
+
   const totalTokens =
     liquidAmount + stakedAmount + unclaimedRewardsAmount + unbondingAmount;
-  const totalUsd = totalTokens * priceUsd;
+  const totalUsd = totalTokens * priceUsd + otherBalancesUsd;
   const needsGasToClaim =
     (stakedAmount > 0 || unclaimedRewardsAmount > 0) && liquidAmount < 0.02;
 
@@ -206,7 +392,7 @@ export async function scanCosmosAddress(
     priceUsd,
     totalUsd,
     needsGasToClaim,
-    otherBalances: balRes?.balances.filter((b) => b.denom !== cfg.denom) || [],
+    otherBalances,
     errors,
   };
 }

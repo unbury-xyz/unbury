@@ -12,8 +12,36 @@ import type {
   UnifiedScanSummary,
 } from "@/lib/types";
 
+const HL_LIQUID_SPOT_COINS = new Set(["USDC", "USDH", "HYPE"]);
+
 export function marginAvailable(h: HyperliquidSummary) {
   return Math.max(0, Math.min(h.totalUsd, h.perpAccountUsd, h.perpWithdrawableUsd));
+}
+
+/**
+ * Returns only truly locked staked HYPE (delegated + pending withdrawal),
+ * never counting undelegated HYPE (`stakedHypeUndelegatedUsd`) as locked.
+ * Handles both separate and combined `stakedHypeUsd` representations cleanly.
+ */
+export function hlLockedStakedUsd(h: HyperliquidSummary): number {
+  const staked = Math.max(0, h.stakedHypeUsd || 0);
+  const undel = Math.max(0, h.stakedHypeUndelegatedUsd || 0);
+  if (undel <= 0 || staked <= 0) return staked;
+  const spotUsd = (h.spotBalances || []).reduce((s, b) => s + Math.max(0, b.usdValue || 0), 0);
+  const hip3Usd = (h.hip3Dexs || []).reduce((s, d) => s + Math.max(0, d.usdValue || 0), 0);
+  const sumWithoutUndel = (h.perpAccountUsd || 0) + spotUsd + (h.vaultsUsd || 0) + staked + hip3Usd;
+  const diffIfIncluded = Math.abs((h.totalUsd || 0) - sumWithoutUndel);
+  const diffIfSeparate = Math.abs((h.totalUsd || 0) - (sumWithoutUndel + undel));
+  return diffIfIncluded < diffIfSeparate ? Math.max(0, staked - undel) : staked;
+}
+
+export function hyperliquidLiquidSpotBalances(h: HyperliquidSummary) {
+  return (h.spotBalances || []).filter(
+    (b) =>
+      HL_LIQUID_SPOT_COINS.has((b.coin || "").toUpperCase()) &&
+      Number.isFinite(b.usdValue) &&
+      b.usdValue >= 0.05,
+  );
 }
 
 export function hiddenAmounts(h: EvmHiddenFinding) {
@@ -123,7 +151,7 @@ export function buildSummary(params: {
       s +
       (r.hyperliquid
         ? r.hyperliquid.vaultsUsd +
-          r.hyperliquid.stakedHypeUsd +
+          hlLockedStakedUsd(r.hyperliquid) +
           Math.max(0, r.hyperliquid.perpAccountUsd - marginAvailable(r.hyperliquid))
         : 0),
     0,

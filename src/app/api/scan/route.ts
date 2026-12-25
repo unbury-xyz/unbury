@@ -40,6 +40,7 @@ export async function POST(req: NextRequest) {
     archiveSolanaRpc,
     openseaApiKey,
     deepHistoryNote,
+    settledArchiveWallets,
     rlRemaining,
     turnstileSetCookie,
   } = prep;
@@ -64,19 +65,21 @@ export async function POST(req: NextRequest) {
       aptExplicitRes,
       hex64Resolved,
     ] = await Promise.all([
-      mapWithConcurrency(evmAddrs, 3, (addr) =>
-        scanEvmAddress(addr, {
-          deepHistory: deepHistoryEnabled,
-          archiveAlchemyKey,
+      mapWithConcurrency(evmAddrs, 3, (addr) => {
+        const walletDeep = deepHistoryEnabled && !settledArchiveWallets?.has(addr.toLowerCase());
+        return scanEvmAddress(addr, {
+          deepHistory: walletDeep,
+          archiveAlchemyKey: walletDeep ? archiveAlchemyKey : undefined,
           openseaApiKey,
-        })
-      ),
-      mapWithConcurrency(solAddrs, 3, (addr) =>
-        scanSolanaAddress(addr, {
-          deepHistory: deepHistoryEnabled,
-          archiveSolanaRpc,
-        })
-      ),
+        });
+      }),
+      mapWithConcurrency(solAddrs, 3, (addr) => {
+        const walletDeep = deepHistoryEnabled && !settledArchiveWallets?.has(addr);
+        return scanSolanaAddress(addr, {
+          deepHistory: walletDeep,
+          archiveSolanaRpc: walletDeep ? archiveSolanaRpc : undefined,
+        });
+      }),
       mapWithConcurrency(btcAddrs, 4, (addr) => scanBitcoinAddress(addr)),
       mapWithConcurrency(cosmosItems, 4, (item) =>
         scanCosmosAddress(item.normalized, item.cosmosChainKey)

@@ -130,7 +130,7 @@ export function parsePublicAddressList(text: string): {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const wordCount = tokens.filter((t) => /^[a-z]{3,10}$/.test(t)).length;
+  const wordCount = tokens.filter((t) => /^[a-z]{3,10}$/.test(t.toLowerCase())).length;
   let secretKeyDetected = jsonKeypairArray;
 
   if (!secretKeyDetected) {

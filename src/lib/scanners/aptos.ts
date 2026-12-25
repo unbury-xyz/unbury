@@ -1,7 +1,14 @@
 import { pairedFaMetadataAddress } from "@aptos-labs/ts-sdk";
 import { getCorePrices } from "@/lib/prices";
 import type { AptosAddressScan } from "@/lib/types";
-import { APT_TYPE, normalizeMoveType, priceMoveBalances, type MoveBalance } from "./move-pricing";
+import {
+  APT_TYPE,
+  APTOS_USDC_FA,
+  APTOS_USDT_FA,
+  normalizeMoveType,
+  priceMoveBalances,
+  type MoveBalance,
+} from "./move-pricing";
 
 const APTOS_API = "https://api.mainnet.aptoslabs.com/v1";
 const PAGE_LIMIT = 5;
@@ -111,10 +118,75 @@ async function getIndexedBalances(address: string, errors: string[]) {
   return indexed;
 }
 
+async function callAptosViewU64(
+  fn: string,
+  typeArgs: string[],
+  args: string[]
+): Promise<bigint | null> {
+  try {
+    const res = await fetch(`${APTOS_API}/view`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ function: fn, type_arguments: typeArgs, arguments: args }),
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as unknown;
+    const first = Array.isArray(json) ? String(json[0] ?? "") : "";
+    if (!/^\d{1,39}$/.test(first)) return null;
+    return BigInt(first);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Direct on-chain REST `/v1/view` probes for APT (CoinStore + FA 0xa), native FA USDC, and native FA USDT.
+ * Ensures modern Fungible Asset (FA) accounts still show exact balances even when Aptos GraphQL
+ * times out or returns HTTP 429, while never double-counting APT across CoinStore and 0xa.
+ */
+async function getDirectViewBalances(address: string): Promise<{
+  aptRaw: bigint | null;
+  usdcRaw: bigint | null;
+  usdtRaw: bigint | null;
+}> {
+  const [coinApt, faApt, usdcRaw, usdtRaw] = await Promise.all([
+    callAptosViewU64("0x1::coin::balance", [APT_TYPE], [address]),
+    callAptosViewU64(
+      "0x1::primary_fungible_store::balance",
+      ["0x1::fungible_asset::Metadata"],
+      [address, "0xa"]
+    ),
+    callAptosViewU64(
+      "0x1::primary_fungible_store::balance",
+      ["0x1::fungible_asset::Metadata"],
+      [address, APTOS_USDC_FA]
+    ),
+    callAptosViewU64(
+      "0x1::primary_fungible_store::balance",
+      ["0x1::fungible_asset::Metadata"],
+      [address, APTOS_USDT_FA]
+    ),
+  ]);
+
+  let aptRaw: bigint | null = null;
+  if (coinApt !== null && faApt !== null) {
+    // Post-AIP-63 both return the unified APT balance; never sum them.
+    aptRaw = coinApt >= faApt ? coinApt : faApt;
+  } else {
+    aptRaw = faApt ?? coinApt;
+  }
+  return { aptRaw, usdcRaw, usdtRaw };
+}
+
 export async function scanAptosAddress(address: string): Promise<AptosAddressScan> {
   const errors: string[] = [];
-  const [prices, resources, indexed] = await Promise.all([
-    getCorePrices(), getResources(address, errors), getIndexedBalances(address, errors),
+  const [prices, resources, indexed, viewBalances] = await Promise.all([
+    getCorePrices(),
+    getResources(address, errors),
+    getIndexedBalances(address, errors),
+    getDirectViewBalances(address),
   ]);
   const protocolSet = new Set<string>();
   const balances = new Map<string, MoveBalance>();
@@ -149,6 +221,37 @@ export async function scanAptosAddress(address: string): Promise<AptosAddressSca
     balances.set(coinType, { coinType, rawBalance, frozen: r.data?.frozen });
     registerCoin(coinType);
   }
+
+  // Merge authoritative on-chain REST view balances (deduplicated against CoinStore & GraphQL)
+  if (viewBalances.aptRaw !== null && viewBalances.aptRaw > 0n) {
+    const existingApt = balances.get(APT_TYPE);
+    balances.set(APT_TYPE, {
+      coinType: APT_TYPE,
+      rawBalance: viewBalances.aptRaw.toString(),
+      symbol: "APT",
+      decimals: 8,
+      frozen: existingApt?.frozen,
+    });
+  }
+  if (viewBalances.usdcRaw !== null && viewBalances.usdcRaw > 0n) {
+    balances.set(APTOS_USDC_FA, {
+      coinType: APTOS_USDC_FA,
+      rawBalance: viewBalances.usdcRaw.toString(),
+      symbol: "USDC",
+      decimals: 6,
+      frozen: balances.get(APTOS_USDC_FA)?.frozen,
+    });
+  }
+  if (viewBalances.usdtRaw !== null && viewBalances.usdtRaw > 0n) {
+    balances.set(APTOS_USDT_FA, {
+      coinType: APTOS_USDT_FA,
+      rawBalance: viewBalances.usdtRaw.toString(),
+      symbol: "USDT",
+      decimals: 6,
+      frozen: balances.get(APTOS_USDT_FA)?.frozen,
+    });
+  }
+
   for (const id of indexed.keys()) registerCoin(id);
   let inconsistent = false;
   for (const [type, row] of indexed) {

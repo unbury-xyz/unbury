@@ -34,23 +34,32 @@ async function safeCall(
   }
 }
 
+const STARKNET_FALLBACK_RPCS = [
+  "https://starknet-rpc.publicnode.com",
+  "https://1rpc.io/starknet",
+  "https://api.zan.top/public/starknet-mainnet",
+];
+
 export async function scanStarknetAddress(
   address: string
 ): Promise<StarknetAddressScan> {
   const prices = await getCorePrices();
-  const primaryRpc = resolvePublicStarknetRpc();
-  let provider = new RpcProvider({ nodeUrl: primaryRpc });
+  const rpcCandidates = Array.from(
+    new Set([resolvePublicStarknetRpc(), ...STARKNET_FALLBACK_RPCS].filter(Boolean))
+  );
+  let provider = new RpcProvider({ nodeUrl: rpcCandidates[0] });
   const errors: string[] = [];
 
-  // Quick connectivity check with fallback to free publicnode
-  const ethProbe = await safeCall(
-    provider,
-    STARKNET_TOKENS[0].address,
-    "balanceOf",
-    [address]
-  );
-  if (!ethProbe && primaryRpc !== "https://starknet-rpc.publicnode.com") {
-    provider = new RpcProvider({ nodeUrl: "https://starknet-rpc.publicnode.com" });
+  // Probe connectivity across distinct Starknet RPCs and reuse the ETH balance result (no duplicate call!)
+  let ethProbe: string[] | null = null;
+  for (const rpcUrl of rpcCandidates) {
+    const candidate = new RpcProvider({ nodeUrl: rpcUrl });
+    const res = await safeCall(candidate, STARKNET_TOKENS[0].address, "balanceOf", [address]);
+    if (res) {
+      provider = candidate;
+      ethProbe = res;
+      break;
+    }
   }
 
   let failedCalls = 0;
@@ -71,11 +80,14 @@ export async function scanStarknetAddress(
     USDT: 1.0,
   };
 
-  // Run all 13 canonical tokens + JediSwap LPs + Ekubo LP NFTs + zkLend/Nostra receipts in parallel ($0 RPC!)
+  // Run all 13 canonical tokens (reusing ethProbe for index 0) + JediSwap LPs + Ekubo LP NFTs + zkLend/Nostra receipts
   const [tokenResults, , ekuboNftRes, lendingResults] = await Promise.all([
     Promise.all(
-      STARKNET_TOKENS.map(async (tok) => {
-        const res = await check(provider, tok.address, "balanceOf", [address]);
+      STARKNET_TOKENS.map(async (tok, idx) => {
+        const res =
+          idx === 0 && ethProbe !== null
+            ? ethProbe
+            : await check(provider, tok.address, "balanceOf", [address]);
         if (!res) return null;
         const raw = parseU256(res, 0);
         if (raw <= 0n) return null;

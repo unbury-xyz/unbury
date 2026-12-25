@@ -9,6 +9,7 @@ import {
   PencilLine,
   Plus,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { parsePublicAddressList } from "@/lib/address";
 import {
@@ -18,16 +19,24 @@ import {
   loadByokRpc,
   type ByokRpcConfig,
 } from "@/lib/byok";
-import type { UnifiedScanSummary } from "@/lib/types";
+import type { RecoveryActionItem, UnifiedScanSummary } from "@/lib/types";
 import { Scanner, ScannerIntro } from "./Scanner";
-import { AptosIcon, BtcIcon, CosmosIcon, EthIcon, SolIcon, StarknetIcon, SuiIcon } from "./ChainIcons";
+import {
+  AptosIcon,
+  BtcIcon,
+  CosmosIcon,
+  EthIcon,
+  SolIcon,
+  StarknetIcon,
+  SuiIcon,
+} from "./ChainIcons";
 import { FeeTransparencyModal } from "./FeeTransparencyModal";
 import { HeaderNav, type AppTab } from "./HeaderNav";
 import { LocalFarmSection } from "./LocalFarmSection";
 import { ProPassModal, type ProStatusData } from "./ProPassModal";
 import { RecoveryAdvisorCard } from "./RecoveryAdvisorCard";
 import { RpcSettingsModal } from "./RpcSettingsModal";
-import { ScanResultsView } from "./ScanResultsView";
+import { ScanResultsView, type EcoTab } from "./ScanResultsView";
 import { ScanTelemetryStage, type TelemetryJob } from "./ScanTelemetryStage";
 import { ScanHistory } from "./ScanHistory";
 import { CashOut } from "./CashOut";
@@ -41,6 +50,8 @@ import { Coverage } from "./Coverage";
 
 const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
+const DOMAIN_TOKEN_RE = /^[a-z0-9][a-z0-9-]*\.(eth|sol|sui|stark|apt|btc|bnb|base\.eth)$/i;
+
 const PUBLIC_DEMO_ADDRESSES = [
   "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
   "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg",
@@ -53,6 +64,8 @@ export function DustZeroApp() {
   const [emptySubMode, setEmptySubMode] = useState<"single" | "batch">("single");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [preferredSweepEco, setPreferredSweepEco] = useState<"solana" | "evm" | "starknet">("evm");
+  const [preferredSweepAddress, setPreferredSweepAddress] = useState<string | undefined>(undefined);
+  const [resultsTabRequest, setResultsTabRequest] = useState<EcoTab | null>(null);
   const [inputText, setInputText] = useState("");
   const [approvedPublicInput, setApprovedPublicInput] = useState("");
   const [deepHistory, setDeepHistory] = useState(false);
@@ -82,6 +95,9 @@ export function DustZeroApp() {
 
   const [statusState, setStatusState] = useState<"checking" | "ready" | "failed">("checking");
   const statusRequest = useRef<AbortController | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const footerDetailsRef = useRef<HTMLDetailsElement>(null);
+
   const refreshProStatus = useCallback(async () => {
     statusRequest.current?.abort();
     const request = new AbortController();
@@ -89,11 +105,19 @@ export function DustZeroApp() {
     setStatusState("checking");
     const timeout = window.setTimeout(() => request.abort(), 10000);
     try {
-      const response = await fetch("/api/pro/status", { cache: "no-store", signal: request.signal });
+      const response = await fetch("/api/pro/status", {
+        cache: "no-store",
+        signal: request.signal,
+      });
       if (!response.ok) throw new Error("Status unavailable");
       const data: ProStatusData = await response.json();
-      if (!data?.plan || !data.rails || typeof data.paymentAvailable !== "boolean" ||
-          typeof data.archiveAvailable !== "boolean" || typeof data.active !== "boolean") {
+      if (
+        !data?.plan ||
+        !data.rails ||
+        typeof data.paymentAvailable !== "boolean" ||
+        typeof data.archiveAvailable !== "boolean" ||
+        typeof data.active !== "boolean"
+      ) {
         throw new Error("Incomplete pass status");
       }
       if (statusRequest.current === request) {
@@ -112,6 +136,8 @@ export function DustZeroApp() {
     return () => {
       statusRequest.current?.abort();
       statusRequest.current = null;
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = null;
     };
   }, [refreshProStatus]);
 
@@ -131,11 +157,45 @@ export function DustZeroApp() {
       .catch(() => {});
   }, []);
 
+  // Outside-click + Escape handler for footer "What we scan" <details> popover
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const el = footerDetailsRef.current;
+      if (el?.open && e.target instanceof Node && !el.contains(e.target)) {
+        el.open = false;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && footerDetailsRef.current?.open) {
+        footerDetailsRef.current.open = false;
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
   const liveParsed = useMemo(() => parsePublicAddressList(inputText), [inputText]);
   const totalCount = liveParsed.addresses.length;
   const byokActive = hasByokRpc(byok);
   const archiveByokActive = hasArchiveByok(byok);
+  const paymentAvailable = proStatus?.paymentAvailable ?? false;
   const needsTurnstile = Boolean(TURNSTILE_SITE_KEY) && !humanVerified && !proStatus?.active;
+
+  const hasDomainInput = useMemo(() => {
+    if (!inputText.trim() || liveParsed.rejectedCount === 0) return false;
+    return inputText
+      .split(/[\s,;|\t\r\n]+/)
+      .some((tok) => DOMAIN_TOKEN_RE.test(tok.trim()));
+  }, [inputText, liveParsed.rejectedCount]);
+
+  const hasRawHex64 = useMemo(
+    () => liveParsed.addresses.some((a) => a.ecosystem === "hex64" && a.raw.length === 66),
+    [liveParsed.addresses],
+  );
 
   const detectedCounts = useMemo(() => {
     const counts = {
@@ -169,7 +229,19 @@ export function DustZeroApp() {
     { key: "cosmos", label: "Cosmos", Icon: CosmosIcon },
   ] as const;
 
-  const runScan = async (overrideText?: string, overrideDeep?: boolean, resume?: ScanJob) => {
+  const cancelScan = useCallback(() => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setScanning(false);
+    setScanError("");
+  }, []);
+
+  const runScan = async (
+    overrideText?: string,
+    overrideDeep?: boolean,
+    resume?: ScanJob,
+    preApproved = false,
+  ) => {
     const payloadText = overrideText ?? inputText;
     const useDeep = overrideDeep ?? false;
     setDeepHistory(useDeep);
@@ -179,10 +251,15 @@ export function DustZeroApp() {
       setScanError("Never paste seed phrases or private keys here. Public addresses only.");
       return;
     }
-    if (check.addresses.some((a) => a.ecosystem === "hex64" && a.raw.length === 66) &&
-        approvedPublicInput !== payloadText) {
+    if (
+      !preApproved &&
+      check.addresses.some((a) => a.ecosystem === "hex64" && a.raw.length === 66) &&
+      approvedPublicInput !== payloadText
+    ) {
       if (payloadText !== inputText) setInputText(payloadText);
-      setScanError("Confirm the 32-byte value is a public address before scanning.");
+      setScanError(
+        "Pick Sui, Aptos, Starknet, or confirm the 32-byte address is public inside the box above.",
+      );
       return;
     }
     if (check.addresses.length === 0) {
@@ -196,9 +273,11 @@ export function DustZeroApp() {
 
     if (!proStatus?.active && check.addresses.length > (proStatus?.plan.freeMaxWallets || 5)) {
       setScanError(
-        "This list exceeds the free wallet limit. Select fewer wallets or restore your pass.",
+        paymentAvailable
+          ? "This list exceeds the free wallet limit. Select fewer wallets or unlock Deep Pass."
+          : "Free scans support up to 5 wallets per batch. Trim your list or restore an existing pass.",
       );
-      setScanNeedsUpgrade(true);
+      setScanNeedsUpgrade(paymentAvailable);
       return;
     }
     if (!resume && check.addresses.length > (proStatus?.plan.proMaxWallets || 50)) {
@@ -222,6 +301,12 @@ export function DustZeroApp() {
       setScanError("Resume window expired. Start a new scan.");
       return;
     }
+
+    // Abort any prior in-flight scan before starting a new one
+    scanAbortRef.current?.abort();
+    const ac = new AbortController();
+    scanAbortRef.current = ac;
+
     const initialJobs: TelemetryJob[] = [];
     const evmC = check.addresses.filter((a) => a.ecosystem === "evm").length;
     const solC = check.addresses.filter((a) => a.ecosystem === "solana").length;
@@ -269,6 +354,8 @@ export function DustZeroApp() {
         setScanError("Tab storage is full. Resume in this window before reloading.");
     };
     checkpoint(addrStrings);
+
+    let abortedByUser = false;
     try {
       const size = proStatus?.active
         ? useDeep
@@ -278,9 +365,15 @@ export function DustZeroApp() {
       const waves: string[] = [];
       for (let i = 0; i < addrStrings.length; i += size)
         waves.push(addrStrings.slice(i, i + size).join("\n"));
+
       for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+        if (ac.signal.aborted) {
+          abortedByUser = true;
+          break;
+        }
         const res = await fetch("/api/scan/stream", {
           method: "POST",
+          signal: ac.signal,
           headers: {
             "content-type": "application/json",
             "x-scan-id": job.id,
@@ -294,7 +387,7 @@ export function DustZeroApp() {
         if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
           const errData = await res.json().catch(() => ({}));
           setScanError(errData?.error || "Scan failed");
-          setScanNeedsUpgrade(Boolean(errData?.upgradeRequired));
+          setScanNeedsUpgrade(Boolean(errData?.upgradeRequired) && paymentAvailable);
           if (errData?.turnstileRequired) {
             setHumanVerified(false);
             setTurnstileResetNonce((n) => n + 1);
@@ -372,38 +465,69 @@ export function DustZeroApp() {
           waveSummaries.push(waveSummary);
           checkpoint(addrStrings.slice((wIdx + 1) * size));
           if (wIdx === waves.length - 1) setLastJob({ ...job, remaining: [], results: [] });
-        } else {
+        } else if (!ac.signal.aborted) {
           setScanError((prev) => prev || "Connection interrupted. Resume the remaining addresses.");
           break;
         }
       }
     } catch (e) {
-      setScanError(e instanceof Error ? e.message : "Network error");
+      if ((e as Error)?.name === "AbortError" || ac.signal.aborted) {
+        abortedByUser = true;
+      } else {
+        setScanError(e instanceof Error ? e.message : "Network error");
+      }
     } finally {
-      if (waveSummaries.length) setSummary(mergeSummaries(waveSummaries));
-      refreshProStatus();
-      setScanning(false);
+      if (scanAbortRef.current === ac) {
+        scanAbortRef.current = null;
+        if (!abortedByUser && waveSummaries.length) {
+          setSummary(mergeSummaries(waveSummaries));
+        }
+        if (abortedByUser && waveSummaries.length === 0) {
+          persistJob(null);
+          setPending(null);
+        }
+        void refreshProStatus();
+        setScanning(false);
+      }
     }
+  };
+
+  const handleQuickSelectHex64 = (prefix: "sui:" | "apt:" | "strk:" | "all") => {
+    setScanError("");
+    if (prefix === "all") {
+      setApprovedPublicInput(inputText);
+      return;
+    }
+    const rewritten = inputText.replace(
+      /(^|[\s,;|\t\r\n])(0x[a-fA-F0-9]{64})(?=$|[\s,;|\t\r\n])/g,
+      (_, sep: string, addr: string) => `${sep}${prefix}${addr}`,
+    );
+    setApprovedPublicInput("");
+    setInputText(rewritten);
   };
 
   const handleDeepResearchClick = () => {
     const canRunDeep =
       Boolean(proStatus?.active && (proStatus.pass?.creditsRemaining ?? 0) > 0) || archiveByokActive;
     if (!canRunDeep) {
-      setProModalOpen(true);
+      if (!paymentAvailable) {
+        setRpcModalOpen(true);
+      } else {
+        setProModalOpen(true);
+      }
       return;
     }
     if (totalCount === 0) {
       setScanError("Paste at least one public address to run Deep Research.");
       return;
     }
-    runScan(undefined, true);
+    void runScan(undefined, true);
   };
 
   const handleLoadDemo = () => {
     setInputText(PUBLIC_DEMO_ADDRESSES);
     setScanError("");
-    runScan(PUBLIC_DEMO_ADDRESSES, false);
+    void runScan(PUBLIC_DEMO_ADDRESSES, false, undefined, true);
   };
 
   const updateInput = (text: string) => {
@@ -420,6 +544,45 @@ export function DustZeroApp() {
     requestAnimationFrame(() => document.getElementById("dz-addr-input")?.focus());
   };
 
+  const handleGoHome = () => {
+    if (scanning) cancelScan();
+    setActiveTab("recover");
+    setRecoverView("scan");
+    setSummary(null);
+    setPreferredSweepAddress(undefined);
+    setScanError("");
+    setScanNeedsUpgrade(false);
+    window.scrollTo(0, 0);
+  };
+
+  const handleRecoveryAction = (item: RecoveryActionItem) => {
+    const act = item.internalAction;
+    if (!act) return;
+    if (act.kind === "claim") {
+      setPreferredSweepEco(act.eco);
+      setPreferredSweepAddress(act.address);
+      setRecoverView("claim");
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (act.kind === "nfts") {
+      setResultsTabRequest("nfts");
+      requestAnimationFrame(() => {
+        document.getElementById("section-nfts")?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+      return;
+    }
+    if (act.kind === "scroll") {
+      document.getElementById(act.targetId)?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }
+  };
+
   const verification = needsTurnstile && (
     <TurnstileGuard
       siteKey={TURNSTILE_SITE_KEY}
@@ -430,6 +593,7 @@ export function DustZeroApp() {
       }}
     />
   );
+
   const isScanner = activeTab === "recover" && recoverView === "scan";
   const selectTab = (tab: AppTab) => {
     setActiveTab(tab);
@@ -442,10 +606,12 @@ export function DustZeroApp() {
       <HeaderNav
         activeTab={activeTab}
         onTabChange={selectTab}
+        onGoHome={handleGoHome}
         onHistory={() => setHistoryOpen(true)}
         hasByok={byokActive}
         onOpenRpcModal={() => setRpcModalOpen(true)}
         proStatus={proStatus}
+        paymentAvailable={paymentAvailable}
         onOpenProModal={() => setProModalOpen(true)}
       />
 
@@ -467,7 +633,11 @@ export function DustZeroApp() {
                         >
                           <PencilLine size={15} /> Edit addresses
                         </button>
-                        <button type="button" className="primary-btn" onClick={() => startEditing("")}>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          onClick={() => startEditing("")}
+                        >
                           <Plus size={16} /> New scan
                         </button>
                       </div>
@@ -480,6 +650,7 @@ export function DustZeroApp() {
                     totalAddresses={scanCount}
                     deepResearch={deepHistory}
                     startedAt={scanStartedAt}
+                    onCancel={cancelScan}
                   />
                 ) : (
                   <Scanner
@@ -491,34 +662,28 @@ export function DustZeroApp() {
                         : proStatus?.plan.freeMaxWallets || 5
                     }
                     passActive={Boolean(proStatus?.active)}
+                    paymentAvailable={paymentAvailable}
                     credits={proStatus?.pass?.creditsRemaining}
                     archiveByok={archiveByokActive}
                     price={proStatus?.plan.priceUsd ?? 3}
                     error={Boolean(scanError || liveParsed.seedWarning)}
                     blocked={liveParsed.seedWarning || (needsTurnstile && !turnstileToken)}
+                    rejectedCount={liveParsed.rejectedCount}
+                    hasDomainInput={hasDomainInput}
+                    hex64NeedsConfirm={hasRawHex64}
+                    hex64Approved={approvedPublicInput === inputText}
+                    onQuickSelectHex64={handleQuickSelectHex64}
                     onChange={updateInput}
                     onError={setScanError}
-                    onStandard={() => runScan(undefined, false)}
+                    onStandard={() => void runScan(undefined, false)}
                     onDeep={handleDeepResearchClick}
+                    onOpenRpc={() => setRpcModalOpen(true)}
                     onUpgrade={() => setProModalOpen(true)}
                     onDemo={handleLoadDemo}
                   >
                     {verification}
                   </Scanner>
                 )}
-
-                {!scanning && !summary && !liveParsed.seedWarning &&
-                  liveParsed.addresses.some((a) => a.ecosystem === "hex64" && a.raw.length === 66) && (
-                    <label className="flex items-start gap-2 text-xs text-amber-200 mt-3 cursor-pointer">
-                      <input type="checkbox" checked={approvedPublicInput === inputText}
-                        onChange={(e) => {
-                          setApprovedPublicInput(e.target.checked ? inputText : "");
-                          setScanError("");
-                        }} />
-                      <span>I confirm these 32-byte values are public wallet addresses. Private keys can look identical.
-                        Use sui:, apt: or strk: to scan a specific network.</span>
-                    </label>
-                  )}
 
                 {liveParsed.seedWarning && (
                   <div role="alert" className="scan-message">
@@ -536,7 +701,7 @@ export function DustZeroApp() {
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                       <span>{scanError}</span>
                     </div>
-                    {scanNeedsUpgrade && (
+                    {scanNeedsUpgrade && paymentAvailable && (
                       <button
                         type="button"
                         onClick={() => setProModalOpen(true)}
@@ -551,20 +716,22 @@ export function DustZeroApp() {
                 {!scanning && pending && (
                   <div className="p-3 rounded-lg border border-amber-300/25 text-amber-200 text-xs flex flex-wrap gap-3">
                     <span>
-                      Incomplete · {pending.remaining.length} addresses left · progress saved in this tab
-                      for up to 24h
+                      Incomplete · {pending.remaining.length} addresses left · progress saved in this
+                      tab for up to 24h
                     </span>
                     <button
-                      className="underline"
+                      type="button"
+                      className="underline cursor-pointer"
                       onClick={() => {
                         setInputText(pending.inputs.join("\n"));
-                        runScan(pending.remaining.join("\n"), pending.deep, pending);
+                        void runScan(pending.remaining.join("\n"), pending.deep, pending, true);
                       }}
                     >
                       Resume scan
                     </button>
                     <button
-                      className="text-slate-300"
+                      type="button"
+                      className="text-slate-300 hover:text-white cursor-pointer"
                       onClick={() => {
                         persistJob(null);
                         setPending(null);
@@ -580,17 +747,24 @@ export function DustZeroApp() {
                     <span>Deep Research Pass activated · 50 archive credits · 30 days</span>
                     <button
                       type="button"
+                      aria-label="Dismiss pass activation banner"
                       onClick={() => setProJustActivated(false)}
-                      className="text-emerald-200/70 hover:text-white cursor-pointer"
+                      className="w-6 h-6 rounded hover:bg-white/[0.1] text-emerald-200/80 hover:text-white inline-flex items-center justify-center cursor-pointer"
                     >
-                      ✕
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 )}
               </div>
               {!summary && (
                 <div className="observatory" aria-hidden="true">
-                  <img src="/observatory.webp" width={1760} height={1240} fetchPriority="high" alt="" />
+                  <img
+                    src="/observatory.webp"
+                    width={1760}
+                    height={1240}
+                    fetchPriority="high"
+                    alt=""
+                  />
                   <span className="observatory-caption">
                     <i /> FIG. 01 / SIGNAL ARRAY
                   </span>
@@ -630,11 +804,12 @@ export function DustZeroApp() {
             !liveParsed.seedWarning &&
             lastJob?.inputs.join("\n") === liveParsed.addresses.map((a) => a.raw).join("\n")
           }
-          onScan={(addresses) => {
+          onScan={(addresses, opts) => {
             if (!isScanner) selectTab("recover");
             const text = addresses.join("\n");
             setInputText(text);
-            runScan(text, false);
+            if (opts?.preApproved) setApprovedPublicInput(text);
+            void runScan(text, false, undefined, Boolean(opts?.preApproved));
           }}
         />
 
@@ -642,9 +817,9 @@ export function DustZeroApp() {
           <div className="workspace results space-y-7 dz-fade-up">
             {summary.deepHistoryNote && (
               <div className="rounded-xl bg-panel border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <span className="text-indigo-100/82">{summary.deepHistoryNote}</span>
+                <span className="text-slate-200">{summary.deepHistoryNote}</span>
                 <div className="flex items-center gap-3 shrink-0">
-                  {!proStatus?.active && (
+                  {!proStatus?.active && paymentAvailable && (
                     <button
                       type="button"
                       onClick={() => setProModalOpen(true)}
@@ -656,7 +831,7 @@ export function DustZeroApp() {
                   <button
                     type="button"
                     onClick={() => setRpcModalOpen(true)}
-                    className="font-mono text-slate-200 hover:text-white underline underline-offset-4 cursor-pointer"
+                    className="font-mono text-slate-100 hover:text-white underline underline-offset-4 cursor-pointer"
                   >
                     Own RPC
                   </button>
@@ -670,7 +845,9 @@ export function DustZeroApp() {
                 lastJob
                   ? () => {
                       const job = retryJob(lastJob, summary);
-                      if (job.remaining.length) runScan(job.remaining.join("\n"), job.deep, job);
+                      if (job.remaining.length) {
+                        void runScan(job.remaining.join("\n"), job.deep, job, true);
+                      }
                     }
                   : undefined
               }
@@ -678,19 +855,31 @@ export function DustZeroApp() {
             <TreasureCard
               summary={summary}
               onClaimHidden={() => {
-                const hasEvmClaim = summary.evm.some(
+                const evmClaimWallet = summary.evm.find(
                   (e) =>
                     (e.hiddenPositions || []).some((h) => Boolean(h.claimAction)) ||
-                    (e.airdrops || []).some((a) => Boolean(a.claimAction)) ||
+                    (e.airdrops || []).some(
+                      (a) => a.status === "claimable" && !a.feeWarning && Boolean(a.claimAction),
+                    ) ||
                     (e.protocols || []).some((p) => !p.isLocked && Boolean(p.withdrawAction)) ||
+                    (e.stuckNonces || []).length > 0 ||
                     (e.nftOffers || []).some((o) => o.isLiveOffer && o.orderHash),
                 );
-                if (hasEvmClaim) {
+                if (evmClaimWallet) {
                   setPreferredSweepEco("evm");
+                  setPreferredSweepAddress(evmClaimWallet.address);
                 } else if (summary.solana.length > 0) {
+                  const solClaimWallet =
+                    summary.solana.find(
+                      (s) =>
+                        s.reclaimableRentSol > 0 ||
+                        (s.protocolPositions || []).some((p) => p.stakeAction?.kind === "withdraw"),
+                    ) || summary.solana[0];
                   setPreferredSweepEco("solana");
+                  setPreferredSweepAddress(solClaimWallet.address);
                 } else {
                   setPreferredSweepEco("evm");
+                  setPreferredSweepAddress(summary.evm[0]?.address);
                 }
                 setRecoverView("claim");
                 window.scrollTo(0, 0);
@@ -698,10 +887,13 @@ export function DustZeroApp() {
               onEmptyWallet={() => {
                 if (summary.solana.length > 0 && summary.evm.length === 0) {
                   setPreferredSweepEco("solana");
+                  setPreferredSweepAddress(summary.solana[0].address);
                 } else if (summary.evm.length > 0) {
                   setPreferredSweepEco("evm");
+                  setPreferredSweepAddress(summary.evm[0].address);
                 } else if (summary.starknet.length > 0) {
                   setPreferredSweepEco("starknet");
+                  setPreferredSweepAddress(summary.starknet[0].address);
                 }
                 setEmptySubMode("single");
                 selectTab("empty");
@@ -711,19 +903,26 @@ export function DustZeroApp() {
               <RecoveryAdvisorCard
                 report={summary.recoveryReport}
                 isProActive={Boolean(proStatus?.active)}
+                paymentAvailable={paymentAvailable}
                 onOpenProModal={() => setProModalOpen(true)}
+                onOpenRpcModal={() => setRpcModalOpen(true)}
+                onAction={handleRecoveryAction}
               />
             )}
             <ScanResultsView
               summary={summary}
               onOpenRpcModal={() => setRpcModalOpen(true)}
-              onClaimEcosystem={(eco) => {
+              activeTabOverride={resultsTabRequest}
+              onTabOverrideHandled={() => setResultsTabRequest(null)}
+              onClaimEcosystem={(eco, address) => {
                 setPreferredSweepEco(eco);
+                setPreferredSweepAddress(address);
                 setRecoverView("claim");
                 window.scrollTo(0, 0);
               }}
-              onEmptyWallet={(eco) => {
+              onEmptyWallet={(eco, address) => {
                 setPreferredSweepEco(eco);
+                setPreferredSweepAddress(address);
                 setEmptySubMode("single");
                 selectTab("empty");
               }}
@@ -736,7 +935,7 @@ export function DustZeroApp() {
             <button
               type="button"
               onClick={() => selectTab("recover")}
-              className="inline-flex items-center gap-1.5 text-xs font-mono text-indigo-100/82 hover:text-white transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-300 hover:text-white transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to scan results</span>
@@ -745,6 +944,7 @@ export function DustZeroApp() {
               mode="recover"
               initialSummary={summary}
               initialEco={preferredSweepEco}
+              initialAddress={preferredSweepAddress}
               onSwitchToEmpty={() => {
                 setEmptySubMode("single");
                 selectTab("empty");
@@ -756,7 +956,7 @@ export function DustZeroApp() {
         {activeTab === "empty" && (
           <div className="workspace space-y-8">
             <div className="workspace-heading">
-              <h1 className="workspace-title">Empty wallet</h1>
+              <h1 className="workspace-title">Consolidate</h1>
               <div className="tool-nav" role="group" aria-label="Wallet source">
                 <button
                   type="button"
@@ -775,7 +975,12 @@ export function DustZeroApp() {
               </div>
             </div>
             {emptySubMode === "single" ? (
-              <SweepWorkspace mode="empty" initialSummary={summary} initialEco={preferredSweepEco} />
+              <SweepWorkspace
+                mode="empty"
+                initialSummary={summary}
+                initialEco={preferredSweepEco}
+                initialAddress={preferredSweepAddress}
+              />
             ) : (
               <LocalFarmSection />
             )}
@@ -802,21 +1007,14 @@ export function DustZeroApp() {
           <button type="button" onClick={() => setFeeModalOpen(true)}>
             Fee schedule
           </button>
-          <details
-            onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") e.currentTarget.open = false;
-            }}
-          >
+          <details ref={footerDetailsRef}>
             <summary>
               What we scan <ChevronDown size={14} />
             </summary>
             <div className="protocols">
               <p>
-                <strong>Balances &amp; positions</strong>Tokens, staking, Safes, Hyperliquid, Lido and
-                EigenLayer.
+                <strong>Balances &amp; positions</strong>Tokens, staking, Safes, Hyperliquid, Lido
+                and EigenLayer.
               </p>
               <p>
                 <strong>Claims &amp; transfers</strong>Merkl rewards, Streamflow, Circle CCTP and
@@ -845,10 +1043,10 @@ export function DustZeroApp() {
           setRpcModalOpen(true);
         }}
         onActivated={(autoStartDeep) => {
-          refreshProStatus();
+          void refreshProStatus();
           setProJustActivated(true);
           if (autoStartDeep && totalCount > 0 && !liveParsed.seedWarning) {
-            runScan(undefined, true);
+            void runScan(undefined, true);
           }
         }}
       />

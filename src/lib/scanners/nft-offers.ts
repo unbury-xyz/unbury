@@ -1,4 +1,4 @@
-import { POPULAR_ERC20_BY_CHAIN } from "@/config/chains";
+import { ethRpcCallWithFailover, POPULAR_ERC20_BY_CHAIN, rabbyFetch } from "@/config/chains";
 import type { NftOfferItem } from "@/lib/types";
 
 const UA_HEADERS = {
@@ -7,7 +7,17 @@ const UA_HEADERS = {
   accept: "application/json",
 };
 
-// Short-lived in-memory caches (90s) to prevent upstream 429s on repeated scans
+const MAX_CACHE_ENTRIES = 500;
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_CACHE_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+// Short-lived bounded in-memory caches (90s) to prevent upstream 429s on repeated scans
 const meWalletCache = new Map<string, { ts: number; tokens: MeWalletToken[] }>();
 const meCollectionCache = new Map<
   string,
@@ -193,7 +203,7 @@ export async function scanSolanaNftLiveOffers(
     }
     if (!complete) issue(issues, "Magic Eden NFT list incomplete or truncated.");
     else if (tokens.length > 0) {
-      meWalletCache.set(address, { ts: nowMs, tokens });
+      setBoundedCache(meWalletCache, address, { ts: nowMs, tokens });
     }
   }
   if (!Array.isArray(tokens) || tokens.length === 0) return [];
@@ -274,7 +284,7 @@ export async function scanSolanaNftLiveOffers(
           }
           floorSol = Number(floor || 0n) / 1e9;
           if (poolsList.length < 15) {
-            meCollectionCache.set(col.symbol, { ts: nowMs, pools: poolsList, floorSol });
+            setBoundedCache(meCollectionCache, col.symbol, { ts: nowMs, pools: poolsList, floorSol });
           }
         }
 
@@ -333,64 +343,16 @@ interface RabbyNftCollection {
 
 const RABBY_TO_OPENSEA_CHAIN: Record<
   string,
-  { osChain: string; chainId: number; name: string; native: string; rpc: string }
+  { osChain: string; chainId: number; name: string; native: string }
 > = {
-  eth: {
-    osChain: "ethereum",
-    chainId: 1,
-    name: "Ethereum",
-    native: "ETH",
-    rpc: "https://ethereum-rpc.publicnode.com",
-  },
-  base: {
-    osChain: "base",
-    chainId: 8453,
-    name: "Base",
-    native: "ETH",
-    rpc: "https://base-rpc.publicnode.com",
-  },
-  arb: {
-    osChain: "arbitrum",
-    chainId: 42161,
-    name: "Arbitrum",
-    native: "ETH",
-    rpc: "https://arbitrum-one-rpc.publicnode.com",
-  },
-  op: {
-    osChain: "optimism",
-    chainId: 10,
-    name: "Optimism",
-    native: "ETH",
-    rpc: "https://optimism-rpc.publicnode.com",
-  },
-  matic: {
-    osChain: "matic",
-    chainId: 137,
-    name: "Polygon",
-    native: "POL",
-    rpc: "https://polygon-bor-rpc.publicnode.com",
-  },
-  avax: {
-    osChain: "avalanche",
-    chainId: 43114,
-    name: "Avalanche",
-    native: "AVAX",
-    rpc: "https://avalanche-c-chain-rpc.publicnode.com",
-  },
-  blast: {
-    osChain: "blast",
-    chainId: 81457,
-    name: "Blast",
-    native: "ETH",
-    rpc: "https://blast-rpc.publicnode.com",
-  },
-  zora: {
-    osChain: "zora",
-    chainId: 7777777,
-    name: "Zora",
-    native: "ETH",
-    rpc: "https://rpc.zora.energy",
-  },
+  eth: { osChain: "ethereum", chainId: 1, name: "Ethereum", native: "ETH" },
+  base: { osChain: "base", chainId: 8453, name: "Base", native: "ETH" },
+  arb: { osChain: "arbitrum", chainId: 42161, name: "Arbitrum", native: "ETH" },
+  op: { osChain: "optimism", chainId: 10, name: "Optimism", native: "ETH" },
+  matic: { osChain: "matic", chainId: 137, name: "Polygon", native: "POL" },
+  avax: { osChain: "avalanche", chainId: 43114, name: "Avalanche", native: "AVAX" },
+  blast: { osChain: "blast", chainId: 81457, name: "Blast", native: "ETH" },
+  zora: { osChain: "zora", chainId: 7777777, name: "Zora", native: "ETH" },
 };
 
 const OPENSEA_CONDUIT_KEY =
@@ -519,23 +481,22 @@ function priceSeaportOrder(
 
 // null means the RPC could not establish funding, distinct from a confirmed shortfall.
 async function verifySeaportOfferFundedOnChain(params: {
-  rpcUrl: string;
+  chainId: number;
   tokenAddress: string;
   offerer: string;
   spender: string;
   requiredAmount: bigint;
 }): Promise<boolean | null> {
-  const { rpcUrl, tokenAddress, offerer, spender, requiredAmount } = params;
+  const { chainId, tokenAddress, offerer, spender, requiredAmount } = params;
   if (![tokenAddress, offerer, spender].every((value) => /^0x[a-fA-F0-9]{40}$/.test(value))) {
     return false;
   }
   const offPad = offerer.toLowerCase().slice(2).padStart(64, "0");
   const spPad = spender.toLowerCase().slice(2).padStart(64, "0");
   try {
-    const res = await fetch(rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify([
+    const json = await ethRpcCallWithFailover<Array<{ id?: number; result?: string }>>(
+      chainId,
+      [
         {
           jsonrpc: "2.0",
           id: 1,
@@ -548,12 +509,9 @@ async function verifySeaportOfferFundedOnChain(params: {
           method: "eth_call",
           params: [{ to: tokenAddress, data: `0xdd62ed3e${offPad}${spPad}` }, "latest"],
         },
-      ]),
-      signal: AbortSignal.timeout(3200),
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as Array<{ id?: number; result?: string }>;
+      ],
+      3200
+    );
     if (!Array.isArray(json)) return null;
     const balHex = json.find((x) => x.id === 1)?.result;
     const allowHex = json.find((x) => x.id === 2)?.result;
@@ -565,12 +523,21 @@ async function verifySeaportOfferFundedOnChain(params: {
   }
 }
 
+interface OpenSeaAccountNft {
+  identifier?: string;
+  collection?: string;
+  contract?: string;
+  name?: string;
+  image_url?: string;
+  is_disabled?: boolean;
+  is_nsfw?: boolean;
+}
+
 /**
  * Scans verified non-spam EVM NFTs (credit_score >= 30) and checks LIVE OpenSea v2
  * Collection Offers when an OpenSea API key (server or BYOK) is configured.
- * - With OpenSea API key: returns funded, non-expired collection bids.
- * - Without OpenSea API key: surfaces reputable verified collections with floor >= $2 as
- *   reference links (`isLiveOffer: false`, `0` added to guaranteed total so we never inflate with fake floors).
+ * Falls back to OpenSea `/api/v2/chain/{chain}/account/{addr}/nfts` if Rabby `collection_list`
+ * returns 429 or 400 (`invalid user nft result`) and an OpenSea API key is configured.
  */
 export async function scanEvmNftLiveOffers(
   address: string,
@@ -580,36 +547,37 @@ export async function scanEvmNftLiveOffers(
 ): Promise<NftOfferItem[]> {
   const addr = address.toLowerCase();
   const nowMs = Date.now();
-  // Query Ethereum mainnet first (highest value NFTs), then top L2s in gentle pairs with 90s cache
-  const nftBatches = [["eth"], ["base", "arb"], ["op", "matic"]];
+  const osKey = (openseaApiKey || "").trim();
+  const osHeaders = osKey ? { ...UA_HEADERS, "x-api-key": osKey } : null;
+
+  // Query Ethereum mainnet first (highest value NFTs), then top L2s + Blast/Zora/Avax using shared Rabby pacer
+  const nftBatches = [["eth"], ["base", "arb"], ["op", "matic"], ["blast", "zora", "avax"]];
   const cols: RabbyNftCollection[] = [];
-  for (let bIdx = 0; bIdx < nftBatches.length; bIdx++) {
-    if (bIdx > 0) await new Promise((r) => setTimeout(r, 180));
-    const slice = nftBatches[bIdx];
+  const failedChains: string[] = [];
+
+  for (const slice of nftBatches) {
     const settled = await Promise.all(
       slice.map(async (chain) => {
         const cacheKey = `${addr}:${chain}`;
         const hit = rabbyNftCache.get(cacheKey);
-        if (hit && nowMs - hit.ts < CACHE_TTL_MS) return hit.cols;
-        const list = await fetchJsonSafe<RabbyNftCollection[]>(
+        if (hit && nowMs - hit.ts < CACHE_TTL_MS) return { chain, cols: hit.cols };
+        const list = await rabbyFetch<RabbyNftCollection[]>(
           `https://api.rabby.io/v1/user/collection_list?id=${encodeURIComponent(addr)}&chain_id=${chain}&is_all=false`,
-          UA_HEADERS,
           6000,
           2
         );
         if (Array.isArray(list)) {
-          rabbyNftCache.set(cacheKey, { ts: nowMs, cols: list });
-          return list;
+          setBoundedCache(rabbyNftCache, cacheKey, { ts: nowMs, cols: list });
+          return { chain, cols: list };
         }
-        issue(issues, "Rabby NFT collections unavailable on " + chain + ".");
-        return null;
+        return { chain, cols: null };
       })
     );
-    for (const list of settled) {
+    for (const { chain, cols: list } of settled) {
       if (Array.isArray(list)) cols.push(...list);
+      else failedChains.push(chain);
     }
   }
-  if (cols.length === 0) return [];
 
   const ethPrice = prices.ethereum;
   const nativePriceByChain: Record<string, number> = {
@@ -623,11 +591,33 @@ export async function scanEvmNftLiveOffers(
     avax: prices["avalanche-2"],
   };
 
+  interface NftCandidate {
+    id: string;
+    chain: string;
+    name?: string;
+    logo_url?: string | null;
+    credit_score?: number | null;
+    nft_list?: Array<{ inner_id?: string; thumbnail_url?: string; content?: string }>;
+    firstTokenId: string;
+    count: number;
+    floor: number;
+    estFloorUsd: number;
+    chainMeta: { osChain: string; chainId: number; name: string; native: string };
+    preResolvedSlug?: string;
+    fromOpenSeaFallback?: boolean;
+  }
+
   const unique = new Map<string, { collection: RabbyNftCollection; ids: Set<string> }>();
   for (const c of cols) {
     if (!c?.id || !/^0x[0-9a-f]{40}$/i.test(c.id) || !RABBY_TO_OPENSEA_CHAIN[c.chain]) continue;
     if (c.is_scam || c.is_suspicious || c.is_tradable === false) continue;
-    if (!(Number(c.credit_score) >= 30 && Number(c.floor_price) > 0 && Number(c.floor_price) < 100)) continue;
+    const floor = Number(c.floor_price);
+    const px = nativePriceByChain[c.chain];
+    const unitFloorUsd = Number.isFinite(px) && px > 0 ? floor * px : NaN;
+    // Cap absurd spoof floors in USD ($500k) instead of raw native units so POL >= 100 and CryptoPunks aren't dropped
+    if (!(Number(c.credit_score) >= 30 && floor > 0 && !(Number.isFinite(unitFloorUsd) && unitFloorUsd >= 500_000))) {
+      continue;
+    }
     const key = c.chain + ":" + c.id.toLowerCase();
     const group = unique.get(key) || { collection: c, ids: new Set<string>() };
     for (const token of Array.isArray(c.nft_list) ? c.nft_list : []) {
@@ -641,7 +631,7 @@ export async function scanEvmNftLiveOffers(
     unique.set(key, group);
   }
 
-  const candidates = [...unique.values()]
+  const candidates: NftCandidate[] = [...unique.values()]
     .map(({ collection: c, ids }) => {
       const count = ids.size;
       const floor = Number(c.floor_price || 0);
@@ -656,35 +646,111 @@ export async function scanEvmNftLiveOffers(
         chainMeta: RABBY_TO_OPENSEA_CHAIN[c.chain],
       };
     })
-    .filter((c) => Number.isFinite(c.estFloorUsd) && c.estFloorUsd >= 1.0)
-    .sort((a, b) => b.estFloorUsd - a.estFloorUsd);
+    .filter((c) => Number.isFinite(c.estFloorUsd) && c.estFloorUsd >= 1.0);
 
+  // Graceful fallback to OpenSea /account/{addr}/nfts for chains where Rabby failed (429 / 400 invalid user nft result)
+  if (failedChains.length > 0) {
+    if (osHeaders) {
+      await Promise.all(
+        failedChains.map(async (chain) => {
+          const meta = RABBY_TO_OPENSEA_CHAIN[chain];
+          if (!meta) return;
+          const osRes = await fetchJsonSafe<{ nfts?: OpenSeaAccountNft[] }>(
+            `https://api.opensea.io/api/v2/chain/${meta.osChain}/account/${encodeURIComponent(addr)}/nfts?limit=50`,
+            osHeaders,
+            4500,
+            1
+          );
+          if (!Array.isArray(osRes?.nfts)) {
+            issue(issues, "Rabby NFT collections unavailable on " + chain + ".");
+            return;
+          }
+          const byContract = new Map<
+            string,
+            { slug: string; name?: string; image?: string; ids: Set<string> }
+          >();
+          for (const nft of osRes.nfts) {
+            if (nft.is_disabled || nft.is_nsfw) continue;
+            if (!nft.contract || !/^0x[0-9a-f]{40}$/i.test(nft.contract) || !nft.collection) continue;
+            const id = uint(nft.identifier);
+            if (id === null) continue;
+            const cLower = nft.contract.toLowerCase();
+            const g = byContract.get(cLower) || {
+              slug: nft.collection,
+              name: nft.name,
+              image: nft.image_url,
+              ids: new Set<string>(),
+            };
+            g.ids.add(id.toString());
+            if (!g.image && nft.image_url) g.image = nft.image_url;
+            byContract.set(cLower, g);
+          }
+          for (const [contract, g] of byContract.entries()) {
+            const key = `${chain}:${contract}`;
+            if (unique.has(key)) continue;
+            candidates.push({
+              id: contract,
+              chain,
+              name: g.name || g.slug,
+              logo_url: g.image,
+              firstTokenId: [...g.ids][0],
+              count: g.ids.size,
+              floor: 0,
+              estFloorUsd: 0,
+              chainMeta: meta,
+              preResolvedSlug: g.slug,
+              fromOpenSeaFallback: true,
+            });
+          }
+        })
+      );
+    } else {
+      for (const chain of failedChains) {
+        issue(issues, "Rabby NFT collections unavailable on " + chain + ".");
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.estFloorUsd - a.estFloorUsd);
   if (candidates.length === 0) return [];
 
-  const osKey = (openseaApiKey || "").trim();
   const nowSec = Math.floor(Date.now() / 1000);
 
-  if (osKey) {
+  if (osHeaders) {
     if (candidates.length > 10) issue(issues, "OpenSea limited to 10 collections.");
-    const osHeaders = { ...UA_HEADERS, "x-api-key": osKey };
     const results = await Promise.all(
       candidates.slice(0, 10).map(async (c) => {
-        const contractInfo = await fetchJsonSafe<{ collection?: string; name?: string }>(
-          `https://api.opensea.io/api/v2/chain/${c.chainMeta.osChain}/contract/${c.id}`,
-          osHeaders,
-          4200
-        );
-        const slug = contractInfo?.collection;
+        let slug = c.preResolvedSlug;
+        let contractName: string | undefined;
+        if (!slug) {
+          const contractInfo = await fetchJsonSafe<{ collection?: string; name?: string }>(
+            `https://api.opensea.io/api/v2/chain/${c.chainMeta.osChain}/contract/${c.id}`,
+            osHeaders,
+            4200
+          );
+          slug = contractInfo?.collection;
+          contractName = contractInfo?.name;
+        }
         if (!slug) {
           issue(issues, "OpenSea collection lookup unavailable.");
           return null;
         }
 
-        const offersData = await fetchJsonSafe<{ offers?: OpenSeaOffer[]; next?: string }>(
-          `https://api.opensea.io/api/v2/offers/collection/${encodeURIComponent(slug)}`,
-          osHeaders,
-          4500
-        );
+        const [offersData, fallbackStats] = await Promise.all([
+          fetchJsonSafe<{ offers?: OpenSeaOffer[]; next?: string }>(
+            `https://api.opensea.io/api/v2/offers/collection/${encodeURIComponent(slug)}`,
+            osHeaders,
+            4500
+          ),
+          c.fromOpenSeaFallback
+            ? fetchJsonSafe<{ total?: { floor_price?: number } }>(
+                `https://api.opensea.io/api/v2/collections/${encodeURIComponent(slug)}/stats`,
+                osHeaders,
+                3200,
+                0
+              )
+            : Promise.resolve(null),
+        ]);
 
         if (!Array.isArray(offersData?.offers)) {
           issue(issues, "OpenSea collection bids unavailable.");
@@ -692,6 +758,15 @@ export async function scanEvmNftLiveOffers(
         }
         if (offersData.next) issue(issues, "OpenSea bid list truncated.");
         const firstTokenId = c.firstTokenId;
+        const effectiveFloor =
+          c.floor > 0 ? c.floor : Number(fallbackStats?.total?.floor_price || 0);
+        const chainNativePx = nativePriceByChain[c.chain] || 0;
+        const effectiveUnitFloorUsd =
+          c.estFloorUsd > 0
+            ? c.estFloorUsd / c.count
+            : effectiveFloor > 0 && chainNativePx > 0
+              ? effectiveFloor * chainNativePx
+              : 0;
 
         type CandidateBid = NonNullable<ReturnType<typeof priceSeaportOrder>> & {
           offerer: string;
@@ -718,7 +793,9 @@ export async function scanEvmNftLiveOffers(
             Array.isArray(v) ? v.length > 0 : !!v)) continue;
 
           const price = priceSeaportOrder(off, c.chainMeta.chainId, c.id.toLowerCase(), prices);
-          if (!price || price.unitUsd > (c.estFloorUsd / c.count) * 1.5) continue;
+          if (!price) continue;
+          if (effectiveUnitFloorUsd > 0 && price.unitUsd > effectiveUnitFloorUsd * 1.5) continue;
+          if (effectiveUnitFloorUsd <= 0 && price.unitUsd >= 500_000) continue;
           if (typeof params.conduitKey !== "string" || typeof params.offerer !== "string") continue;
           const conduitKey = params.conduitKey.toLowerCase();
           const spender = conduitKey === OPENSEA_CONDUIT_KEY ? OPENSEA_CONDUIT_ADDR
@@ -737,7 +814,7 @@ export async function scanEvmNftLiveOffers(
         let verifiedBest: CandidateBid | null = null;
         for (const bid of parsedBids.slice(0, 3)) {
           const funded = await verifySeaportOfferFundedOnChain({
-            rpcUrl: c.chainMeta.rpc,
+            chainId: c.chainMeta.chainId,
             tokenAddress: bid.offerToken,
             offerer: bid.offerer,
             spender: bid.spender,
@@ -777,14 +854,14 @@ export async function scanEvmNftLiveOffers(
           id: `os:${c.chain}:${c.id}`,
           ecosystem: "evm" as const,
           chainName: c.chainMeta.name,
-          collectionName: c.name || contractInfo?.name || slug,
+          collectionName: c.name || contractName || slug,
           marketplace: "OpenSea" as const,
           ownedCount: c.count,
           sellableCount,
           unitOfferNative: verifiedBest.unitNative,
           nativeSymbol: verifiedBest.sym,
           totalUsd: verifiedBest.unitUsd * sellableCount,
-          floorNative: c.floor,
+          floorNative: effectiveFloor > 0 ? effectiveFloor : undefined,
           isLiveOffer: true,
           feePercent: verifiedBest.feePct,
           buyerFundedVerified: true,

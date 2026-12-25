@@ -1,4 +1,10 @@
-import { buildSummary, hiddenAmounts, indicativeBids, marginAvailable } from "./summary";
+import {
+  buildSummary,
+  hiddenAmounts,
+  hyperliquidLiquidSpotBalances,
+  indicativeBids,
+  marginAvailable,
+} from "./summary";
 import type {
   AiContractVerdict,
   AiDetectiveReport,
@@ -11,6 +17,26 @@ function fmtUsd(n: number): string {
   return n >= 1000
     ? `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : `$${n.toFixed(2)}`;
+}
+
+function ensureSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function formatDropTitle(prefix: string, project: string, tokenSymbol: string, suffix = ""): string {
+  const cleanProject = project.trim();
+  const sym = tokenSymbol.trim();
+  const escapedSym = sym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hasSymbol =
+    sym.length > 0 && new RegExp(`(^|[^a-z0-9])${escapedSym}($|[^a-z0-9])`, "i").test(cleanProject);
+  const extraSuffix =
+    suffix && !new RegExp(`\\b${suffix.trim()}\\b`, "i").test(cleanProject) ? ` ${suffix.trim()}` : "";
+  const head = [prefix.trim(), `${cleanProject}${extraSuffix}`].filter(Boolean).join(" ");
+  if (!sym || hasSymbol) return head;
+  if (/\([^)]+\)$/.test(head)) return `${head} · ${sym}`;
+  return `${head} (${sym})`;
 }
 
 /**
@@ -35,39 +61,48 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
         guidance: `Pending nonce ${st.pendingNonce} > confirmed ${st.latestNonce}. Cancel or speed up in 1 click before claiming or bridging on ${st.chainName}.`,
         url: st.explorerAddr,
         ctaLabel: "Fix nonce",
+        internalAction: { kind: "claim", eco: "evm", address: e.address },
       });
     }
   }
 
   // 2. Unclaimed Airdrops (Solana + EVM)
   const allAirdrops = [
-    ...summary.evm.flatMap((e) => (e.airdrops || []).map((d) => ({ ...d, id: e.address + ":" + d.id }))),
+    ...summary.evm.flatMap((e) =>
+      (e.airdrops || []).map((d) => ({ ...d, id: e.address + ":" + d.id, ownerAddress: e.address })),
+    ),
     ...summary.solana.flatMap((s) =>
-      (s.airdrops || []).map((d) => ({ ...d, id: s.address + ":" + d.id })),
+      (s.airdrops || []).map((d) => ({ ...d, id: s.address + ":" + d.id, ownerAddress: s.address })),
     ),
   ];
   for (const drop of allAirdrops) {
     if (drop.status === "claimable" && drop.usdValue >= 0.05) {
+      const canOneClick = Boolean(drop.claimAction && !drop.feeWarning);
+      const detailsSentence = ensureSentence(drop.details);
       actions.push({
         id: `drop-${drop.id}`,
-        priority: drop.claimAction && !drop.feeWarning ? "claim_now" : "investigate",
+        priority: canOneClick ? "claim_now" : "investigate",
         ecosystem: drop.chainName,
-        title: `${drop.claimAction && !drop.feeWarning ? "Claim" : "Review"} ${drop.project} (${drop.tokenSymbol})`,
+        title: formatDropTitle(canOneClick ? "Claim" : "Review", drop.project, drop.tokenSymbol),
         usdValue: drop.usdValue,
-        guidance: drop.claimAction && !drop.feeWarning
-          ? `${drop.details} Verify the claim in your wallet.`
-          : `${drop.details} Open official claim portal and verify the contract before signing.`,
+        guidance: canOneClick
+          ? `${detailsSentence} Verify the claim in your wallet.`
+          : `${detailsSentence} Open official claim portal and verify the contract before signing.`,
         url: drop.url,
-        ctaLabel: drop.claimAction && !drop.feeWarning ? drop.claimAction.buttonLabel : "Review",
+        ctaLabel: canOneClick ? drop.claimAction!.buttonLabel : "Review",
+        ...(drop.ecosystem === "evm" && canOneClick
+          ? { internalAction: { kind: "claim" as const, eco: "evm" as const, address: drop.ownerAddress } }
+          : {}),
       });
     } else if (drop.status === "vesting" && drop.usdValue >= 0.05) {
+      const detailsSentence = ensureSentence(drop.details);
       actions.push({
         id: `vest-${drop.id}`,
         priority: "locked",
         ecosystem: drop.chainName,
-        title: `${drop.project} vesting (${drop.tokenSymbol})`,
+        title: formatDropTitle("", drop.project, drop.tokenSymbol, "vesting"),
         usdValue: drop.usdValue,
-        guidance: `${drop.details} Not withdrawable yet — track unlock schedule and claim once vested.`,
+        guidance: `${detailsSentence} Not withdrawable yet — track unlock schedule and claim once vested.`,
         url: drop.url,
         ctaLabel: "View schedule",
       });
@@ -77,43 +112,124 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
   // 3. Hidden EVM findings (CCTP, Wormhole, Safes, Blur, Lido, Zora, 0xSplits, Polymarket)
   for (const e of summary.evm) {
     for (const h of e.hiddenPositions || []) {
+      if (h.isSummary) continue;
+      if (
+        h.category === "smart_wallet" &&
+        h.usdValue <= 0 &&
+        !h.claimAction &&
+        /\b(not checked|unavailable)\b/i.test(h.details)
+      ) {
+        continue;
+      }
       const { ready, locked, review } = hiddenAmounts(h);
       const base = { ecosystem: "EVM", url: h.url, title: h.protocol };
       const id = `hidden-${e.address}-${h.id}`;
-      if (h.claimAction && (ready > 0 || h.readyUsd === undefined && h.usdValue === 0)) {
+      if (h.claimAction && (ready > 0 || (h.readyUsd === undefined && h.usdValue === 0))) {
         actions.push({
-          ...base, id, priority: "claim_now", usdValue: ready,
-          guidance: h.details, ctaLabel: h.claimAction.buttonLabel,
+          ...base,
+          id,
+          priority: "claim_now",
+          usdValue: ready,
+          guidance: h.details,
+          ctaLabel: h.claimAction.buttonLabel,
+          internalAction: { kind: "claim", eco: "evm", address: e.address },
         });
       }
       if (locked > 0) {
         actions.push({
-          ...base, id: id + "-locked", priority: "locked", usdValue: locked,
-          title: `${h.protocol} · pending`, guidance: h.details, ctaLabel: "Track status",
+          ...base,
+          id: id + "-locked",
+          priority: "locked",
+          usdValue: locked,
+          title: `${h.protocol} · pending`,
+          guidance: h.details,
+          ctaLabel: "Track status",
         });
       }
       if (review > 0 || (!h.claimAction && !locked)) {
         actions.push({
-          ...base, id: id + "-review", priority: "investigate", usdValue: review,
-          guidance: h.details, ctaLabel: "Review",
+          ...base,
+          id: id + "-review",
+          priority: "investigate",
+          usdValue: review,
+          guidance: h.details,
+          ctaLabel: "Review",
         });
       }
     }
     if (e.hyperliquid && e.hyperliquid.totalUsd >= 1.5) {
-      const available = marginAvailable(e.hyperliquid);
-      const canWithdraw = available >= 1.5;
-      actions.push({
-        id: `hl-${e.address}`,
-        priority: canWithdraw ? "claim_now" : "investigate",
-        ecosystem: "Hyperliquid",
-        title: "Hyperliquid · available margin",
-        usdValue: available,
-        guidance: canWithdraw
-          ? `${fmtUsd(e.hyperliquid.perpWithdrawableUsd)} withdrawable to Arbitrum USDC (Hyperliquid charges flat $1 bridge fee).`
-          : `Check margin and open positions before moving funds.`,
-        url: "https://app.hyperliquid.xyz",
-        ctaLabel: "Open Hyperliquid",
-      });
+      const hl = e.hyperliquid;
+      const available = marginAvailable(hl);
+      const liquidSpots = hyperliquidLiquidSpotBalances(hl);
+      const liquidSpotUsd = liquidSpots.reduce((s, b) => s + b.usdValue, 0);
+      const undelegatedUsd = Math.max(0, hl.stakedHypeUndelegatedUsd || 0);
+      const spotBreakdown = liquidSpots
+        .slice(0, 3)
+        .map(
+          (b) =>
+            `${b.total < 0.01 ? b.total.toFixed(5) : b.total.toFixed(2)} ${b.coin} (${fmtUsd(b.usdValue)})`,
+        )
+        .join(", ");
+      const canWithdrawMargin = available >= 1.5;
+      const hasLiquidSpot = liquidSpotUsd >= 0.05;
+      const hasSignificantSpot = liquidSpotUsd >= 1.5;
+      const undelegatedNote =
+        undelegatedUsd >= 0.05
+          ? ` plus ${fmtUsd(undelegatedUsd)} undelegated HYPE ready to transfer to Spot`
+          : "";
+
+      if (canWithdrawMargin && hasLiquidSpot) {
+        actions.push({
+          id: `hl-${e.address}`,
+          priority: "claim_now",
+          ecosystem: "Hyperliquid",
+          title: "Hyperliquid · available margin & spot",
+          usdValue: available + liquidSpotUsd,
+          guidance: `${fmtUsd(available)} perp margin withdrawable to Arbitrum USDC (flat $1 bridge fee), plus ${fmtUsd(liquidSpotUsd)} liquid spot (${spotBreakdown})${undelegatedNote}.`,
+          url: "https://app.hyperliquid.xyz",
+          ctaLabel: "Open Hyperliquid",
+        });
+      } else if (canWithdrawMargin) {
+        actions.push({
+          id: `hl-${e.address}`,
+          priority: "claim_now",
+          ecosystem: "Hyperliquid",
+          title: "Hyperliquid · available margin",
+          usdValue: available,
+          guidance: `${fmtUsd(hl.perpWithdrawableUsd)} withdrawable to Arbitrum USDC (Hyperliquid charges flat $1 bridge fee)${undelegatedNote}.`,
+          url: "https://app.hyperliquid.xyz",
+          ctaLabel: "Open Hyperliquid",
+        });
+      } else if (hasSignificantSpot) {
+        actions.push({
+          id: `hl-${e.address}`,
+          priority: "investigate",
+          ecosystem: "Hyperliquid",
+          title: "Hyperliquid · liquid spot balances",
+          usdValue: liquidSpotUsd + available,
+          guidance: `${fmtUsd(liquidSpotUsd)} liquid spot (${spotBreakdown})${available >= 0.05 ? ` and ${fmtUsd(available)} withdrawable perp margin` : ""}${undelegatedNote} on Hyperliquid — transfer USDC to Perp or bridge via HyperEVM to withdraw (flat $1 Arbitrum bridge fee).`,
+          url: "https://app.hyperliquid.xyz",
+          ctaLabel: "Open Hyperliquid",
+        });
+      } else {
+        const extraParts: string[] = [];
+        if (available >= 0.05) extraParts.push(`${fmtUsd(available)} withdrawable perp margin`);
+        if (hasLiquidSpot) extraParts.push(`${fmtUsd(liquidSpotUsd)} liquid spot (${spotBreakdown})`);
+        if (undelegatedUsd >= 0.05) extraParts.push(`${fmtUsd(undelegatedUsd)} undelegated HYPE`);
+        actions.push({
+          id: `hl-${e.address}`,
+          priority: "investigate",
+          ecosystem: "Hyperliquid",
+          title: "Hyperliquid · account balance",
+          usdValue:
+            available + liquidSpotUsd + (undelegatedUsd >= 0.05 ? undelegatedUsd : 0) || hl.totalUsd,
+          guidance: extraParts.length
+            ? `${extraParts.join(", ")} detected. Check margin, vaults, staking, and open positions before moving funds.`
+            : `Check margin, vaults, staking, and open positions before moving funds.`,
+          url: "https://app.hyperliquid.xyz",
+          ctaLabel: "Open Hyperliquid",
+        });
+      }
     } else if (e.hyperliquid && e.hyperliquid.totalUsd > 0.05 && e.hyperliquid.totalUsd < 1.5) {
       actions.push({
         id: `hl-dust-${e.address}`,
@@ -128,6 +244,13 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
 
   // 4. Solana Rent + Native Stakes + DeFi PDAs + JUP Lock
   if (summary.solanaRentUsd > 0) {
+    const rentWallets = summary.solana.filter((s) => s.reclaimableRentUsd > 0);
+    const rentAddress =
+      rentWallets.length === 1
+        ? rentWallets[0].address
+        : summary.solana.length === 1
+          ? summary.solana[0].address
+          : undefined;
     actions.push({
       id: "sol-rent-batch",
       priority: "claim_now",
@@ -136,6 +259,11 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
       usdValue: summary.solanaRentUsd,
       guidance: `Close empty token accounts in batched transactions (8 per tx). NFTs are strictly protected (decimals=0, amount=1).`,
       ctaLabel: "Reclaim SOL",
+      internalAction: {
+        kind: "claim",
+        eco: "solana",
+        ...(rentAddress ? { address: rentAddress } : {}),
+      },
     });
   }
 
@@ -150,6 +278,7 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
           usdValue: p.totalUsd,
           guidance: `Cooldown finished! Withdraw directly to your wallet in 1 click from the Solana section below.`,
           ctaLabel: "Withdraw SOL",
+          internalAction: { kind: "claim", eco: "solana", address: s.address },
         });
       } else if (p.stakeAction?.kind === "deactivate") {
         actions.push({
@@ -160,6 +289,7 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
           usdValue: p.totalUsd,
           guidance: `Currently delegated. Click "Unstake" below to start cooldown (~2–3 days / 1 epoch), then withdraw.`,
           ctaLabel: "Unstake",
+          internalAction: { kind: "claim", eco: "solana", address: s.address },
         });
       } else if (p.totalUsd >= 0.25) {
         actions.push({
@@ -168,7 +298,7 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
           ecosystem: "Solana",
           title: `${p.protocol} (${fmtUsd(p.totalUsd)})`,
           usdValue: p.totalUsd,
-          guidance: `${p.details} Close unused subaccount or withdraw margin/escrow to recover SOL rent + tokens.`,
+          guidance: `${ensureSentence(p.details)} Close unused subaccount or withdraw margin/escrow to recover SOL rent + tokens.`,
           url: p.url,
           ctaLabel: "Open protocol",
         });
@@ -203,6 +333,7 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
       usdValue: summary.nftOffersUsd,
       guidance: `Indicative bids only. The estimate uses the best wallet quote per collection. Check fees and current liquidity before selling.`,
       ctaLabel: "View NFT bids",
+      internalAction: { kind: "nfts" },
     });
   }
 
@@ -327,21 +458,23 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
 
   const claimNowUsd = summary.claimableUsd;
   const lockedTotalUsd = summary.lockedUsd;
+  const hasClaim = claimNowUsd >= 0.01;
+  const hasLocked = lockedTotalUsd >= 0.05;
 
   let verdict: AiDetectiveReport["verdict"] = "clean";
   if (claimNowUsd >= 25) verdict = "high_value";
-  else if (claimNowUsd > 0 || actions.some((a) => a.priority === "investigate")) {
+  else if (hasClaim || actions.some((a) => a.priority === "investigate")) {
     verdict = "recoverable";
-  } else if (lockedTotalUsd > 0) {
+  } else if (hasLocked) {
     verdict = "locked_only";
   }
 
   let headline = "No hidden claims or stuck escrows detected on the scanned addresses.";
-  if (claimNowUsd > 0 && lockedTotalUsd > 0) {
+  if (hasClaim && hasLocked) {
     headline = `${fmtUsd(claimNowUsd)} potentially recoverable before fees, plus ${fmtUsd(lockedTotalUsd)} currently locked or staking.`;
-  } else if (claimNowUsd > 0) {
+  } else if (hasClaim) {
     headline = `${fmtUsd(claimNowUsd)} potentially recoverable before fees.`;
-  } else if (lockedTotalUsd > 0) {
+  } else if (hasLocked) {
     headline = `No instant claims, but ${fmtUsd(lockedTotalUsd)} found in staked/vesting locks with cooldowns.`;
   } else if (summary.reviewUsd > 0.01) {
     headline = `${fmtUsd(summary.reviewUsd)} requires review before withdrawal.`;
@@ -365,9 +498,18 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
 
 export const networks = ["evm", "solana", "starknet", "sui", "aptos", "bitcoin", "cosmos"] as const;
 export function unpricedCount(s: UnifiedScanSummary) {
-  return s.solana.reduce((n, r) => n + (r.unpricedTokenCount || 0), 0) +
+  return (
+    s.evm.reduce(
+      (n, r) =>
+        n +
+        (r.holdings || []).filter((h) => h.usdValue === 0 && h.balance > 0 && !h.isUnverified)
+          .length,
+      0,
+    ) +
+    s.solana.reduce((n, r) => n + (r.unpricedTokenCount || 0), 0) +
     [...s.sui, ...s.aptos].reduce((n, r) => n + (r.tokens || []).filter((t) => !t.usdValue).length, 0) +
-    s.cosmos.reduce((n, r) => n + (r.otherBalances?.length || 0), 0);
+    s.cosmos.reduce((n, r) => n + (r.otherBalances?.length || 0), 0)
+  );
 }
 
 export function scanIssues(s: UnifiedScanSummary) {

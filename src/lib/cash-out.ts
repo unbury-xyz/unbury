@@ -41,12 +41,69 @@ export async function verifyAccount(wallet: EIP1193Provider, from: string, chain
 }
 
 export type Transfer = { from: string; to: string; value: string; data: string };
-export async function gasCost(wallet: EIP1193Provider, tx: Transfer) {
-  const [gas, price] = await Promise.all([
+
+const OP_STACK_L1_ORACLE_CHAIN_IDS = new Set([10, 8453]);
+const OP_STACK_GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000F";
+const OP_GAS_ORACLE_ABI = [
+  {
+    name: "getL1Fee",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "_data", type: "bytes" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+] as const;
+
+async function estimateOpStackL1Fee(
+  wallet: EIP1193Provider,
+  tx: Transfer,
+  chainId?: number,
+): Promise<bigint> {
+  let effectiveChainId = chainId;
+  if (effectiveChainId === undefined) {
+    try {
+      const hex = await wallet.request({ method: "eth_chainId" });
+      effectiveChainId = Number(hex);
+    } catch {
+      return 0n;
+    }
+  }
+  if (!effectiveChainId || !OP_STACK_L1_ORACLE_CHAIN_IDS.has(effectiveChainId)) {
+    return 0n;
+  }
+
+  try {
+    // Approximate unsigned+signed RLP tx envelope (~110 non-zero bytes) + tx calldata
+    // so Ecotone/Fjord L1 data-fee compression reflects realistic mainnet transaction size.
+    const calldataBody = (tx.data || "0x").replace(/^0x/i, "");
+    const envelopeHex = "a5".repeat(110);
+    const payload = `0x${envelopeHex}${calldataBody}` as `0x${string}`;
+    const callData = encodeFunctionData({
+      abi: OP_GAS_ORACLE_ABI,
+      functionName: "getL1Fee",
+      args: [payload],
+    });
+    const raw = await wallet.request({
+      method: "eth_call",
+      params: [{ to: OP_STACK_GAS_PRICE_ORACLE, data: callData }, "latest"],
+    });
+    if (typeof raw === "string" && /^0x[0-9a-f]{1,64}$/i.test(raw)) {
+      const l1Fee = BigInt(raw);
+      return l1Fee > 0n ? l1Fee : 0n;
+    }
+  } catch {
+    // Graceful 0n fallback if RPC/wallet cannot query GasPriceOracle
+  }
+  return 0n;
+}
+
+export async function gasCost(wallet: EIP1193Provider, tx: Transfer, chainId?: number) {
+  const [gas, price, l1Fee] = await Promise.all([
     wallet.request({ method: "eth_estimateGas", params: [tx] }),
     wallet.request({ method: "eth_gasPrice" }),
+    estimateOpStackL1Fee(wallet, tx, chainId),
   ]);
-  const fee = BigInt(String(gas)) * BigInt(String(price));
+  const fee = BigInt(String(gas)) * BigInt(String(price)) + l1Fee;
   if (fee <= 0n) throw new Error("No gas estimate available.");
   return fee;
 }
@@ -108,7 +165,7 @@ export async function checkDeposit(wallet: EIP1193Provider, input: Deposit) {
     if (result !== "0x" && BigInt(String(result)) !== 1n)
       throw new Error("Token transfer simulation failed.");
   }
-  const gas = await gasCost(wallet, plan.tx);
+  const gas = await gasCost(wallet, plan.tx, input.chainId);
   const reserve = (gas * 130n + 99n) / 100n;
   if (native < BigInt(plan.tx.value) + reserve)
     throw new Error("Insufficient native balance including a 30% gas buffer.");

@@ -153,12 +153,21 @@ export async function checkDailyDeepLimit(clientKey: string): Promise<{
   };
 }
 
-export async function checkRateLimit(clientKey: string): Promise<{
+export async function checkRateLimit(
+  clientKey: string,
+  maxPerMinOverride?: number,
+): Promise<{
   allowed: boolean;
   remaining: number;
   retryAfterSec: number;
 }> {
-  const { maxPerMin } = getRateLimitConfig();
+  const configured = getRateLimitConfig().maxPerMin;
+  const maxPerMin =
+    typeof maxPerMinOverride === "number" &&
+    Number.isFinite(maxPerMinOverride) &&
+    maxPerMinOverride > 0
+      ? Math.floor(maxPerMinOverride)
+      : configured;
   const minuteSlot = Math.floor(Date.now() / WINDOW_MS);
   const redisHit = await upstashIncrWithTtl(`unbury:rl:${clientKey}:${minuteSlot}`, 65);
   if (redisHit) {
@@ -206,13 +215,21 @@ export async function checkRateLimit(clientKey: string): Promise<{
 }
 
 export function extractClientIp(headers: Headers): string {
-  // Prefer trusted reverse-proxy edge headers first so attackers cannot spoof x-forwarded-for
-  const cfIp = headers.get("cf-connecting-ip");
-  if (cfIp) return cfIp.trim();
-  const vercelIp = headers.get("x-vercel-forwarded-for");
-  if (vercelIp) return vercelIp.split(",")[0].trim();
-  const realIp = headers.get("x-real-ip");
-  if (realIp) return realIp.trim();
+  // Only trust Cloudflare's header when explicitly deployed behind Cloudflare proxy
+  if (process.env.TRUST_CLOUDFLARE_IP === "1") {
+    const cfIp = headers.get("cf-connecting-ip")?.trim();
+    if (cfIp) return cfIp;
+  }
+  // On Vercel, trust x-vercel-forwarded-for (rightmost trusted entry)
+  if (process.env.VERCEL === "1") {
+    const vercelIp = headers.get("x-vercel-forwarded-for");
+    if (vercelIp) {
+      const hops = vercelIp.split(",").map((s) => s.trim()).filter(Boolean);
+      if (hops.length > 0) return hops[hops.length - 1];
+    }
+  }
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
   const forwarded = headers.get("x-forwarded-for");
   if (forwarded) {
     const hops = forwarded.split(",").map((s) => s.trim()).filter(Boolean);

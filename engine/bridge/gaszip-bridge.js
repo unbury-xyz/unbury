@@ -4,6 +4,13 @@ import { EVM_CHAIN_BY_KEY } from '../chains/evm-chains.js';
 import { fetchJson } from '../utils/http.js';
 import { getSymbolPrice } from '../utils/prices.js';
 
+const EVM_ADDR_RE = /^0x[a-fA-F0-9]{40}$/;
+const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+const ALLOWED_GASZIP_ROUTERS = new Set([
+  '0x391e7c679d29bd940d63be94ad22a25d25b5a604',
+  '0x2a37d63eadfe4b4682a3c28c1c2cd4f109cc2762',
+]);
+
 const WETH_ABI = parseAbi([
   'function balanceOf(address) view returns (uint256)',
   'function withdraw(uint256 wad) external',
@@ -167,6 +174,25 @@ export async function bridgeNativeViaGasZip({
       return { originChainKey, originChainName: originChain.name, inUsd, status: 'GASZIP_NO_ROUTE' };
     }
 
+    // Sanity-check external Gas.zip router address, recipient bytes, and value before signing
+    const recipientBytes = recipient.toLowerCase().slice(2);
+    if (
+      !EVM_ADDR_RE.test(contractTo) ||
+      !ALLOWED_GASZIP_ROUTERS.has(contractTo.toLowerCase()) ||
+      typeof contractData !== 'string' ||
+      !/^0x([0-9a-f]{2})+$/i.test(contractData) ||
+      !contractData.toLowerCase().includes(recipientBytes) ||
+      contractValue !== sendWei
+    ) {
+      return {
+        originChainKey,
+        originChainName: originChain.name,
+        inUsd,
+        status: 'ERROR',
+        reason: 'Gas.zip quote failed router/recipient/value sanity check',
+      };
+    }
+
     const outUsd = Number(outItem.usd || 0);
     const feeUsd = Math.max(0, inUsd - outUsd);
 
@@ -281,13 +307,40 @@ export async function bridgeNativeViaLiFi({
     if (outUsd < 0.04 || (inUsd > 0 && outUsd < inUsd * 0.45) || !q?.transactionRequest?.to) {
       return { originChainKey, originChainName: originChain.name, inUsd, outUsd, feeUsd, status: 'SKIP_LIFI_UNPROFITABLE' };
     }
+
+    // Sanity-check external LI.FI quote metadata and transaction payload before signing
+    const tr = q.transactionRequest;
+    const trData = String(tr.data || '0x');
+    const trValue = BigInt(tr.value || '0');
+    if (
+      Number(q?.action?.fromChainId) !== originChain.id ||
+      Number(q?.action?.toChainId) !== targetChain.id ||
+      String(q?.action?.toAddress || '').toLowerCase() !== recipient.toLowerCase() ||
+      String(q?.action?.fromAmount || '') !== sendWei.toString() ||
+      !EVM_ADDR_RE.test(String(tr.to || '')) ||
+      String(tr.to).toLowerCase() === ZERO_ADDR ||
+      (tr.chainId !== undefined && Number(tr.chainId) !== originChain.id) ||
+      (tr.from && String(tr.from).toLowerCase() !== account.address.toLowerCase()) ||
+      trValue !== sendWei ||
+      !/^0x([0-9a-f]{2})*$/i.test(trData) ||
+      /^0x(095ea7b3|a22cb465|23b872dd|a9059cbb)/i.test(trData)
+    ) {
+      return {
+        originChainKey,
+        originChainName: originChain.name,
+        inUsd,
+        outUsd,
+        status: 'ERROR',
+        reason: 'LI.FI quote failed recipient/chain/value/selector sanity check',
+      };
+    }
+
     if (!execute) {
       return { originChainKey, originChainName: originChain.name, targetChainKey, inUsd, outUsd, feeUsd, status: 'DRY_RUN_READY' };
     }
     const walletClient = createWalletClient({ account, chain: viemChain, transport });
-    const tr = q.transactionRequest;
     const hash = await walletClient.sendTransaction({
-      account, chain: viemChain, to: tr.to, data: tr.data, value: BigInt(tr.value || sendWei),
+      account, chain: viemChain, to: tr.to, data: trData, value: trValue,
     });
     await publicClient.waitForTransactionReceipt({ hash, timeout: 90000 });
     return { originChainKey, originChainName: originChain.name, targetChainKey, inUsd, outUsd, feeUsd, txHash: hash, status: 'BRIDGED_LIFI' };

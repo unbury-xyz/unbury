@@ -1,6 +1,6 @@
 "use client";
 
-import {verifyAccount} from "@/lib/cash-out";
+import { verifyAccount } from "@/lib/cash-out";
 import { useEffect, useState } from "react";
 import {
   Dialog,
@@ -34,7 +34,7 @@ export interface ProStatusData {
   aiAvailable?: boolean;
   archiveAvailable?: boolean;
   active: boolean;
-  paymentAvailable:boolean;
+  paymentAvailable: boolean;
   pass: {
     creditsRemaining: number;
     creditsTotal: number;
@@ -81,14 +81,24 @@ function encodeUsdcTransfer(to: string, amountUnits: bigint): string {
   return `0xa9059cbb${toPad}${amtPad}`;
 }
 
-export function ProPassModal({ open, onClose, status, statusState, onRefresh, onOpenRpc, onActivated }: ProPassModalProps) {
+export function ProPassModal({
+  open,
+  onClose,
+  status,
+  statusState,
+  onRefresh,
+  onOpenRpc,
+  onActivated,
+}: ProPassModalProps) {
   const [rail, setRail] = useState<RailId>("base_usdc");
   const [restoreRail, setRestoreRail] = useState<RailId>("base_usdc");
   const supported = RAILS.find((id) => status?.rails?.[id]?.treasury);
   const canBuy = statusState === "ready" && status?.paymentAvailable && status.archiveAvailable && supported;
+
   useEffect(() => {
     if (supported && !status?.rails?.[rail]?.treasury) setRail(supported);
   }, [rail, status, supported]);
+
   const [evmWallets, setEvmWallets] = useState<DiscoveredEvmWallet[]>([]);
   const [solWallets, setSolWallets] = useState<DiscoveredSolanaWallet[]>([]);
   const [selectedEvmId, setSelectedEvmId] = useState("");
@@ -113,9 +123,11 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
       if (evms.length > 0 && !selectedEvmId) setSelectedEvmId(evms[0].id);
     });
     try {
-      const pending=JSON.parse(sessionStorage.getItem(PENDING_PAYMENT)||"null");
-      if(pending?.txHash && ["base_usdc","arb_usdc","solana_sol","solana_usdc"].includes(pending.rail)){
-        setManualTx(pending.txHash);setRestoreRail(pending.rail);setShowRestore(true);
+      const pending = JSON.parse(sessionStorage.getItem(PENDING_PAYMENT) || "null");
+      if (pending?.txHash && ["base_usdc", "arb_usdc", "solana_sol", "solana_usdc"].includes(pending.rail)) {
+        setManualTx(pending.txHash);
+        setRestoreRail(pending.rail);
+        setShowRestore(true);
       }
       const cachedKey = window.sessionStorage.getItem(BACKUP_KEY_SESSION);
       if (cachedKey) setSavedBackupKey(cachedKey);
@@ -139,35 +151,42 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
    */
   const verifyOnServerWithPolling = async (
     payload: Record<string, unknown>,
-    allowPolling: boolean
+    allowPolling: boolean,
   ) => {
-    if(payload.action==="verify"){
-      const txHash=payload.txHash;
-      let attempt=crypto.randomUUID();
+    if (payload.action === "verify") {
+      const txHash = payload.txHash;
+      let attempt = crypto.randomUUID();
       try {
-        const old=JSON.parse(sessionStorage.getItem(PENDING_PAYMENT)||"null");
-        if(old?.txHash===txHash && old?.rail===payload.rail && old?.attempt) attempt=old.attempt;
-        sessionStorage.setItem(PENDING_PAYMENT,JSON.stringify({rail:payload.rail,txHash,attempt}));
-      } catch { /* Keep the same attempt in memory for this polling cycle. */ }
-      payload={...payload,attempt};
+        const old = JSON.parse(sessionStorage.getItem(PENDING_PAYMENT) || "null");
+        if (old?.txHash === txHash && old?.rail === payload.rail && old?.attempt) attempt = old.attempt;
+        sessionStorage.setItem(PENDING_PAYMENT, JSON.stringify({ rail: payload.rail, txHash, attempt }));
+      } catch {
+        // Keep the same attempt in memory for this polling cycle.
+      }
+      payload = { ...payload, attempt };
     }
     const maxAttempts = allowPolling ? 12 : 1;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       setBusyStep(
         attempt === 1
           ? "Verifying payment on-chain…"
-          : `Confirming on-chain (check ${attempt}/${maxAttempts})…`
+          : `Confirming on-chain (check ${attempt}/${maxAttempts})…`,
       );
       const res = await fetch("/api/pro/activate", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
-        signal:AbortSignal.timeout(25000),
-      }).catch(()=>null);
-      const data = await res?.json().catch(()=>null);
-      if(!res || !data){
-        if(allowPolling && attempt<maxAttempts){await new Promise(r=>setTimeout(r,3000));continue;}
-        throw new Error("Connection interrupted. Retry verification with the saved transaction. Do not pay again.");
+        signal: AbortSignal.timeout(25000),
+      }).catch(() => null);
+      const data = await res?.json().catch(() => null);
+      if (!res || !data) {
+        if (allowPolling && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 3000));
+          continue;
+        }
+        throw new Error(
+          "Connection interrupted. Retry verification with the saved transaction. Do not pay again.",
+        );
       }
       if (res.ok && data?.ok) {
         if (data.backupKey) {
@@ -175,13 +194,12 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
           setSavedBackupKey(bk);
           try {
             window.sessionStorage.setItem(BACKUP_KEY_SESSION, bk);
-            if(payload.action==="verify") sessionStorage.removeItem(PENDING_PAYMENT);
+            if (payload.action === "verify") sessionStorage.removeItem(PENDING_PAYMENT);
           } catch {
             // ignore
           }
         }
         setJustActivated(true);
-        // Refresh pass status immediately, keeping modal open briefly so user can copy their backup key!
         onActivated(false);
         return;
       }
@@ -198,13 +216,28 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
   const handlePayWithWallet = async () => {
     setError("");
     setBusy(true);
-    if(manualTx.trim()){setBusy(false);setShowRestore(true);setError("A payment hash is already entered. Verify it before making a new payment.");return;}
+    if (manualTx.trim()) {
+      setBusy(false);
+      setShowRestore(true);
+      setError("A payment hash is already entered. Verify it before making a new payment.");
+      return;
+    }
     setBusyStep("Connecting wallet…");
     try {
-      const readiness:ProStatusData=await fetch("/api/pro/status",{cache:"no-store"}).then(r=>r.json());
-      if(!readiness.paymentAvailable || !readiness.archiveAvailable || readiness.active || readiness.plan.priceUsd !== plan.priceUsd || !readiness.rails?.[rail]?.treasury ||
-        readiness.rails[rail]?.treasury!==status?.rails?.[rail]?.treasury)
+      const readiness: ProStatusData = await fetch("/api/pro/status", { cache: "no-store" }).then((r) =>
+        r.json(),
+      );
+      if (
+        !readiness.paymentAvailable ||
+        !readiness.archiveAvailable ||
+        readiness.active ||
+        readiness.plan.priceUsd !== plan.priceUsd ||
+        !readiness.rails?.[rail]?.treasury ||
+        readiness.rails[rail]?.treasury !== status?.rails?.[rail]?.treasury
+      ) {
         throw new Error("Payments unavailable or configuration changed. Refresh before paying.");
+      }
+
       if (rail === "base_usdc" || rail === "arb_usdc") {
         const railCfg = status?.rails?.[rail];
         if (!railCfg?.treasury) {
@@ -218,7 +251,7 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
         const provider = chosen.provider;
         const from = await connectEvmWallet(provider);
         await ensureEvmChain(provider, railCfg.chainId);
-        await verifyAccount(provider,from,railCfg.chainId);
+        await verifyAccount(provider, from, railCfg.chainId);
 
         setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
         const txHash = (await provider.request({
@@ -273,21 +306,47 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
           feePayer: payerPk,
         });
         if (rail === "solana_sol") {
-          const refreshed: ProStatusData = await fetch("/api/pro/status",{cache:"no-store"}).then(r=>r.json());
-          if (!refreshed.paymentAvailable || !refreshed.archiveAvailable || !refreshed.rails.solana_sol?.treasury || refreshed.plan.priceSol !== plan.priceSol ||
-              refreshed.rails.solana_sol.treasury !== railCfg.treasury) {
-            throw new Error("SOL quote changed. Refresh the pass price before signing.");
+          const refreshed: ProStatusData = await fetch("/api/pro/status", { cache: "no-store" }).then(
+            (r) => r.json(),
+          );
+          if (
+            !refreshed.paymentAvailable ||
+            !refreshed.archiveAvailable ||
+            !refreshed.rails.solana_sol?.treasury ||
+            refreshed.rails.solana_sol.treasury !== railCfg.treasury
+          ) {
+            throw new Error("Solana checkout unavailable. Refresh before signing.");
           }
-          const lamports = Math.round(plan.priceSol * 1e9);
+          // Auto-update to the latest live SOL quote seamlessly if price ticked slightly
+          const livePriceSol = refreshed.plan.priceSol;
+          if (livePriceSol !== plan.priceSol) {
+            onRefresh();
+            if (Math.abs(livePriceSol - plan.priceSol) / Math.max(0.0001, plan.priceSol) > 0.05) {
+              throw new Error(
+                `SOL quote updated to ${livePriceSol} SOL (>5% move). Review the refreshed price and click Unlock again.`,
+              );
+            }
+          }
+          const lamports = Math.round(livePriceSol * 1e9);
           if (!Number.isSafeInteger(lamports) || lamports <= 0) throw new Error("Invalid SOL quote");
-          tx.add(SystemProgram.transfer({fromPubkey:payerPk,toPubkey:treasuryPk,lamports}));
-          setBusyStep(`Confirm ${plan.priceSol} SOL in ${chosen.name}…`);
+          tx.add(SystemProgram.transfer({ fromPubkey: payerPk, toPubkey: treasuryPk, lamports }));
+          setBusyStep(`Confirm ${livePriceSol} SOL in ${chosen.name}…`);
         } else {
           const mint = new PublicKey(status!.rails.solana_usdc.usdcMint);
-          const sender = getAssociatedTokenAddressSync(mint,payerPk);
-          const receiver = getAssociatedTokenAddressSync(mint,treasuryPk);
-          tx.add(createAssociatedTokenAccountIdempotentInstruction(payerPk,receiver,treasuryPk,mint))
-            .add(createTransferCheckedInstruction(sender,mint,receiver,payerPk,BigInt(plan.priceUsd)*1_000_000n,6));
+          const sender = getAssociatedTokenAddressSync(mint, payerPk);
+          const receiver = getAssociatedTokenAddressSync(mint, treasuryPk);
+          tx.add(
+            createAssociatedTokenAccountIdempotentInstruction(payerPk, receiver, treasuryPk, mint),
+          ).add(
+            createTransferCheckedInstruction(
+              sender,
+              mint,
+              receiver,
+              payerPk,
+              BigInt(plan.priceUsd) * 1_000_000n,
+              6,
+            ),
+          );
           setBusyStep(`Confirm ${plan.priceUsd} USDC in ${chosen.name}…`);
         }
         const signed = await provider.signTransaction(tx);
@@ -341,7 +400,10 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
       if (restoreInput.trim().startsWith("dzpro_")) {
         await verifyOnServerWithPolling({ action: "restore", backupKey: restoreInput.trim() }, false);
       } else if (manualTx.trim()) {
-        await verifyOnServerWithPolling({ action: "verify", rail: restoreRail, txHash: manualTx.trim() }, true);
+        await verifyOnServerWithPolling(
+          { action: "verify", rail: restoreRail, txHash: manualTx.trim() },
+          true,
+        );
       } else {
         throw new Error("Paste a Pass recovery key or payment transaction hash.");
       }
@@ -367,6 +429,7 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
   const isEvmRail = rail === "base_usdc" || rail === "arb_usdc";
   const activeWalletList = isEvmRail ? evmWallets : solWallets;
   const activeWalletId = isEvmRail ? selectedEvmId : selectedSolId;
+  const paymentsPaused = statusState === "ready" && !status?.paymentAvailable;
 
   return (
     <Dialog
@@ -378,18 +441,19 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
         <DialogContent className="relative w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-panel border border-white/15 shadow-2xl text-slate-100 focus:outline-none">
-
-          <div className="sticky top-0 z-10 bg-panel px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+          <div className="sticky top-0 z-10 bg-panel px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Radar className="w-5 h-5 text-action" />
               <DialogTitle className="font-display text-sm font-semibold text-white">
                 {status?.active || justActivated
                   ? "Deep Pass · Active"
-                  : `Deep Pass · $${plan.priceUsd}`}
+                  : paymentsPaused
+                    ? "Deep Pass"
+                    : `Deep Pass · $${plan.priceUsd}`}
               </DialogTitle>
             </div>
             <DialogClose
-              className="text-indigo-200/70 hover:text-white transition cursor-pointer"
+              className="modal-close-btn text-slate-300 hover:text-white hover:bg-white/[0.08] transition cursor-pointer"
               aria-label="Close Pass modal"
             >
               <X className="w-4 h-4" />
@@ -402,33 +466,48 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
               EVM or Solana archive scan. Standard scans remain free.
             </DialogDescription>
 
-            {!justActivated && (statusState !== "ready" || (!status?.active && !canBuy) || !status?.archiveAvailable) && (
-              <div className="rounded-xl bg-white/[0.035] border border-white/10 p-4 text-xs space-y-3">
-                <div role="status" className="space-y-1">
-                  <p className="font-semibold text-sm text-white">
-                    {statusState === "checking" ? "Checking Deep Pass…"
-                      : statusState === "failed" ? "Couldn’t check pass status"
-                      : status?.active ? "Archive service unavailable" : "New purchases paused"}
-                  </p>
-                  {statusState === "ready" && (
-                    <p className="text-slate-300 leading-relaxed">
-                      {!status?.active && (!status?.paymentAvailable || !supported) && "Payments are unavailable. "}
-                      {status?.archiveAvailable ? "Archive access is configured." : "The server has no archive connection."}
+            {!justActivated &&
+              (statusState !== "ready" || (!status?.active && !canBuy) || !status?.archiveAvailable) && (
+                <div className="rounded-xl bg-white/[0.035] border border-white/10 p-4 text-xs space-y-3">
+                  <div role="status" className="space-y-1">
+                    <p className="font-semibold text-sm text-white">
+                      {statusState === "checking"
+                        ? "Checking Deep Pass…"
+                        : statusState === "failed"
+                          ? "Couldn’t check pass status"
+                          : status?.active
+                            ? "Archive service temporarily unavailable"
+                            : "New pass purchases are paused"}
                     </p>
+                    {statusState === "ready" && (
+                      <p className="text-slate-300 leading-relaxed">
+                        {!status?.active && (!status?.paymentAvailable || !supported)
+                          ? "You can run unlimited Deep Research right now for free by connecting your own Alchemy or Helius RPC key."
+                          : "Use your own Alchemy or Helius RPC key to run Deep Research without waiting."}
+                      </p>
+                    )}
+                  </div>
+                  {statusState !== "checking" && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="rounded-lg h-9 px-3.5 bg-action hover:bg-action-hover text-slate-950 font-semibold cursor-pointer"
+                        onClick={onOpenRpc}
+                      >
+                        Use my own RPC
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded-lg h-9 px-3.5 bg-white/10 hover:bg-white/15 text-slate-100 cursor-pointer"
+                        onClick={onRefresh}
+                      >
+                        Check again
+                      </button>
+                    </div>
                   )}
                 </div>
-                {statusState !== "checking" && (
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className="rounded-lg h-9 px-3 bg-action text-black font-semibold" onClick={onRefresh}>
-                      Check again
-                    </button>
-                    <button type="button" className="rounded-lg h-9 px-3 bg-white/10 hover:bg-white/15" onClick={onOpenRpc}>
-                      Use my own RPC
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+
             <details className="rounded-lg border border-white/10 p-3 text-xs text-slate-300">
               <summary className="cursor-pointer font-medium text-white">What the pass covers</summary>
               <p className="flex gap-2 mt-3 leading-relaxed">
@@ -439,7 +518,9 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
               <p className="flex gap-2 mt-3 leading-relaxed">
                 <Layers className="size-4 shrink-0 text-action" />
                 Batch scans of up to {plan.proMaxWallets} addresses across seven ecosystems.
-                {status?.aiAvailable ? " Optional DeepSeek analysis uses transaction samples and contract data." : " Includes a rule-based recovery plan."}
+                {status?.aiAvailable
+                  ? " Optional DeepSeek analysis uses transaction samples and contract data."
+                  : " Includes a rule-based recovery plan."}
               </p>
             </details>
 
@@ -465,7 +546,7 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
                 )}
                 {savedBackupKey && (
                   <div className="pt-2 border-t border-emerald-500/20 space-y-1.5">
-                    <div className="text-[10px] text-amber-200/90">
+                    <div className="text-[11px] text-amber-200/90">
                       Save your cross-device recovery key (shown once per session):
                     </div>
                     <div className="flex items-center gap-2">
@@ -500,84 +581,96 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
               <>
                 {canBuy && (
                   <>
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-mono text-indigo-100/82">
-                    Choose payment method
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                    {(
-                      [
-                        ["base_usdc", "Base", `${plan.priceUsd} USDC`],
-                        ["arb_usdc", "Arbitrum", `${plan.priceUsd} USDC`],
-                        ["solana_usdc", "Solana", `${plan.priceUsd} USDC`],
-                        ["solana_sol", "Solana", `${plan.priceSol} SOL`],
-                      ] as const
-                    ).map(([id, net, amt]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        disabled={busy || !status?.rails?.[id]?.treasury}
-                        onClick={() => {
-                          setRail(id);
-                          if (!manualTx) setRestoreRail(id);
-                          setError("");
-                        }}
-                        className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
-                          rail === id
-                            ? "border-emerald-400/60 bg-emerald-500/10 text-white"
-                            : "border-white/[0.08] bg-white/[0.02] text-indigo-100/82 hover:text-white"
-                        }`}
-                      >
-                        <div className="text-[10px] text-indigo-200/70">Pay via {net}</div>
-                        <div className="font-semibold text-emerald-400 mt-0.5">{amt}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-mono text-indigo-100/82">
+                        Choose payment method
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                        {(
+                          [
+                            ["base_usdc", "Base", `${plan.priceUsd} USDC`],
+                            ["arb_usdc", "Arbitrum", `${plan.priceUsd} USDC`],
+                            ["solana_usdc", "Solana", `${plan.priceUsd} USDC`],
+                            ["solana_sol", "Solana", `${plan.priceSol} SOL`],
+                          ] as const
+                        ).map(([id, net, amt]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={busy || !status?.rails?.[id]?.treasury}
+                            onClick={() => {
+                              setRail(id);
+                              if (!manualTx) setRestoreRail(id);
+                              setError("");
+                            }}
+                            className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                              rail === id
+                                ? "border-emerald-400/60 bg-emerald-500/10 text-white"
+                                : "border-white/[0.08] bg-white/[0.02] text-indigo-100/82 hover:text-white"
+                            }`}
+                          >
+                            <div className="text-[10px] text-slate-300/75">Pay via {net}</div>
+                            <div className="font-semibold text-emerald-400 mt-0.5">{amt}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                {/* Multi-wallet selector when user has 2+ browser extensions installed */}
-                {activeWalletList.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                    <span className="text-indigo-200/70">Wallet:</span>
-                    {activeWalletList.map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => (isEvmRail ? setSelectedEvmId(w.id) : setSelectedSolId(w.id))}
-                        className={`px-2 py-0.5 rounded border transition cursor-pointer ${
-                          activeWalletId === w.id
-                            ? "border-cyan-400/60 bg-cyan-400/15 text-white"
-                            : "border-white/[0.08] bg-white/[0.02] text-indigo-200/75 hover:text-white"
-                        }`}
-                      >
-                        {w.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                    {activeWalletList.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                        <span className="text-slate-300/80">Wallet:</span>
+                        {activeWalletList.map((w) => (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() =>
+                              isEvmRail ? setSelectedEvmId(w.id) : setSelectedSolId(w.id)
+                            }
+                            className={`px-2 py-0.5 rounded border transition cursor-pointer ${
+                              activeWalletId === w.id
+                                ? "border-cyan-400/60 bg-cyan-400/15 text-white"
+                                : "border-white/[0.08] bg-white/[0.02] text-indigo-200/75 hover:text-white"
+                            }`}
+                          >
+                            {w.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
-                <button
-                  type="button"
-                  disabled={busy || !status?.paymentAvailable || !status?.archiveAvailable || !status?.rails?.[rail]?.treasury}
-                  onClick={handlePayWithWallet}
-                  className="w-full h-10 rounded-lg bg-white hover:bg-cyan-50 disabled:opacity-45 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  {busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Wallet className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {busy
-                      ? busyStep || "Confirming on-chain…"
-                      : rail === "solana_sol" ? `Unlock pass · ${plan.priceSol} SOL` : `Unlock pass · ${plan.priceUsd} USDC (${
-                          rail === "base_usdc" ? "Base" : rail === "arb_usdc" ? "Arbitrum" : "Solana"
-                        })`}
-                  </span>
-                </button>
-
+                    <button
+                      type="button"
+                      disabled={
+                        busy ||
+                        !status?.paymentAvailable ||
+                        !status?.archiveAvailable ||
+                        !status?.rails?.[rail]?.treasury
+                      }
+                      onClick={handlePayWithWallet}
+                      className="w-full h-10 rounded-lg bg-white hover:bg-cyan-50 disabled:opacity-45 text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      {busy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Wallet className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {busy
+                          ? busyStep || "Confirming on-chain…"
+                          : rail === "solana_sol"
+                            ? `Unlock pass · ${plan.priceSol} SOL`
+                            : `Unlock pass · ${plan.priceUsd} USDC (${
+                                rail === "base_usdc"
+                                  ? "Base"
+                                  : rail === "arb_usdc"
+                                    ? "Arbitrum"
+                                    : "Solana"
+                              })`}
+                      </span>
+                    </button>
                   </>
                 )}
+
                 {status?.sandboxAvailable && (
                   <button
                     type="button"
@@ -592,8 +685,9 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
                 <div className="pt-0.5">
                   <button
                     type="button"
+                    aria-expanded={showRestore}
                     onClick={() => setShowRestore((v) => !v)}
-                    className="text-[11px] font-mono text-indigo-200/70 hover:text-cyan-200 underline underline-offset-4 cursor-pointer"
+                    className="text-xs font-mono text-slate-300 hover:text-white underline underline-offset-4 cursor-pointer"
                   >
                     {showRestore ? "Hide restore" : "Restore a pass or verify a payment"}
                   </button>
@@ -605,11 +699,14 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
                         value={restoreInput}
                         onChange={(e) => setRestoreInput(e.target.value)}
                         placeholder="Pass recovery key (dzpro_...)"
-                        className="w-full h-8 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
+                        className="w-full h-9 px-3 rounded-lg bg-canvas border border-white/[0.12] text-xs font-mono text-slate-50 placeholder:text-slate-400 focus:outline-none focus:border-white/30"
                       />
-                      <select aria-label="Original payment method" value={restoreRail}
+                      <select
+                        aria-label="Original payment method"
+                        value={restoreRail}
                         onChange={(e) => setRestoreRail(e.target.value as RailId)}
-                        className="h-9 w-full bg-canvas rounded-lg px-2 text-xs">
+                        className="h-9 w-full bg-canvas border border-white/[0.12] rounded-lg px-3 text-xs text-slate-100 focus:outline-none focus:border-white/30"
+                      >
                         <option value="base_usdc">Base · USDC</option>
                         <option value="arb_usdc">Arbitrum · USDC</option>
                         <option value="solana_usdc">Solana · USDC</option>
@@ -620,13 +717,13 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
                         value={manualTx}
                         onChange={(e) => setManualTx(e.target.value)}
                         placeholder="Or paste payment txHash (0x... / Solana sig)"
-                        className="w-full h-8 px-3 rounded-lg bg-canvas border border-white/[0.1] text-xs font-mono text-slate-50 placeholder:text-indigo-300/50"
+                        className="w-full h-9 px-3 rounded-lg bg-canvas border border-white/[0.12] text-xs font-mono text-slate-50 placeholder:text-slate-400 focus:outline-none focus:border-white/30"
                       />
                       <button
                         type="button"
                         disabled={busy || (!restoreInput.trim() && !manualTx.trim())}
                         onClick={handleRestoreOrVerifyManual}
-                        className="h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-35 text-xs text-slate-100 cursor-pointer"
+                        className="h-9 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-35 text-xs text-slate-100 cursor-pointer"
                       >
                         Verify &amp; Activate
                       </button>
@@ -636,7 +733,7 @@ export function ProPassModal({ open, onClose, status, statusState, onRefresh, on
               </>
             )}
 
-            {error && <p className="text-[11px] font-mono text-rose-400">{error}</p>}
+            {error && <p className="text-xs font-mono text-rose-400">{error}</p>}
           </div>
         </DialogContent>
       </DialogViewport>
