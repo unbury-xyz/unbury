@@ -303,9 +303,16 @@ test("Deep Pass 24h recovery, renewal policy, SOL quote grace cache, and paid re
   assert.deepEqual(cached, { totalUsd: 123.45 });
 });
 
-test("Blast keyless RPC skips dead public endpoints while Alchemy key enables Blast", () => {
-  assert.deepEqual(getEvmRpcUrls(81457), []);
-  const withKey = getEvmRpcUrls(81457, "demo-alchemy-key-123456");
-  assert.equal(withKey.length > 0, true);
-  assert.match(withKey[0]!, /blast-mainnet\.g\.alchemy\.com/);
+test("Blast RPC uses live public endpoint and avoids dead rpc.blast.io / blast-mainnet Alchemy host", () => {
+  const urls = getEvmRpcUrls(81457, "demo-alchemy-key-123456");
+  assert.equal(urls.length > 0, true);
+  assert.equal(urls[0], "https://blast.api.pocket.network");
+  assert.equal(urls.some((u) => /rpc\.blast\.io|blast-mainnet\.g\.alchemy\.com/.test(u)), false);
+});
+
+test("Sui GraphQL balance query omits coinMetadata to stay under Sui 21-query backing-store limit", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const suiSrc = readFileSync(resolve(process.cwd(), "src/lib/scanners/sui.ts"), "utf8");
+  assert.equal(suiSrc.includes("coinMetadata {"), false);
 });

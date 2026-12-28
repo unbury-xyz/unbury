@@ -399,7 +399,7 @@ const EVM_ARCHAEOLOGY_CHAINS = [
     key: "blast",
     chainId: 81457,
     name: "Blast",
-    alchemyNet: "blast-mainnet",
+    alchemyNet: "",
     blockscout: "https://blast.blockscout.com",
     explorerAddr: "https://blastscan.io/address/",
   },

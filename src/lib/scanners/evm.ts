@@ -454,7 +454,7 @@ export async function scanViaRabbyApi(address: string): Promise<{
 
   const fallbackChains: Array<{ chain: RabbyChainItem; known?: EvmChainConfig }> = [];
   const CONCURRENCY = 2;
-  let tokenListThrottled = false;
+  let tokenListFailures = 0;
 
   for (let i = 0; i < detailedChains.length; i += CONCURRENCY) {
     const slice = detailedChains.slice(i, i + CONCURRENCY);
@@ -465,18 +465,18 @@ export async function scanViaRabbyApi(address: string): Promise<{
         if (hit && Date.now() - hit.ts < RABBY_CACHE_TTL_MS) {
           return { chain: c, tokens: hit.data };
         }
-        if (tokenListThrottled) {
+        if (tokenListFailures >= 2) {
           return { chain: c, tokens: null };
         }
         const list = await rabbyFetch<RabbyTokenItem[]>(
           `https://api.rabby.io/v1/user/token_list?id=${encodeURIComponent(addr)}&chain_id=${encodeURIComponent(c.id)}&is_all=false`,
-          4500,
-          0,
+          5000,
+          1,
         );
         if (Array.isArray(list)) {
           setBoundedCache(rabbyTokenListCache, tokKey, { ts: Date.now(), data: list }, 1500);
         } else {
-          tokenListThrottled = true;
+          tokenListFailures += 1;
         }
         return { chain: c, tokens: list };
       }),

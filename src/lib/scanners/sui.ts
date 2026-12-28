@@ -104,7 +104,6 @@ async function fetchSuiViaGraphql(address: string, errors: string[]): Promise<Su
             nodes {
               coinType { repr }
               totalBalance
-              coinMetadata { decimals symbol }
             }
           }
           objects(first: 30, filter: { type: "0x3::staking_pool::StakedSui" }) {
@@ -160,7 +159,7 @@ async function fetchSuiViaGraphql(address: string, errors: string[]): Promise<Su
               address(address: $addr) {
                 balances(first: 40, after: $cursor) {
                   pageInfo { hasNextPage endCursor }
-                  nodes { coinType { repr } totalBalance coinMetadata { decimals symbol } }
+                  nodes { coinType { repr } totalBalance }
                 }
               }
             }`,
