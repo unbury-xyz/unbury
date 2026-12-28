@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Clock, Copy, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, Clock, Copy, RefreshCw } from "lucide-react";
 import { encodeFunctionData, erc20Abi, formatEther, formatUnits, getAddress } from "viem";
 import { shortAddr } from "@/lib/address";
 import { cashAssets, cashNetworks, checkDeposit, prepareDeposit, sendDeposit } from "@/lib/cash-out";
@@ -13,7 +13,7 @@ import {
 } from "@/lib/wallets/evm-connector";
 
 const field =
-  "w-full mt-1 bg-canvas text-white rounded-lg px-3 py-2.5 border border-white/15 focus:border-sky-300 focus:outline-none";
+  "w-full mt-1 bg-canvas text-white rounded-lg px-3 py-2.5 border border-white/15 focus:border-action focus:outline-none";
 const button =
   "rounded-lg bg-action px-4 py-2.5 font-semibold text-slate-950 disabled:opacity-40 hover:bg-action-hover cursor-pointer";
 
@@ -48,6 +48,7 @@ export function CashOut() {
   const [error, setError] = useState("");
   const [hash, setHash] = useState("");
   const [copiedContract, setCopiedContract] = useState(false);
+  const [copiedRecipient, setCopiedRecipient] = useState(false);
 
   // Live connected wallet balance state
   const [liveBalance, setLiveBalance] = useState<bigint | null>(null);
@@ -171,6 +172,18 @@ export function CashOut() {
     }
   }
 
+  async function copyRecipient(addr = recipient) {
+    const clean = addr.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedRecipient(true);
+      setTimeout(() => setCopiedRecipient(false), 1800);
+    } catch {
+      // ignore
+    }
+  }
+
   async function run(work: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -224,9 +237,34 @@ export function CashOut() {
             </button>
           ))}
           {!wallets.length && (
-            <p className="text-slate-300">
-              Open this page with an EVM browser wallet (Rabby or MetaMask) to check your balance and gas.
-            </p>
+            <div className="w-full rounded-xl bg-canvas border border-white/[0.08] p-3.5 text-xs text-slate-300 space-y-2">
+              <p>
+                No EVM browser wallet detected. Install a wallet to check your balance and gas:
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="https://rabby.io"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] hover:border-action/50 text-slate-100 font-medium inline-flex items-center gap-1 transition"
+                >
+                  <span>Rabby</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+                <a
+                  href="https://metamask.io"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] hover:border-action/50 text-slate-100 font-medium inline-flex items-center gap-1 transition"
+                >
+                  <span>MetaMask</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                On mobile? Open Unbury inside your wallet&apos;s built-in browser.
+              </p>
+            </div>
           )}
         </div>
       ) : (
@@ -366,13 +404,35 @@ export function CashOut() {
         </div>
         <label className="col-span-2">
           Your exchange deposit address
-          <input
-            autoComplete="off"
-            className={field + " font-mono"}
-            value={recipient}
-            onChange={(e) => setRecipient(e.target.value)}
-            placeholder="0x…"
-          />
+          <div className="flex items-center gap-2 mt-1">
+            <input
+              autoComplete="off"
+              className="flex-1 min-w-0 bg-canvas text-white rounded-lg px-3 py-2.5 border border-white/15 focus:border-action focus:outline-none font-mono"
+              value={recipient}
+              onChange={(e) => setRecipient(e.target.value)}
+              placeholder="0x…"
+            />
+            <button
+              type="button"
+              onClick={() => copyRecipient()}
+              disabled={!recipient.trim()}
+              aria-label="Copy exchange deposit address"
+              title="Copy entered deposit address"
+              className="h-[42px] px-3 rounded-lg bg-canvas border border-white/15 hover:border-action/50 hover:bg-white/[0.06] disabled:opacity-40 text-xs text-slate-200 hover:text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+            >
+              {copiedRecipient ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
         </label>
         <label>
           <span className="flex items-center justify-between gap-2">
@@ -419,11 +479,19 @@ export function CashOut() {
         </label>
       </fieldset>
 
-      <p className="text-xs text-amber-200/90 leading-relaxed">
-        Copy the minimum and verify the exact network on the exchange&apos;s deposit page. This list
-        shows wallet capabilities. Exchange support, deposit status, and address ownership are not
-        verified automatically.
-      </p>
+      {/* Prominent network & deposit minimum warning directly above the primary CTA */}
+      <div
+        role="note"
+        className="rounded-xl border border-amber-400/35 bg-amber-500/[0.08] px-3.5 py-3 flex items-start gap-2.5 text-xs text-amber-200 leading-relaxed"
+      >
+        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <span>
+          <strong className="text-amber-100">Verify network &amp; minimum before sending:</strong>{" "}
+          Match the exact deposit network ({chain.name}) and minimum on {exchange}&apos;s deposit
+          page. Exchange support, deposit status, and address ownership are not verified
+          automatically.
+        </span>
+      </div>
 
       {hash ? (
         <div className="space-y-3">
@@ -459,16 +527,39 @@ export function CashOut() {
               <span>
                 {previewSecondsLeft > 0
                   ? `Estimate valid for ${previewSecondsLeft}s`
-                  : "Estimate expired — refresh"}
+                  : "Estimate expired (60s)"}
               </span>
             </span>
           </div>
-          <p className="font-mono text-xs break-all text-slate-200">{preview.to}</p>
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-canvas border border-white/[0.08] px-3 py-2">
+            <p className="font-mono text-xs break-all text-slate-200">{preview.to}</p>
+            <button
+              type="button"
+              onClick={() => copyRecipient(preview.to)}
+              aria-label="Copy recipient deposit address"
+              title="Copy recipient address"
+              className="w-7 h-7 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              {copiedRecipient ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
           <p className="text-xs text-slate-300">
             Network fee ≈ {formatEther(preview.gas)} {chain.nativeSymbol} · Balance required for gas
-            with buffer {formatEther(preview.reserve)} {chain.nativeSymbol}. L2 data fees can vary. No
-            app fee.
+            with buffer {formatEther(preview.reserve)} {chain.nativeSymbol}. L2 data fees can vary.
+            0% Unbury fee · Network gas still applies.
           </p>
+          {previewSecondsLeft === 0 && (
+            <p
+              role="status"
+              className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs font-mono text-amber-200"
+            >
+              Estimate expired (60s) — click Check deposit &amp; gas to refresh
+            </p>
+          )}
           <label className="flex gap-2 items-start text-xs text-slate-200 cursor-pointer">
             <input
               type="checkbox"
@@ -508,9 +599,9 @@ export function CashOut() {
                     setPreview(await checkDeposit(wallet!.provider, input));
                   })
                 }
-                className="rounded-lg px-3.5 py-2.5 bg-white/10 hover:bg-white/15 text-xs font-medium text-white cursor-pointer"
+                className={button}
               >
-                Refresh estimate
+                {busy ? "Checking…" : "Check deposit & gas"}
               </button>
             )}
           </div>

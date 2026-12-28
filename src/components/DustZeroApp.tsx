@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -32,21 +33,59 @@ import {
 } from "./ChainIcons";
 import { FeeTransparencyModal } from "./FeeTransparencyModal";
 import { HeaderNav, type AppTab } from "./HeaderNav";
-import { LocalFarmSection } from "./LocalFarmSection";
 import { ProPassModal, type ProStatusData } from "./ProPassModal";
 import { RecoveryAdvisorCard } from "./RecoveryAdvisorCard";
 import { RpcSettingsModal } from "./RpcSettingsModal";
 import { ScanResultsView, type EcoTab } from "./ScanResultsView";
 import { ScanTelemetryStage, type TelemetryJob } from "./ScanTelemetryStage";
 import { ScanHistory } from "./ScanHistory";
-import { CashOut } from "./CashOut";
-import { SweepWorkspace } from "./SweepWorkspace";
 import { TreasureCard } from "./TreasureCard";
 import { TurnstileGuard } from "./TurnstileGuard";
 
 import { mergeSummaries } from "@/lib/recovery";
 import { persistJob, restoreJob, retryJob, type ScanJob } from "@/lib/scan-session";
 import { Coverage } from "./Coverage";
+
+function WorkspaceSkeleton({ label }: { label: string }) {
+  return (
+    <div
+      className="dz-surface rounded-2xl p-6 space-y-4 animate-pulse"
+      role="status"
+      aria-busy="true"
+      aria-label={label}
+    >
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-2">
+          <div className="h-5 w-44 rounded bg-white/[0.07]" />
+          <div className="h-3 w-72 max-w-full rounded bg-white/[0.04]" />
+        </div>
+        <div className="h-8 w-36 rounded-lg bg-white/[0.06]" />
+      </div>
+      <div className="h-44 rounded-xl bg-canvas border border-white/[0.06]" />
+    </div>
+  );
+}
+
+const SweepWorkspace = dynamic(
+  () => import("./SweepWorkspace").then((m) => m.SweepWorkspace),
+  {
+    ssr: false,
+    loading: () => <WorkspaceSkeleton label="Loading wallet workspace" />,
+  },
+);
+
+const CashOut = dynamic(() => import("./CashOut").then((m) => m.CashOut), {
+  ssr: false,
+  loading: () => <WorkspaceSkeleton label="Loading exchange deposit workspace" />,
+});
+
+const LocalFarmSection = dynamic(
+  () => import("./LocalFarmSection").then((m) => m.LocalFarmSection),
+  {
+    ssr: false,
+    loading: () => <WorkspaceSkeleton label="Loading local batch workspace" />,
+  },
+);
 
 const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
@@ -72,6 +111,10 @@ export function DustZeroApp() {
   const [scanning, setScanning] = useState(false);
   const [scanCount, setScanCount] = useState(0);
   const [scanStartedAt, setScanStartedAt] = useState(0);
+  const [scanWave, setScanWave] = useState<{ current: number; total: number }>({
+    current: 1,
+    total: 1,
+  });
   const [telemetryJobs, setTelemetryJobs] = useState<TelemetryJob[]>([]);
   const [scanError, setScanError] = useState("");
   const [scanNeedsUpgrade, setScanNeedsUpgrade] = useState(false);
@@ -96,7 +139,9 @@ export function DustZeroApp() {
   const [statusState, setStatusState] = useState<"checking" | "ready" | "failed">("checking");
   const statusRequest = useRef<AbortController | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
-  const footerDetailsRef = useRef<HTMLDetailsElement>(null);
+  const footerDetailsRef = useRef<HTMLDivElement>(null);
+  const footerScanDetailsRef = useRef<HTMLDetailsElement>(null);
+  const footerPrivacyDetailsRef = useRef<HTMLDetailsElement>(null);
 
   const refreshProStatus = useCallback(async () => {
     statusRequest.current?.abort();
@@ -157,17 +202,21 @@ export function DustZeroApp() {
       .catch(() => {});
   }, []);
 
-  // Outside-click + Escape handler for footer "What we scan" <details> popover
+  // Outside-click + Escape handler for footer <details> popovers ("What we scan" & "Privacy & support")
   useEffect(() => {
+    const closeFooterPopovers = () => {
+      if (footerScanDetailsRef.current?.open) footerScanDetailsRef.current.open = false;
+      if (footerPrivacyDetailsRef.current?.open) footerPrivacyDetailsRef.current.open = false;
+    };
     const onPointerDown = (e: PointerEvent) => {
       const el = footerDetailsRef.current;
-      if (el?.open && e.target instanceof Node && !el.contains(e.target)) {
-        el.open = false;
+      if (el && e.target instanceof Node && !el.contains(e.target)) {
+        closeFooterPopovers();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && footerDetailsRef.current?.open) {
-        footerDetailsRef.current.open = false;
+      if (e.key === "Escape") {
+        closeFooterPopovers();
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -307,25 +356,35 @@ export function DustZeroApp() {
     const ac = new AbortController();
     scanAbortRef.current = ac;
 
+    const countByEco = (addrs: ReturnType<typeof parsePublicAddressList>["addresses"]) => {
+      const hexC = addrs.filter((a) => a.ecosystem === "hex64").length;
+      return {
+        evm: addrs.filter((a) => a.ecosystem === "evm").length,
+        solana: addrs.filter((a) => a.ecosystem === "solana").length,
+        bitcoin: addrs.filter((a) => a.ecosystem === "bitcoin").length,
+        starknet: addrs.filter((a) => a.ecosystem === "starknet").length + hexC,
+        sui: addrs.filter((a) => a.ecosystem === "sui").length + hexC,
+        aptos: addrs.filter((a) => a.ecosystem === "aptos").length + hexC,
+        cosmos: addrs.filter((a) => a.ecosystem === "cosmos").length,
+      } as Record<string, number>;
+    };
+
+    const totalEcoCounts = countByEco(check.addresses);
     const initialJobs: TelemetryJob[] = [];
-    const evmC = check.addresses.filter((a) => a.ecosystem === "evm").length;
-    const solC = check.addresses.filter((a) => a.ecosystem === "solana").length;
-    const btcC = check.addresses.filter((a) => a.ecosystem === "bitcoin").length;
-    const hexC = check.addresses.filter((a) => a.ecosystem === "hex64").length;
-    const snC = check.addresses.filter((a) => a.ecosystem === "starknet").length + hexC;
-    const suiC = check.addresses.filter((a) => a.ecosystem === "sui").length + hexC;
-    const aptC = check.addresses.filter((a) => a.ecosystem === "aptos").length + hexC;
-    const cosC = check.addresses.filter((a) => a.ecosystem === "cosmos").length;
-    if (evmC) initialJobs.push({ key: "evm", label: "EVM 100+ & DeFi", count: evmC, status: "probing" });
-    if (solC)
-      initialJobs.push({ key: "solana", label: "Solana Rent & PDAs", count: solC, status: "probing" });
-    if (btcC)
-      initialJobs.push({ key: "bitcoin", label: "Bitcoin UTXOs", count: btcC, status: "probing" });
-    if (snC)
-      initialJobs.push({ key: "starknet", label: "Starknet DeFi", count: snC, status: "probing" });
-    if (suiC) initialJobs.push({ key: "sui", label: "Sui GraphQL", count: suiC, status: "probing" });
-    if (aptC) initialJobs.push({ key: "aptos", label: "Aptos Coins", count: aptC, status: "probing" });
-    if (cosC) initialJobs.push({ key: "cosmos", label: "Cosmos IBC", count: cosC, status: "probing" });
+    if (totalEcoCounts.evm)
+      initialJobs.push({ key: "evm", label: "EVM 100+ & DeFi", count: totalEcoCounts.evm, doneCount: 0, status: "probing" });
+    if (totalEcoCounts.solana)
+      initialJobs.push({ key: "solana", label: "Solana Rent & PDAs", count: totalEcoCounts.solana, doneCount: 0, status: "probing" });
+    if (totalEcoCounts.bitcoin)
+      initialJobs.push({ key: "bitcoin", label: "Bitcoin UTXOs", count: totalEcoCounts.bitcoin, doneCount: 0, status: "probing" });
+    if (totalEcoCounts.starknet)
+      initialJobs.push({ key: "starknet", label: "Starknet DeFi", count: totalEcoCounts.starknet, doneCount: 0, status: "probing" });
+    if (totalEcoCounts.sui)
+      initialJobs.push({ key: "sui", label: "Sui GraphQL", count: totalEcoCounts.sui, doneCount: 0, status: "probing" });
+    if (totalEcoCounts.aptos)
+      initialJobs.push({ key: "aptos", label: "Aptos Coins", count: totalEcoCounts.aptos, doneCount: 0, status: "probing" });
+    if (totalEcoCounts.cosmos)
+      initialJobs.push({ key: "cosmos", label: "Cosmos IBC", count: totalEcoCounts.cosmos, doneCount: 0, status: "probing" });
 
     setScanError("");
     setScanNeedsUpgrade(false);
@@ -333,6 +392,7 @@ export function DustZeroApp() {
     setTelemetryJobs(initialJobs);
     setScanCount(check.addresses.length);
     setScanStartedAt(Date.now());
+    setScanWave({ current: 1, total: 1 });
     setScanning(true);
 
     const addrStrings = check.addresses.map((a) => a.raw);
@@ -363,14 +423,23 @@ export function DustZeroApp() {
           : 10
         : Math.min(useDeep ? 5 : 10, proStatus?.plan.freeMaxWallets || 5);
       const waves: string[] = [];
-      for (let i = 0; i < addrStrings.length; i += size)
-        waves.push(addrStrings.slice(i, i + size).join("\n"));
+      const waveCounts: Array<Record<string, number>> = [];
+      for (let i = 0; i < addrStrings.length; i += size) {
+        const chunkText = addrStrings.slice(i, i + size).join("\n");
+        waves.push(chunkText);
+        waveCounts.push(countByEco(parsePublicAddressList(chunkText).addresses));
+      }
+      setScanWave({ current: 1, total: waves.length });
+
+      const cumulativeDoneByEco: Record<string, number> = {};
 
       for (let wIdx = 0; wIdx < waves.length; wIdx++) {
         if (ac.signal.aborted) {
           abortedByUser = true;
           break;
         }
+        setScanWave({ current: wIdx + 1, total: waves.length });
+        const waveSeenKeys = new Set<string>();
         const res = await fetch("/api/scan/stream", {
           method: "POST",
           signal: ac.signal,
@@ -428,27 +497,37 @@ export function DustZeroApp() {
               };
 
               if (evt.type === "start" && Array.isArray(evt.jobs) && waves.length === 1) {
-                setTelemetryJobs(evt.jobs.map((j) => ({ ...j, status: "probing" as const })));
+                setTelemetryJobs(
+                  evt.jobs.map((j) => ({ ...j, doneCount: 0, status: "probing" as const })),
+                );
               } else if (evt.type === "progress" && evt.key) {
-                const isLastWave = wIdx === waves.length - 1;
+                const key = evt.key;
+                const increment = waveSeenKeys.has(key) ? 0 : waveCounts[wIdx]?.[key] || 0;
+                waveSeenKeys.add(key);
+                if (increment > 0) {
+                  cumulativeDoneByEco[key] = (cumulativeDoneByEco[key] || 0) + increment;
+                }
+                const doneSoFar = cumulativeDoneByEco[key] || 0;
                 setTelemetryJobs((prev) =>
-                  prev.map((j) =>
-                    j.key === evt.key
-                      ? {
-                          ...j,
-                          status: isLastWave ? "done" : "probing",
-                          foundUsd:
-                            waves.length === 1
-                              ? (evt.foundUsd ?? 0)
-                              : (j.foundUsd || 0) + (evt.foundUsd ?? 0),
-                          detail:
-                            waves.length === 1
-                              ? evt.detail
-                              : `Batch ${wIdx + 1}/${waves.length} · ${evt.detail || "synced"}`,
-                          elapsedMs: evt.elapsedMs,
-                        }
-                      : j,
-                  ),
+                  prev.map((j) => {
+                    if (j.key !== key) return j;
+                    const nextDone = Math.min(j.count, Math.max(j.doneCount || 0, doneSoFar));
+                    const isJobDone = waves.length === 1 || nextDone >= j.count;
+                    return {
+                      ...j,
+                      doneCount: isJobDone ? j.count : nextDone,
+                      status: isJobDone ? "done" : "probing",
+                      foundUsd:
+                        waves.length === 1
+                          ? (evt.foundUsd ?? 0)
+                          : (j.foundUsd || 0) + (evt.foundUsd ?? 0),
+                      detail:
+                        waves.length === 1
+                          ? evt.detail
+                          : `Batch ${wIdx + 1}/${waves.length} · ${nextDone}/${j.count} done${evt.detail ? ` · ${evt.detail}` : ""}`,
+                      elapsedMs: evt.elapsedMs,
+                    };
+                  }),
                 );
               } else if (evt.type === "complete" && evt.summary) {
                 waveSummary = evt.summary;
@@ -462,6 +541,30 @@ export function DustZeroApp() {
         }
 
         if (waveSummary) {
+          // Ensure every eco completed in this wave advances its doneCount & status immediately
+          for (const [k, cnt] of Object.entries(waveCounts[wIdx] || {})) {
+            if (cnt > 0 && !waveSeenKeys.has(k)) {
+              cumulativeDoneByEco[k] = (cumulativeDoneByEco[k] || 0) + cnt;
+            }
+          }
+          setTelemetryJobs((prev) =>
+            prev.map((j) => {
+              const doneSoFar = Math.min(j.count, Math.max(j.doneCount || 0, cumulativeDoneByEco[j.key] || 0));
+              const isJobDone = wIdx === waves.length - 1 || doneSoFar >= j.count;
+              if (doneSoFar === (j.doneCount || 0) && j.status === (isJobDone ? "done" : "probing")) {
+                return j;
+              }
+              return {
+                ...j,
+                doneCount: isJobDone ? j.count : doneSoFar,
+                status: isJobDone ? "done" : "probing",
+                detail:
+                  waves.length > 1 && !j.detail
+                    ? `Batch ${wIdx + 1}/${waves.length} · ${doneSoFar}/${j.count} done`
+                    : j.detail,
+              };
+            }),
+          );
           waveSummaries.push(waveSummary);
           checkpoint(addrStrings.slice((wIdx + 1) * size));
           if (wIdx === waves.length - 1) setLastJob({ ...job, remaining: [], results: [] });
@@ -650,6 +753,8 @@ export function DustZeroApp() {
                     totalAddresses={scanCount}
                     deepResearch={deepHistory}
                     startedAt={scanStartedAt}
+                    waveIndex={scanWave.current}
+                    totalWaves={scanWave.total}
                     onCancel={cancelScan}
                   />
                 ) : (
@@ -854,6 +959,8 @@ export function DustZeroApp() {
             />
             <TreasureCard
               summary={summary}
+              onNewScan={() => startEditing("")}
+              onOpenHistory={() => setHistoryOpen(true)}
               onClaimHidden={() => {
                 const evmClaimWallet = summary.evm.find(
                   (e) =>
@@ -902,6 +1009,15 @@ export function DustZeroApp() {
             {summary.recoveryReport && (
               <RecoveryAdvisorCard
                 report={summary.recoveryReport}
+                walletAddresses={[
+                  ...summary.evm.map((x) => `evm:${x.address.toLowerCase()}`),
+                  ...summary.solana.map((x) => `sol:${x.address}`),
+                  ...summary.bitcoin.map((x) => `btc:${x.address.toLowerCase()}`),
+                  ...summary.starknet.map((x) => `strk:${x.address.toLowerCase()}`),
+                  ...summary.sui.map((x) => `sui:${x.address.toLowerCase()}`),
+                  ...summary.aptos.map((x) => `apt:${x.address.toLowerCase()}`),
+                  ...summary.cosmos.map((x) => `cos:${x.address.toLowerCase()}`),
+                ]}
                 isProActive={Boolean(proStatus?.active)}
                 paymentAvailable={paymentAvailable}
                 onOpenProModal={() => setProModalOpen(true)}
@@ -996,7 +1112,7 @@ export function DustZeroApp() {
       </main>
 
       <footer className="wrap site-footer">
-        <div className="footer-links">
+        <div className="footer-links" ref={footerDetailsRef}>
           <a
             href={process.env.NEXT_PUBLIC_GITHUB_URL || "https://github.com/unbury-xyz/unbury"}
             target="_blank"
@@ -1007,7 +1123,14 @@ export function DustZeroApp() {
           <button type="button" onClick={() => setFeeModalOpen(true)}>
             Fee schedule
           </button>
-          <details ref={footerDetailsRef}>
+          <details
+            ref={footerScanDetailsRef}
+            onToggle={(e) => {
+              if (e.currentTarget.open && footerPrivacyDetailsRef.current?.open) {
+                footerPrivacyDetailsRef.current.open = false;
+              }
+            }}
+          >
             <summary>
               What we scan <ChevronDown size={14} />
             </summary>
@@ -1023,6 +1146,42 @@ export function DustZeroApp() {
               <p>
                 <strong>NFTs &amp; bids</strong>OpenSea offers, Blur bidding pools and Magic Eden
                 escrows.
+              </p>
+            </div>
+          </details>
+          <details
+            ref={footerPrivacyDetailsRef}
+            onToggle={(e) => {
+              if (e.currentTarget.open && footerScanDetailsRef.current?.open) {
+                footerScanDetailsRef.current.open = false;
+              }
+            }}
+          >
+            <summary>
+              Privacy &amp; support <ChevronDown size={14} />
+            </summary>
+            <div className="protocols">
+              <p>
+                <strong>Read-only by design</strong>Scanning never asks for seed phrases or private
+                keys. Public addresses are sent to public RPCs and blockchain indexers to fetch
+                balances.
+              </p>
+              <p>
+                <strong>Stays in this browser</strong>Local scan history and BYOK RPC keys are
+                stored strictly in your browser&apos;s localStorage and never saved on Unbury
+                servers.
+              </p>
+              <p>
+                <strong>Payment recovery &amp; support</strong>Need help restoring a Deep Pass or
+                reporting a bug? Open an issue on{" "}
+                <a
+                  href="https://github.com/unbury-xyz/unbury/issues"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  GitHub Issues
+                </a>
+                .
               </p>
             </div>
           </details>

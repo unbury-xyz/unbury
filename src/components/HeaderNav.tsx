@@ -36,6 +36,13 @@ export function HeaderNav({
 }: HeaderNavProps) {
   const passActive = Boolean(proStatus?.active);
   const quietPass = !passActive && !paymentAvailable;
+  const creditsLeft = proStatus?.pass?.creditsRemaining ?? 0;
+  const expiryDate = (() => {
+    const raw = proStatus?.pass?.expiresAt;
+    if (!raw) return null;
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? raw.slice(0, 10) : parsed.toISOString().slice(0, 10);
+  })();
 
   return (
     <header className="masthead">
@@ -85,20 +92,32 @@ export function HeaderNav({
           </button>
           <button
             type="button"
-            className={`pass-btn${quietPass ? " is-quiet" : ""}`}
+            className={`pass-btn${passActive ? " is-active" : quietPass ? " is-quiet" : ""}`}
             onClick={onOpenProModal}
             aria-haspopup="dialog"
             title={
               passActive
-                ? `Deep Pass active (${proStatus?.pass?.creditsRemaining ?? 0} credits left)`
+                ? expiryDate
+                  ? `Deep Pass active · ${creditsLeft} credits left · Valid until ${expiryDate}`
+                  : `Deep Pass active · ${creditsLeft} credits left`
                 : quietPass
                   ? "Deep Pass & archive RPC options"
                   : "Deep Pass"
             }
           >
-            <Layers3 size={16} strokeWidth={1.9} aria-hidden="true" />
-            Deep Pass
-            {passActive && <span>{proStatus?.pass?.creditsRemaining ?? 0}</span>}
+            {passActive ? (
+              <>
+                <span className="pass-active-dot" aria-hidden="true" />
+                <Layers3 size={15} strokeWidth={1.9} aria-hidden="true" />
+                <span className="pass-label">Pass ·</span>
+                <span className="pass-credits tabular-nums">{creditsLeft}</span>
+              </>
+            ) : (
+              <>
+                <Layers3 size={16} strokeWidth={1.9} aria-hidden="true" />
+                Deep Pass
+              </>
+            )}
           </button>
         </div>
       </div>

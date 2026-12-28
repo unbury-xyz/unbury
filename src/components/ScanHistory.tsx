@@ -52,11 +52,16 @@ export function ScanHistory({
   const [rows, setRows] = useState<Snapshot[] | null>(null);
   const [watch, setWatch] = useState<string[] | null>(null);
   const [error, setError] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const current = useMemo(() => (job && summary ? snapshot(job, summary) : null), [job, summary]);
   const events = useMemo(() => (summary ? unlocks(summary) : rows?.[0]?.unlocks || []), [summary, rows]);
   const enabled = rows !== null;
   const changes = current && rows ? diff(current, rows) : null;
   const lastSaved = useRef("");
+
+  useEffect(() => {
+    if (!open) setConfirmClear(false);
+  }, [open]);
 
   useEffect(() => {
     function load() {
@@ -148,7 +153,7 @@ export function ScanHistory({
         }}
       >
         <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
-        <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-hidden">
           <DialogContent className="history-dialog dz-surface relative rounded-2xl w-full max-w-xl p-5 sm:p-7 space-y-5 text-slate-300">
             <DialogClose
               aria-label="Close scan history"
@@ -172,30 +177,61 @@ export function ScanHistory({
                   checked={enabled}
                   onChange={(e) => {
                     if (e.target.checked) {
+                      setConfirmClear(false);
                       lastSaved.current = "";
                       save([]);
-                    } else if (
-                      !rows?.length ||
-                      window.confirm("Delete saved scans from this browser and stop monitoring?")
-                    ) {
+                    } else if (!rows?.length) {
+                      setConfirmClear(false);
                       setWatch(null);
                       save(null);
+                    } else {
+                      setConfirmClear(true);
                     }
                   }}
                 />
                 Local history {enabled && `· ${rows.length}/20`}
               </label>
-              {enabled && (
+              {enabled && !confirmClear && (
                 <button
                   type="button"
                   className={actionLink}
                   onClick={() => {
-                    setWatch(null);
-                    save(null);
+                    if (!rows?.length) {
+                      setWatch(null);
+                      save(null);
+                    } else {
+                      setConfirmClear(true);
+                    }
                   }}
                 >
                   Clear &amp; disable
                 </button>
+              )}
+              {enabled && confirmClear && (
+                <div
+                  role="alert"
+                  className="inline-flex flex-wrap items-center gap-1.5 text-xs rounded-lg bg-rose-500/[0.08] border border-rose-400/30 px-2.5 py-1.5"
+                >
+                  <span className="text-amber-200 font-medium">Confirm clear?</span>
+                  <button
+                    type="button"
+                    className="min-h-[28px] px-2.5 rounded-md bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-rose-100 font-semibold cursor-pointer"
+                    onClick={() => {
+                      setConfirmClear(false);
+                      setWatch(null);
+                      save(null);
+                    }}
+                  >
+                    Yes, wipe
+                  </button>
+                  <button
+                    type="button"
+                    className="min-h-[28px] px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-slate-200 cursor-pointer"
+                    onClick={() => setConfirmClear(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
               )}
             </div>
 
@@ -287,22 +323,54 @@ export function ScanHistory({
                 </div>
               </details>
             )}
-            {enabled && (watch || current) && (
-              <div className="flex flex-wrap gap-2 items-center">
-                <button
-                  type="button"
-                  className={actionLink}
-                  disabled={!watch && (!canWatch || busy)}
-                  onClick={() => setWatch(watch ? null : current!.addresses)}
-                >
-                  {watch ? "Stop monitoring" : "Watch this list every 15 min"}
-                </button>
-                <span className="text-xs text-slate-300/80">
-                  {watch && (busy || !canWatch) ? "Paused · " : ""}Standard scans only while this tab
-                  and Scanner are visible
-                </span>
-              </div>
-            )}
+            {enabled && (watch || current) && (() => {
+              const watchedList = watch ?? current!.addresses;
+              return (
+                <div className="rounded-xl bg-canvas border border-white/[0.08] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-100">
+                      {watch ? "Active 15-min tab watch" : "15-min tab watch preview"} ·{" "}
+                      {watchedList.length} {watchedList.length === 1 ? "wallet" : "wallets"}
+                    </span>
+                    {watch && (
+                      <span className="font-mono text-[11px] text-emerald-300">
+                        {busy || !canWatch ? "Paused" : "Active"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-slate-300">
+                    {watchedList.slice(0, 3).map((addr) => (
+                      <span
+                        key={addr}
+                        title={addr}
+                        className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08]"
+                      >
+                        {shortAddr(addr, 6, 4)}
+                      </span>
+                    ))}
+                    {watchedList.length > 3 && (
+                      <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-400">
+                        +{watchedList.length - 3} more
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2 items-center pt-0.5">
+                    <button
+                      type="button"
+                      className={actionLink}
+                      disabled={!watch && (!canWatch || busy)}
+                      onClick={() => setWatch(watch ? null : current!.addresses)}
+                    >
+                      {watch ? "Stop monitoring" : "Watch this list every 15 min"}
+                    </button>
+                    <span className="text-xs text-slate-300/80">
+                      {watch && (busy || !canWatch) ? "Paused · " : ""}Standard scans only while
+                      this tab and Scanner are visible
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
             {!!events.length && (
               <div className="border-t border-white/10 pt-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">

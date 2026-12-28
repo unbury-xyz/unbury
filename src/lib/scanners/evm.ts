@@ -258,6 +258,7 @@ export async function scanViaRabbyApi(address: string): Promise<{
       : rabbyFetch<RabbyTotalBalanceResponse>(
           `https://api.rabby.io/v1/user/total_balance?id=${encodeURIComponent(addr)}`,
           6000,
+          2,
         ).then((d) => {
           if (Array.isArray(d?.chain_list)) {
             setBoundedCache(rabbyTotalBalanceCache, addr, { ts: Date.now(), data: d });
@@ -269,6 +270,7 @@ export async function scanViaRabbyApi(address: string): Promise<{
       : rabbyFetch<RabbyProtocolItem[]>(
           `https://api.rabby.io/v1/user/complex_protocol_list?id=${encodeURIComponent(addr)}`,
           6500,
+          2,
         ).then((d) => {
           if (Array.isArray(d)) {
             setBoundedCache(rabbyProtocolCache, addr, { ts: Date.now(), data: d });
@@ -685,7 +687,13 @@ export async function scanSingleEvmChainFallback(
   chain: EvmChainConfig,
   address: string,
   prices: Record<string, number>,
-): Promise<{ holdings: EvmTokenHolding[]; error?: string }> {
+  alchemyKey?: string | null,
+): Promise<{ holdings: EvmTokenHolding[]; error?: string; skipped?: boolean }> {
+  const urls = getEvmRpcUrls(chain.id, chain.publicRpcDead ? alchemyKey : undefined);
+  if (chain.publicRpcDead && urls.length === 0) {
+    return { holdings: [], skipped: true };
+  }
+
   const tokens = POPULAR_ERC20_BY_CHAIN[chain.id] || [];
   const batch: JsonRpcReq[] = [
     {
@@ -702,7 +710,6 @@ export async function scanSingleEvmChainFallback(
     })),
   ];
 
-  const urls = getEvmRpcUrls(chain.id);
   let response: { rows: JsonRpcRes[] } | { error: string } = { error: "No RPC configured" };
   let firstError: string | null = null;
   for (const url of urls.length ? urls : [chain.publicRpc]) {
@@ -851,19 +858,30 @@ export async function scanEvmAddress(
       "EVM token index unavailable. Only native and selected ERC-20 balances checked via RPC.",
     );
     chainsScanned = 0;
-    // Graceful zero-cost fallback to 28 direct public RPCs if Rabby rate-limits
+    // Graceful zero-cost fallback to direct public RPCs if Rabby rate-limits
     const prices = await getCorePrices();
+    const fallbackAlchemyKey = archiveKey || serverKey;
+    const skippedPublicRpcDead: string[] = [];
     const CONCURRENCY = 14;
     for (let i = 0; i < EVM_CHAINS.length; i += CONCURRENCY) {
       const slice = EVM_CHAINS.slice(i, i + CONCURRENCY);
       const settled = await Promise.all(
-        slice.map((chain) => scanSingleEvmChainFallback(chain, address, prices)),
+        slice.map(async (chain) => ({
+          chain,
+          res: await scanSingleEvmChainFallback(chain, address, prices, fallbackAlchemyKey),
+        })),
       );
-      for (const res of settled) {
+      for (const { chain, res } of settled) {
         holdings.push(...res.holdings);
-        if (res.error) errors.push(res.error);
+        if (res.skipped) skippedPublicRpcDead.push(chain.name);
+        else if (res.error) errors.push(res.error);
         else chainsScanned++;
       }
+    }
+    if (skippedPublicRpcDead.length > 0) {
+      coverageIssues.push(
+        `${skippedPublicRpcDead.join(", ")} skipped in keyless RPC fallback (requires ALCHEMY_API_KEY).`,
+      );
     }
   }
 

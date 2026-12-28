@@ -1,12 +1,13 @@
 import type { NextRequest } from "next/server";
 import { resolveArchiveAlchemyKey, resolveArchiveSolanaRpc } from "@/config/chains";
 import { parsePublicAddressList } from "@/lib/address";
-import type { ParsedAddress, UnifiedScanSummary } from "./types";
+import type { ParsedAddress, StarknetAddressScan, UnifiedScanSummary } from "./types";
 import { buildDeterministicRecoveryReport, runAiOnChainDetective } from "./ai-detective";
 import {
   PRO_COOKIE_NAME,
   getSettledWallets,
   settleCompleted,
+  storePaidScanResult,
   resolveActiveProPass,
 } from "@/lib/pro-pass";
 import {
@@ -39,6 +40,34 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
+export const STARKNET_FELT252_PRIME =
+  0x0800000000000011000000000000000000000000000000000000000000000001n;
+
+export function isValidStarknetFelt252(addr: string): boolean {
+  try {
+    const value = BigInt(addr);
+    return value >= 0n && value < STARKNET_FELT252_PRIME;
+  } catch {
+    return false;
+  }
+}
+
+export function emptyStarknetScanStub(address: string): StarknetAddressScan {
+  return {
+    address,
+    strkGasBalance: 0,
+    needsPaymaster: false,
+    tokens: [],
+    lpPositions: [],
+    defiPositions: [],
+    totalLiquidUsd: 0,
+    totalLpUsd: 0,
+    totalDefiUsd: 0,
+    totalUsd: 0,
+    errors: [],
+  };
+}
+
 export interface PreparedScanContext {
   ok: true;
   addresses: ParsedAddress[];
@@ -51,6 +80,7 @@ export interface PreparedScanContext {
   rlRemaining: number;
   turnstileSetCookie?: string;
   paid?: { passId: string; job: string };
+  paidSession?: { passId: string; job: string };
   settledArchiveWallets?: Set<string>;
   startedAt: number;
 }
@@ -207,6 +237,7 @@ export async function prepareScanRequest(
   let archiveSolanaRpc: string | null = null;
   let deepHistoryNote: string | undefined;
   let paid: PreparedScanContext["paid"];
+  let paidSession: PreparedScanContext["paidSession"];
   let settledArchiveWallets: Set<string> | undefined;
   const jobHeader = req.headers.get("x-scan-id") || "";
   const job = /^[a-z0-9-]{12,64}$/i.test(jobHeader) ? jobHeader : crypto.randomUUID();
@@ -249,17 +280,18 @@ export async function prepareScanRequest(
           rpcMode = "pro_pass";
           deepHistoryEnabled = true;
           paid = { passId: activePro.passId, job };
+          paidSession = paid;
           if (alreadySettled.size > 0) {
             settledArchiveWallets = alreadySettled;
-            deepHistoryNote =
-              "Already-settled wallet(s) in this scan session skipped archive re-queries.";
           }
         } else if (eligible.length > 0 && alreadySettled.size > 0) {
-          // Block replay of already-settled scan jobs from burning free archive RPC calls
+          // Allow recovering cached completed paid archive results for this scan session
+          // while preventing replay from burning fresh archive RPC calls or double-charging.
+          rpcMode = "pro_pass";
           archiveAlchemyKey = "";
           archiveSolanaRpc = null;
-          deepHistoryNote =
-            "Archive history for these wallet(s) was already settled in this scan session. Start a new scan to run fresh archive checks.";
+          paidSession = { passId: activePro.passId, job };
+          settledArchiveWallets = alreadySettled;
         }
         if (eligible.length < parsed.addresses.length)
           deepHistoryNote = [
@@ -308,6 +340,7 @@ export async function prepareScanRequest(
     rlRemaining: rl.remaining,
     turnstileSetCookie: turnstileCheck.setCookieHeader,
     paid,
+    paidSession,
     settledArchiveWallets,
     startedAt,
   };
@@ -350,8 +383,19 @@ export async function finishScan(
       .filter(Boolean)
       .join(" ");
   if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
-  // Settle credits BEFORE invoking server-sponsored AI so zero-credit replays can never burn AI tokens
+  // Settle credits BEFORE invoking server-sponsored AI so zero-credit replays can never burn AI tokens.
+  // Cache each completed paid archive wallet right as credits settle so an interrupted client can
+  // recover its paid scan on retry with the same x-scan-id without paying again.
   s.creditsUsed = prep.paid ? await settleCompleted(prep.paid.passId, prep.paid.job, done) : 0;
+  if (prep.paid && done.length > 0) {
+    const doneSet = new Set(done);
+    const completedRows = [...s.evm, ...s.solana].filter((r) => doneSet.has(r.address));
+    await Promise.all(
+      completedRows.map((row) =>
+        storePaidScanResult(prep.paid!.passId, prep.paid!.job, row.address, row).catch(() => false),
+      ),
+    );
+  }
   if (req.signal.aborted || closed()) throw new Error("Scan cancelled");
   const userAiKey = req.headers.get("x-user-ai-key");
   const isLocalDev = process.env.DUSTZERO_LOCAL_MODE === "1";

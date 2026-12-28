@@ -17,6 +17,18 @@ const COSMOS_PREFIX_MAP: Record<string, string> = {
   neutron1: "neutron",
 };
 
+export const STARKNET_FIELD_PRIME =
+  0x0800000000000011000000000000000000000000000000000000000000000001n;
+
+export function isValidStarknetFelt(hex: string): boolean {
+  if (typeof hex !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(hex)) return false;
+  try {
+    return BigInt(hex) < STARKNET_FIELD_PRIME;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeHex64Address(addr: string): string {
   const clean = addr.trim().toLowerCase().replace(/^0x/, "");
   return "0x" + clean.padStart(64, "0");
@@ -32,7 +44,7 @@ export function detectAddress(rawInput: string): ParsedAddress | null {
 
   // Optional explicit prefixes: sui:0x..., apt:0x..., strk:0x...
   const lower = raw.toLowerCase();
-  if (lower.startsWith("strk:") && EXPLICIT_HEX_REGEX.test(raw.slice(5))) {
+  if (lower.startsWith("strk:") && isValidStarknetFelt(raw.slice(5))) {
     return {
       raw,
       normalized: normalizeHex64Address(raw.slice(5)),

@@ -1,10 +1,13 @@
 import { NextRequest } from "next/server";
 
+import { getPaidScanResult } from "@/lib/pro-pass";
 import {
   assembleUnifiedSummary,
+  emptyStarknetScanStub,
+  finishScan,
+  isValidStarknetFelt252,
   mapWithConcurrency,
   prepareScanRequest,
-  finishScan,
 } from "@/lib/scan-core";
 import { scanAptosAddress } from "@/lib/scanners/aptos";
 import { scanBitcoinAddress } from "@/lib/scanners/bitcoin";
@@ -37,7 +40,7 @@ export async function POST(req: NextRequest) {
   if (!prep.ok) {
     return Response.json(prep.body, {
       status: prep.status,
-      headers: prep.headers,
+      headers: { "Cache-Control": "private, no-store", ...prep.headers },
     });
   }
 
@@ -51,6 +54,7 @@ export async function POST(req: NextRequest) {
     deepHistoryNote,
     rlRemaining,
     turnstileSetCookie,
+    paidSession,
     settledArchiveWallets,
   } = prep;
 
@@ -62,16 +66,17 @@ export async function POST(req: NextRequest) {
   const explicitSui = addresses.filter((a) => a.ecosystem === "sui").map((a) => a.normalized);
   const explicitApt = addresses.filter((a) => a.ecosystem === "aptos").map((a) => a.normalized);
   const hex64Addrs = addresses.filter((a) => a.ecosystem === "hex64").map((a) => a.normalized);
+  const starknetHex64Count = hex64Addrs.filter(isValidStarknetFelt252).length;
 
   const activeJobs: Array<{ key: string; label: string; count: number }> = [];
   if (evmAddrs.length) activeJobs.push({ key: "evm", label: "EVM 100+ & DeFi", count: evmAddrs.length });
   if (solAddrs.length) activeJobs.push({ key: "solana", label: "Solana Rent & PDAs", count: solAddrs.length });
   if (btcAddrs.length) activeJobs.push({ key: "bitcoin", label: "Bitcoin UTXOs", count: btcAddrs.length });
-  if (explicitSn.length || hex64Addrs.length) {
+  if (explicitSn.length || starknetHex64Count > 0) {
     activeJobs.push({
       key: "starknet",
       label: "Starknet DeFi",
-      count: explicitSn.length + hex64Addrs.length,
+      count: explicitSn.length + starknetHex64Count,
     });
   }
   if (explicitSui.length || hex64Addrs.length) {
@@ -167,7 +172,7 @@ export async function POST(req: NextRequest) {
       let hex64Done = hex64Addrs.length === 0;
 
       const emitStarknetProgress = () => {
-        if (!snExplicitDone || !hex64Done || (!explicitSn.length && !hex64Addrs.length)) return;
+        if (!snExplicitDone || !hex64Done || (!explicitSn.length && starknetHex64Count === 0)) return;
         const foundUsd =
           snExplicitRes.reduce((s, r) => s + r.totalUsd, 0) +
           hex64Resolved.reduce((s, r) => s + r.sn.totalUsd, 0);
@@ -175,7 +180,7 @@ export async function POST(req: NextRequest) {
           type: "progress",
           key: "starknet",
           foundUsd,
-          detail: hex64Addrs.length
+          detail: starknetHex64Count > 0
             ? "Tokens & DeFi checked"
             : `${snExplicitRes.reduce((s, r) => s + r.tokens.length + r.defiPositions.length, 0)} items`,
           elapsedMs: Date.now() - t0,
@@ -210,14 +215,36 @@ export async function POST(req: NextRequest) {
         });
       };
 
+      let recoveredPaidCount = 0;
+      let missedSettledCount = 0;
+
       try {
         await Promise.all([
           evmAddrs.length
-            ? mapWithConcurrency(evmAddrs, 3, (addr) => {
-                const runDeepForAddr = deepHistoryEnabled && !settledArchiveWallets?.has(addr);
+            ? mapWithConcurrency(evmAddrs, 3, async (addr) => {
+                const lower = addr.toLowerCase();
+                if (settledArchiveWallets?.has(lower)) {
+                  if (paidSession) {
+                    const cached = await getPaidScanResult<EvmAddressScan>(
+                      paidSession.passId,
+                      paidSession.job,
+                      lower,
+                    );
+                    if (cached) {
+                      recoveredPaidCount++;
+                      return cached;
+                    }
+                  }
+                  missedSettledCount++;
+                  return scanEvmAddress(addr, {
+                    deepHistory: false,
+                    archiveAlchemyKey: "",
+                    openseaApiKey,
+                  });
+                }
                 return scanEvmAddress(addr, {
-                  deepHistory: runDeepForAddr,
-                  archiveAlchemyKey: runDeepForAddr ? archiveAlchemyKey : "",
+                  deepHistory: deepHistoryEnabled,
+                  archiveAlchemyKey: deepHistoryEnabled ? archiveAlchemyKey : "",
                   openseaApiKey,
                 });
               }).then((res) => {
@@ -246,11 +273,28 @@ export async function POST(req: NextRequest) {
             : Promise.resolve(),
 
           solAddrs.length
-            ? mapWithConcurrency(solAddrs, 3, (addr) => {
-                const runDeepForAddr = deepHistoryEnabled && !settledArchiveWallets?.has(addr);
+            ? mapWithConcurrency(solAddrs, 3, async (addr) => {
+                if (settledArchiveWallets?.has(addr)) {
+                  if (paidSession) {
+                    const cached = await getPaidScanResult<SolanaAddressScan>(
+                      paidSession.passId,
+                      paidSession.job,
+                      addr,
+                    );
+                    if (cached) {
+                      recoveredPaidCount++;
+                      return cached;
+                    }
+                  }
+                  missedSettledCount++;
+                  return scanSolanaAddress(addr, {
+                    deepHistory: false,
+                    archiveSolanaRpc: null,
+                  });
+                }
                 return scanSolanaAddress(addr, {
-                  deepHistory: runDeepForAddr,
-                  archiveSolanaRpc: runDeepForAddr ? archiveSolanaRpc : null,
+                  deepHistory: deepHistoryEnabled,
+                  archiveSolanaRpc: deepHistoryEnabled ? archiveSolanaRpc : null,
                 });
               }).then((res) => {
                 solana = res;
@@ -334,7 +378,9 @@ export async function POST(req: NextRequest) {
           hex64Addrs.length
             ? mapWithConcurrency(hex64Addrs, 3, async (addr) => {
                 const [sn, sui, apt] = await Promise.all([
-                  scanStarknetAddress(addr),
+                  isValidStarknetFelt252(addr)
+                    ? scanStarknetAddress(addr)
+                    : Promise.resolve(emptyStarknetScanStub(addr)),
                   scanSuiAddress(addr),
                   scanAptosAddress(addr),
                 ]);
@@ -373,14 +419,32 @@ export async function POST(req: NextRequest) {
           if (hasSn || h.sn.errors.length) starknet.push(h.sn);
           if (hasSui || h.sui.errors.length) sui.push(h.sui);
           if (hasApt || h.apt.errors.length) aptos.push(h.apt);
-          if (!hasSn && !hasSui && !hasApt && !h.sn.errors.length && !h.sui.errors.length && !h.apt.errors.length) starknet.push(h.sn);
+          if (
+            !hasSn &&
+            !hasSui &&
+            !hasApt &&
+            !h.sn.errors.length &&
+            !h.sui.errors.length &&
+            !h.apt.errors.length
+          ) {
+            if (isValidStarknetFelt252(h.sn.address)) starknet.push(h.sn);
+            else sui.push(h.sui);
+          }
         }
+
+        const sessionNote =
+          recoveredPaidCount > 0 && missedSettledCount === 0
+            ? "Recovered completed archive results from this scan session without charging extra credits."
+            : missedSettledCount > 0
+              ? "Archive history for already-settled wallet(s) in this scan session skipped re-queries. Start a new scan to run fresh archive checks."
+              : undefined;
+        const combinedNote = [sessionNote, deepHistoryNote].filter(Boolean).join(" ") || undefined;
 
         const summary = await assembleUnifiedSummary({
           totalAddresses: addresses.length,
-          deepHistoryEnabled,
+          deepHistoryEnabled: deepHistoryEnabled || recoveredPaidCount > 0,
           rpcMode,
-          deepHistoryNote,
+          deepHistoryNote: combinedNote,
           evm,
           solana,
           starknet,
@@ -390,7 +454,10 @@ export async function POST(req: NextRequest) {
           cosmos,
         });
 
-        await finishScan(req, prep, summary, () => disconnected);
+        // Skip settling credits completely if the client disconnected or aborted.
+        if (disconnected || req.signal.aborted) return;
+        await finishScan(req, prep, summary, () => disconnected || req.signal.aborted);
+        if (disconnected || req.signal.aborted) return;
         send({ type: "complete", summary, elapsedMs: Date.now() - t0 });
       } catch (e) {
         send({
@@ -418,7 +485,7 @@ export async function POST(req: NextRequest) {
 
   const streamHeaders: Record<string, string> = {
     "content-type": "text/event-stream; charset=utf-8",
-    "cache-control": "no-cache, no-transform",
+    "cache-control": "private, no-store, no-cache, no-transform",
     connection: "keep-alive",
     "x-ratelimit-remaining": String(rlRemaining),
   };

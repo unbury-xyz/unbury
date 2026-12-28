@@ -20,22 +20,35 @@ interface TxReviewModalProps {
 }
 
 export function TxReviewModal({ details, onDecision }: TxReviewModalProps) {
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    setCopied(false);
+    setCopiedKey(null);
   }, [details]);
 
-  const copyContract = async () => {
-    if (!details?.contractAddress) return;
+  const copyValue = async (key: string, text?: string) => {
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(details.contractAddress);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
     } catch {
       // ignore clipboard errors
     }
   };
+
+  const isUnlimitedApproval = Boolean(
+    details?.approvalScope &&
+      /unlimited|infinite|max|all|collection-wide|setApprovalForAll/i.test(details.approvalScope),
+  );
+
+  const networkDisplay = details
+    ? details.chainId != null
+      ? `${details.chainName} (Chain ID ${details.chainId})`
+      : details.chainName
+    : "";
 
   const breakdownRows = details
     ? ([
@@ -54,7 +67,7 @@ export function TxReviewModal({ details, onDecision }: TxReviewModalProps) {
       }}
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
-      <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-hidden">
         <DialogContent className="relative w-full max-w-md rounded-2xl bg-panel border border-white/15 shadow-2xl text-slate-100 focus:outline-none overflow-hidden flex flex-col max-h-[calc(100dvh-2rem)]">
           {details && (
             <>
@@ -63,7 +76,10 @@ export function TxReviewModal({ details, onDecision }: TxReviewModalProps) {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] uppercase tracking-wider text-slate-200">
                       <ShieldCheck className="w-3 h-3 text-action" />
-                      <span>{details.chainName}</span>
+                      <span>
+                        {details.chainName}
+                        {details.chainId != null ? ` · #${details.chainId}` : ""}
+                      </span>
                     </span>
                     <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                       Pre-sign review
@@ -73,7 +89,7 @@ export function TxReviewModal({ details, onDecision }: TxReviewModalProps) {
                     {details.title}
                   </DialogTitle>
                   {details.subtitle && (
-                    <DialogDescription className="text-xs text-slate-300 leading-relaxed">
+                    <DialogDescription className="text-xs text-slate-300 leading-relaxed break-words">
                       {details.subtitle}
                     </DialogDescription>
                   )}
@@ -86,55 +102,158 @@ export function TxReviewModal({ details, onDecision }: TxReviewModalProps) {
                 </DialogClose>
               </div>
 
-              <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="p-5 space-y-4 overflow-y-auto overscroll-contain min-h-0 flex-1">
                 {!details.subtitle && (
                   <DialogDescription className="sr-only">
-                    Inspect contract details, estimated fees, and execution steps before signing in your wallet.
+                    Inspect signing parameters, contract details, estimated fees, and execution steps before signing in your wallet.
                   </DialogDescription>
                 )}
 
-                {details.contractAddress && (
-                  <div className="rounded-xl bg-canvas border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                        Contract / Spender
-                      </div>
-                      <div
-                        className="font-mono text-slate-100 truncate mt-0.5"
-                        title={details.contractAddress}
-                      >
-                        {shortAddr(details.contractAddress, 10, 8)}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={copyContract}
-                        aria-label="Copy contract address"
-                        title="Copy contract address"
-                        className="w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        {copied ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                      {details.explorerUrl && (
-                        <a
-                          href={details.explorerUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label="View contract on explorer"
-                          title="View on explorer"
-                          className="w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center"
-                        >
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
+                {/* Explicit Signing Parameters Audit Block */}
+                <div className="rounded-xl bg-canvas border border-white/[0.08] divide-y divide-white/[0.06] text-xs">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                      Network / Chain ID
+                    </span>
+                    <span className="font-mono text-slate-100 text-right break-words">
+                      {networkDisplay}
+                    </span>
                   </div>
-                )}
+
+                  {details.assetLabel && (
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">Asset</span>
+                      <span className="font-mono text-slate-100 text-right break-words">
+                        {details.assetLabel}
+                      </span>
+                    </div>
+                  )}
+
+                  {details.fromAddress && (
+                    <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">From</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-mono text-slate-100 truncate"
+                          title={details.fromAddress}
+                        >
+                          {shortAddr(details.fromAddress, 8, 6)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyValue("from", details.fromAddress)}
+                          aria-label="Copy sender address"
+                          title="Copy sender address"
+                          className="w-7 h-7 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === "from" ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {details.toAddress && (
+                    <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                        To / Recipient
+                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-mono text-slate-100 truncate"
+                          title={details.toAddress}
+                        >
+                          {shortAddr(details.toAddress, 8, 6)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyValue("to", details.toAddress)}
+                          aria-label="Copy recipient address"
+                          title="Copy recipient address"
+                          className="w-7 h-7 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === "to" ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {details.contractAddress && (
+                    <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                        Contract / Spender
+                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-mono text-slate-100 truncate"
+                          title={details.contractAddress}
+                        >
+                          {shortAddr(details.contractAddress, 8, 6)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyValue("contract", details.contractAddress)}
+                          aria-label="Copy contract address"
+                          title="Copy contract address"
+                          className="w-7 h-7 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === "contract" ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        {details.explorerUrl && (
+                          <a
+                            href={details.explorerUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label="View contract on explorer"
+                            title="View on explorer"
+                            className="w-7 h-7 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 inline-flex items-center justify-center shrink-0"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {details.approvalScope && (
+                    <div
+                      className={`px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+                        isUnlimitedApproval ? "bg-amber-500/[0.1]" : ""
+                      }`}
+                    >
+                      <span
+                        className={`text-[11px] font-mono shrink-0 ${
+                          isUnlimitedApproval ? "text-amber-200 font-medium" : "text-slate-400"
+                        }`}
+                      >
+                        Approval scope
+                      </span>
+                      <span
+                        className={`font-mono text-right inline-flex items-center gap-1.5 ${
+                          isUnlimitedApproval
+                            ? "text-amber-200 font-semibold"
+                            : "text-emerald-300"
+                        }`}
+                      >
+                        {isUnlimitedApproval && (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        )}
+                        <span>{details.approvalScope}</span>
+                      </span>
+                    </div>
+                  )}
+                </div>
 
                 {breakdownRows.length > 0 && (
                   <div className="rounded-xl bg-canvas border border-white/[0.08] divide-y divide-white/[0.06]">

@@ -150,6 +150,11 @@ export interface TxReviewDetails {
   title: string;
   subtitle?: string;
   chainName: string;
+  chainId?: number;
+  fromAddress?: string;
+  toAddress?: string;
+  assetLabel?: string;
+  approvalScope?: string;
   contractAddress?: string;
   explorerUrl?: string;
   grossLabel?: string;
@@ -509,7 +514,7 @@ export interface AiDetectiveReport {
   model?: string;
   tokens?: {input:number;output:number};
   headline: string;
-  verdict: "high_value" | "recoverable" | "locked_only" | "clean";
+  verdict: "high_value" | "recoverable" | "locked_only" | "clean" | "incomplete";
   priorityActions: RecoveryActionItem[];
   contractVerdicts: AiContractVerdict[];
   scamWarnings: string[];

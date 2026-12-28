@@ -14,6 +14,8 @@ export interface EvmChainConfig {
   publicRpc: string;
   /** Ordered secondary public RPCs used automatically on failover */
   fallbackRpcs?: string[];
+  /** True when free keyless public RPCs are offline; direct-RPC fallback only queries when an Alchemy key is available */
+  publicRpcDead?: boolean;
   /** Optional Alchemy network subdomain (used ONLY server-side when ALCHEMY_API_KEY is set) */
   alchemySubdomain?: string;
   explorerTx: string;
@@ -154,6 +156,7 @@ export const EVM_CHAINS: EvmChainConfig[] = [
     coingeckoId: "ethereum",
     publicRpc: "https://rpc.blast.io",
     fallbackRpcs: ["https://blast.drpc.org"],
+    publicRpcDead: true,
     alchemySubdomain: "blast-mainnet",
     explorerTx: "https://blastscan.io/tx/",
     explorerAddr: "https://blastscan.io/address/",
@@ -739,11 +742,20 @@ const EVM_CHAIN_BY_ID = new Map<number, EvmChainConfig>(EVM_CHAINS.map((c) => [c
 const EXTRA_CHAIN_BY_ID = new Map<number, ExtraEvmChainMeta>(EXTRA_EVM_CHAINS.map((c) => [c.id, c]));
 
 /**
- * Returns ordered public RPC URLs for an EVM chain ID (primary first, then fallbacks).
+ * Returns ordered RPC URLs for an EVM chain ID (primary first, then fallbacks).
+ * Chains flagged `publicRpcDead` (e.g. Blast, where keyless public RPCs are offline) only
+ * return an Alchemy endpoint when an Alchemy key is configured, avoiding guaranteed dead-DNS errors.
  */
-export function getEvmRpcUrls(chainId: number): string[] {
+export function getEvmRpcUrls(chainId: number, alchemyKey?: string | null): string[] {
   const cfg = EVM_CHAIN_BY_ID.get(chainId);
   if (cfg) {
+    if (cfg.publicRpcDead) {
+      const key = (alchemyKey ?? process.env.ALCHEMY_API_KEY ?? "").trim();
+      if (key && cfg.alchemySubdomain) {
+        return [`https://${cfg.alchemySubdomain}.g.alchemy.com/v2/${key}`];
+      }
+      return [];
+    }
     return [...new Set([cfg.publicRpc, ...(cfg.fallbackRpcs || [])].filter(Boolean))];
   }
   const extra = EXTRA_CHAIN_BY_ID.get(chainId);
@@ -841,6 +853,8 @@ export async function rabbyFetch<T>(
   timeoutMs = 5500,
   maxRetriesOn429 = 1
 ): Promise<T | null> {
+  const isCoreEndpoint =
+    url.includes("/user/total_balance") || url.includes("/user/complex_protocol_list");
   for (let attempt = 0; attempt <= maxRetriesOn429; attempt++) {
     await acquireRabbySlot();
     try {
@@ -851,23 +865,41 @@ export async function rabbyFetch<T>(
       });
       if (res.ok) return (await res.json()) as T;
       if (res.status === 429) {
-        const after = Number(res.headers.get("retry-after"));
-        const backoffMs =
+        const retryAfterRaw = res.headers.get("retry-after");
+        const after = retryAfterRaw ? Number(retryAfterRaw) : 0;
+        const maxAllowedAfter = isCoreEndpoint ? 6 : 4;
+        if (Number.isFinite(after) && after > maxAllowedAfter) {
+          rabbyCooldownUntil = Math.max(
+            rabbyCooldownUntil,
+            Date.now() + Math.min(after * 1000, 3500)
+          );
+          return null;
+        }
+        if (attempt >= maxRetriesOn429) {
+          rabbyCooldownUntil = Math.max(rabbyCooldownUntil, Date.now() + 1100);
+          return null;
+        }
+        const gentleJitterMs = 600 + Math.random() * 300;
+        const waitMs =
           Number.isFinite(after) && after > 0
-            ? Math.min(after * 1000, 3500)
-            : 1100 * (attempt + 1);
-        rabbyCooldownUntil = Math.max(rabbyCooldownUntil, Date.now() + backoffMs);
-        if (after > 4 || attempt >= maxRetriesOn429) return null;
-        await new Promise((r) => setTimeout(r, backoffMs + Math.random() * 150));
+            ? Math.min(after * 1000, 2500) + Math.random() * 200
+            : isCoreEndpoint && attempt === 0
+              ? gentleJitterMs
+              : 1100 * (attempt + 1) + Math.random() * 250;
+        rabbyCooldownUntil = Math.max(rabbyCooldownUntil, Date.now() + waitMs);
+        await new Promise((r) => setTimeout(r, waitMs));
         continue;
       }
-      if (res.status >= 500 && attempt < maxRetriesOn429) {
-        await new Promise((r) => setTimeout(r, 700 + Math.random() * 150));
+      if (res.status >= 500 && attempt === 0 && maxRetriesOn429 > 0) {
+        await new Promise((r) => setTimeout(r, 600 + Math.random() * 300));
         continue;
       }
       return null;
     } catch {
-      if (attempt < maxRetriesOn429 && url.includes("/user/total_balance")) continue;
+      if (attempt === 0 && maxRetriesOn429 > 0 && isCoreEndpoint) {
+        await new Promise((r) => setTimeout(r, 600 + Math.random() * 300));
+        continue;
+      }
       return null;
     }
   }

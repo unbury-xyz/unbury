@@ -2,13 +2,16 @@
 
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  History,
   ImageDown,
   Lock,
+  Plus,
   SearchCheck,
   Sparkles,
   Unlock,
@@ -20,6 +23,8 @@ interface TreasureCardProps {
   summary: UnifiedScanSummary;
   onClaimHidden: () => void;
   onEmptyWallet: () => void;
+  onNewScan?: () => void;
+  onOpenHistory?: () => void;
 }
 
 function fmtUsd(n: number): string {
@@ -139,127 +144,146 @@ function drawRadarMark(ctx: CanvasRenderingContext2D, cx: number, cy: number, ra
 }
 
 /** Generates a 1200x630 architectural Unbury Discovery PNG receipt via Canvas (zero exposed addresses!) */
-async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<void> {
-  const W = 1200;
-  const H = 630;
-  const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+async function exportDiscoveryPng(summary: UnifiedScanSummary): Promise<boolean> {
+  try {
+    const W = 1200;
+    const H = 630;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
 
-  const pad = 48;
-  ctx.fillStyle = "#101112";
-  ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = "#444441";
-  ctx.beginPath();
-  ctx.roundRect(pad, pad, W - pad * 2, H - pad * 2, 20);
-  ctx.stroke();
-
-  // Vector observatory radar mark
-  drawRadarMark(ctx, pad + 54, pad + 54, 20);
-
-  ctx.fillStyle = "#f5f1e9";
-  ctx.font = "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
-  ctx.fillText("Unbury", pad + 88, pad + 62);
-
-  ctx.fillStyle = "#b8b6af";
-  ctx.font = "500 16px ui-monospace, SFMono-Regular, monospace";
-  ctx.textAlign = "right";
-  ctx.fillText(
-    `ON-CHAIN RECOVERY RECEIPT · ${summary.totalAddresses} ${summary.totalAddresses === 1 ? "WALLET" : "WALLETS"} · READ-ONLY`,
-    W - pad - 36,
-    pad + 60,
-  );
-  ctx.textAlign = "left";
-
-  // Headline: lead with Ready to claim if available, alongside Total scanned
-  const isPartial = scanIssues(summary).length > 0;
-  const hasClaimable = summary.claimableUsd >= 0.05;
-  ctx.fillStyle = "#ff7749";
-  ctx.font = "500 18px ui-monospace, SFMono-Regular, monospace";
-  ctx.fillText(
-    isPartial
-      ? "PARTIAL SCAN · KNOWN VALUE ONLY"
-      : hasClaimable
-        ? "READY TO CLAIM / RECLAIM NOW"
-        : "TOTAL SCANNED PORTFOLIO",
-    pad + 36,
-    pad + 150,
-  );
-
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "700 88px -apple-system, BlinkMacSystemFont, sans-serif";
-  const heroText =
-    isPartial && !summary.totalFoundUsd
-      ? "Unknown"
-      : fmtUsd(hasClaimable ? summary.claimableUsd : summary.totalFoundUsd);
-  ctx.fillText(heroText, pad + 34, pad + 248);
-
-  if (hasClaimable) {
-    ctx.fillStyle = "#b8b6af";
-    ctx.font = "500 20px ui-monospace, SFMono-Regular, monospace";
-    ctx.fillText(`TOTAL SCANNED: ${fmtUsd(summary.totalFoundUsd)}`, pad + 36, pad + 292);
-  }
-
-  // Metric strip
-  const evmPlusHlUsd = summary.evmUsd + summary.hyperliquidUsd;
-  const solStakingUsd = summary.solanaJupLockedUsd + summary.solanaProtocolsUsd;
-  const altUsd =
-    summary.starknetLiquidUsd +
-    summary.starknetLpUsd +
-    (summary.starknetDefiUsd || 0) +
-    summary.bitcoinUsd +
-    summary.suiUsd +
-    summary.aptosUsd +
-    summary.cosmosUsd;
-
-  const cols = [
-    ["EVM & DEFI", fmtUsd(evmPlusHlUsd), "#fafafa"],
-    ["SOLANA RENT", `+${summary.solanaRentSol.toFixed(4)} SOL`, "#87d7b0"],
-    summary.nftOffersUsd > 0.05
-      ? ["NFT BIDS (SEPARATE)", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
-      : ["STAKING & LOCKS", fmtUsd(solStakingUsd), "#fafafa"],
-    ["BTC & ALT CHAINS", fmtUsd(altUsd), "#fafafa"],
-  ];
-
-  const stripY = H - pad - 154;
-  ctx.strokeStyle = "rgba(255,255,255,0.09)";
-  ctx.beginPath();
-  ctx.moveTo(pad, stripY);
-  ctx.lineTo(W - pad, stripY);
-  ctx.stroke();
-
-  const colW = (W - pad * 2) / cols.length;
-  cols.forEach(([label, val, color], i) => {
-    const cx = pad + i * colW + 36;
-    if (i > 0) {
-      ctx.beginPath();
-      ctx.moveTo(pad + i * colW, stripY);
-      ctx.lineTo(pad + i * colW, H - pad);
-      ctx.stroke();
+    const pad = 48;
+    ctx.fillStyle = "#101112";
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "#444441";
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") {
+      ctx.roundRect(pad, pad, W - pad * 2, H - pad * 2, 20);
+    } else {
+      ctx.rect(pad, pad, W - pad * 2, H - pad * 2);
     }
-    ctx.fillStyle = "#aaa9a4";
-    ctx.font = "500 14px ui-monospace, SFMono-Regular, monospace";
-    ctx.fillText(label, cx, stripY + 46);
+    ctx.stroke();
 
-    ctx.fillStyle = color;
-    ctx.font = "600 28px ui-monospace, SFMono-Regular, monospace";
-    ctx.fillText(val, cx, stripY + 90);
-  });
+    // Vector observatory radar mark
+    drawRadarMark(ctx, pad + 54, pad + 54, 20);
 
-  const a = document.createElement("a");
-  a.href = canvas.toDataURL("image/png");
-  a.download = `unbury-receipt-${new Date().toISOString().slice(0, 10)}.png`;
-  a.click();
+    ctx.fillStyle = "#f5f1e9";
+    ctx.font = "600 24px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillText("Unbury", pad + 88, pad + 62);
+
+    ctx.fillStyle = "#b8b6af";
+    ctx.font = "500 16px ui-monospace, SFMono-Regular, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(
+      `ON-CHAIN RECOVERY RECEIPT · ${summary.totalAddresses} ${summary.totalAddresses === 1 ? "WALLET" : "WALLETS"} · READ-ONLY`,
+      W - pad - 36,
+      pad + 60,
+    );
+    ctx.textAlign = "left";
+
+    // Headline: lead with Ready to claim if available, alongside Total scanned
+    const isPartial = scanIssues(summary).length > 0;
+    const hasClaimable = summary.claimableUsd >= 0.05;
+    ctx.fillStyle = "#ff7749";
+    ctx.font = "500 18px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillText(
+      isPartial
+        ? "PARTIAL SCAN · KNOWN VALUE ONLY"
+        : hasClaimable
+          ? "READY TO CLAIM / RECLAIM NOW"
+          : "TOTAL SCANNED PORTFOLIO",
+      pad + 36,
+      pad + 150,
+    );
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "700 88px -apple-system, BlinkMacSystemFont, sans-serif";
+    const heroText =
+      isPartial && !summary.totalFoundUsd
+        ? "Unknown"
+        : fmtUsd(hasClaimable ? summary.claimableUsd : summary.totalFoundUsd);
+    ctx.fillText(heroText, pad + 34, pad + 248);
+
+    if (hasClaimable) {
+      ctx.fillStyle = "#b8b6af";
+      ctx.font = "500 20px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillText(`TOTAL SCANNED: ${fmtUsd(summary.totalFoundUsd)}`, pad + 36, pad + 292);
+    }
+
+    // Metric strip
+    const evmPlusHlUsd = summary.evmUsd + summary.hyperliquidUsd;
+    const solStakingUsd = summary.solanaJupLockedUsd + summary.solanaProtocolsUsd;
+    const hasSolRent = summary.solanaRentSol >= 0.0001 && summary.solanaEmptyAtas > 0;
+    const altUsd =
+      summary.starknetLiquidUsd +
+      summary.starknetLpUsd +
+      (summary.starknetDefiUsd || 0) +
+      summary.bitcoinUsd +
+      summary.suiUsd +
+      summary.aptosUsd +
+      summary.cosmosUsd;
+
+    const cols = [
+      ["EVM & DEFI", fmtUsd(evmPlusHlUsd), "#fafafa"],
+      [
+        "SOLANA RENT",
+        hasSolRent ? `+${summary.solanaRentSol.toFixed(4)} SOL` : "No empty ATAs",
+        hasSolRent ? "#87d7b0" : "#b8b6af",
+      ],
+      summary.nftOffersUsd > 0.05
+        ? ["NFT BIDS (SEPARATE)", fmtUsd(summary.nftOffersUsd), "#87d7b0"]
+        : ["STAKING & LOCKS", fmtUsd(solStakingUsd), "#fafafa"],
+      ["BTC & ALT CHAINS", fmtUsd(altUsd), "#fafafa"],
+    ];
+
+    const stripY = H - pad - 154;
+    ctx.strokeStyle = "rgba(255,255,255,0.09)";
+    ctx.beginPath();
+    ctx.moveTo(pad, stripY);
+    ctx.lineTo(W - pad, stripY);
+    ctx.stroke();
+
+    const colW = (W - pad * 2) / cols.length;
+    cols.forEach(([label, val, color], i) => {
+      const cx = pad + i * colW + 36;
+      if (i > 0) {
+        ctx.beginPath();
+        ctx.moveTo(pad + i * colW, stripY);
+        ctx.lineTo(pad + i * colW, H - pad);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#aaa9a4";
+      ctx.font = "500 14px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillText(label, cx, stripY + 46);
+
+      ctx.fillStyle = color;
+      ctx.font = "600 28px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillText(val, cx, stripY + 90);
+    });
+
+    const dataUrl = canvas.toDataURL("image/png");
+    if (!dataUrl || !dataUrl.startsWith("data:image/png")) return false;
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `unbury-receipt-${new Date().toISOString().slice(0, 10)}.png`;
+    a.click();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function TreasureCard({
   summary,
   onClaimHidden,
   onEmptyWallet,
+  onNewScan,
+  onOpenHistory,
 }: TreasureCardProps) {
   const [copied, setCopied] = useState(false);
+  const [pngNotice, setPngNotice] = useState("");
   const nonEvmAltUsd =
     summary.starknetLiquidUsd +
     summary.starknetLpUsd +
@@ -374,6 +398,29 @@ export function TreasureCard({
 
   const airdropsAndHiddenUsd = (summary.airdropsUsd || 0) + (summary.evmHiddenUsd || 0);
   const solHiddenUsd = (summary.solanaRentUsd || 0) + solStakingUsd;
+  const hasSolRent = summary.solanaRentSol >= 0.0001 && summary.solanaEmptyAtas > 0;
+  const checkedEcosystems = (
+    [
+      ["evm", "EVM"],
+      ["solana", "Solana"],
+      ["bitcoin", "Bitcoin"],
+      ["starknet", "Starknet"],
+      ["sui", "Sui"],
+      ["aptos", "Aptos"],
+      ["cosmos", "Cosmos"],
+    ] as const
+  )
+    .filter(([k]) => summary[k].length > 0)
+    .map(([, label]) => label);
+  const isCleanZero = !partial && summary.totalFoundUsd === 0 && !hasActionableClaims;
+
+  const handleExportPng = async () => {
+    setPngNotice("");
+    const ok = await exportDiscoveryPng(summary);
+    if (!ok) {
+      setPngNotice("Couldn’t generate PNG in this browser");
+    }
+  };
 
   const metrics: Array<{ label: string; value: string; sub: string; accent?: boolean }> = [
     {
@@ -388,15 +435,14 @@ export function TreasureCard({
     {
       label: "Solana Rent & Stakes",
       value:
-        summary.solanaRentSol > 0 && solStakingUsd === 0
+        hasSolRent && solStakingUsd === 0
           ? `+${summary.solanaRentSol.toFixed(4)} SOL`
           : fmtUsd(solHiddenUsd),
-      sub:
-        summary.solanaRentSol > 0
-          ? `+${summary.solanaRentSol.toFixed(4)} SOL rent · ${summary.solanaEmptyAtas} ATAs`
-          : solStakingUsd > 0
-            ? "Native stakes, JUP, BONK"
-            : "Empty ATAs & stake accounts",
+      sub: hasSolRent
+        ? `+${summary.solanaRentSol.toFixed(4)} SOL rent · ${summary.solanaEmptyAtas} ${summary.solanaEmptyAtas === 1 ? "ATA" : "ATAs"}`
+        : solStakingUsd > 0
+          ? "Native stakes, JUP, BONK"
+          : "No empty ATAs",
       accent: solHiddenUsd > 0.05,
     },
     {
@@ -559,7 +605,7 @@ export function TreasureCard({
 
               <button
                 type="button"
-                onClick={() => exportDiscoveryPng(summary)}
+                onClick={handleExportPng}
                 className="flex-1 sm:flex-none h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] text-xs text-slate-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
                 title="Download 1200×630 shareable PNG receipt (hides wallet addresses)"
               >
@@ -576,6 +622,16 @@ export function TreasureCard({
                 <span>JSON</span>
               </button>
             </div>
+
+            {pngNotice && (
+              <p
+                role="status"
+                className="text-[11px] font-mono text-amber-300 inline-flex items-center gap-1.5"
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>{pngNotice}</span>
+              </p>
+            )}
 
             {hasActionableClaims ? (
               <button
@@ -603,6 +659,51 @@ export function TreasureCard({
             )}
           </div>
         </div>
+
+        {/* Rich clean-$0 Signal Clear guidance & 1-click next actions */}
+        {isCleanZero && (
+          <div className="rounded-xl bg-canvas border border-emerald-500/20 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-xs font-medium text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Signal clear — no unclaimed rewards, stuck bridges, or active balances found.</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-300/80 pl-6">
+                <span>
+                  {summary.totalAddresses} {summary.totalAddresses === 1 ? "wallet" : "wallets"} scanned
+                </span>
+                {checkedEcosystems.length > 0 && (
+                  <span>Ecosystems: {checkedEcosystems.join(", ")}</span>
+                )}
+                <span>Checked {new Date(summary.scannedAt).toLocaleString()}</span>
+              </div>
+            </div>
+            {(onNewScan || onOpenHistory) && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                {onNewScan && (
+                  <button
+                    type="button"
+                    onClick={onNewScan}
+                    className="h-8 px-3 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Scan another wallet</span>
+                  </button>
+                )}
+                {onOpenHistory && (
+                  <button
+                    type="button"
+                    onClick={onOpenHistory}
+                    className="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] hover:border-action/50 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>Enable history</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Proportional Composition Bar with readable min-width sliver for non-zero segments */}
         {barSegments.length > 0 && (
@@ -645,7 +746,7 @@ export function TreasureCard({
             >
               {m.value}
             </div>
-            <div className="text-[11px] text-slate-300/70 mt-0.5 truncate" title={m.sub}>
+            <div className="text-[11px] text-slate-300/70 mt-0.5 line-clamp-2 sm:truncate" title={m.sub}>
               {m.sub}
             </div>
           </div>

@@ -6,9 +6,26 @@ import { shortAddr } from "@/lib/address";
 export function Coverage({ s, retry }: { s: UnifiedScanSummary; retry?: () => void }) {
   const issues = scanIssues(s);
   const rows = networks.reduce((n, k) => n + s[k].length, 0);
+  const ecoCount = networks.filter((k) => s[k].length > 0).length;
+  const walletCount = Math.max(s.totalAddresses || 0, rows);
+  const evmChainsChecked = s.evm.reduce((sum, e) => sum + (e.chainsScanned || 0), 0);
+  const totalProviderWarnings = issues.reduce((sum, r) => sum + r.details.length, 0);
   const unpriced = unpricedCount(s);
   const dust = s.solana.flatMap((r) => r.accounts).filter((a) => a.category === "dust_burnable");
   const limited = [...s.evm, ...s.solana].some((r) => r.activityArchaeology?.partial);
+
+  const coverageSummaryLabel =
+    rows > 0
+      ? [
+          `${walletCount} ${walletCount === 1 ? "wallet" : "wallets"}`,
+          `${ecoCount} ${ecoCount === 1 ? "ecosystem" : "ecosystems"}`,
+          evmChainsChecked > 0
+            ? `${evmChainsChecked} EVM ${evmChainsChecked === 1 ? "chain" : "chains"}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "No active sources checked";
 
   const isClean = issues.length === 0 && !limited && unpriced === 0 && dust.length === 0;
 
@@ -19,7 +36,7 @@ export function Coverage({ s, retry }: { s: UnifiedScanSummary; retry?: () => vo
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span className="text-emerald-200 font-medium">Coverage verified</span>
           <span className="text-slate-300 font-mono text-[11px]">
-            {rows}/{rows} sources checked
+            {rows > 0 ? `${coverageSummaryLabel} checked` : coverageSummaryLabel}
           </span>
           {s.rpcMode === "pro_pass" && (
             <span className="text-slate-300 font-mono text-[11px]">
@@ -54,8 +71,13 @@ export function Coverage({ s, retry }: { s: UnifiedScanSummary; retry?: () => vo
           Scan coverage
         </span>
         <span className="text-slate-300 font-mono text-[11px]">
-          {rows - issues.length}/{rows} sources without reported errors
+          {rows > 0 ? `${coverageSummaryLabel} scanned` : coverageSummaryLabel}
         </span>
+        {totalProviderWarnings > 0 && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 font-mono text-[10px] text-amber-200">
+            {totalProviderWarnings} provider {totalProviderWarnings === 1 ? "warning" : "warnings"}
+          </span>
+        )}
         {!!issues.length && (
           <span className="text-amber-300">Partial results · missing balances are unknown</span>
         )}
@@ -82,7 +104,7 @@ export function Coverage({ s, retry }: { s: UnifiedScanSummary; retry?: () => vo
         <div className="flex gap-3 items-start flex-wrap">
           <details className="min-w-0 flex-1">
             <summary className="cursor-pointer text-amber-200 hover:text-amber-100">
-              Review unavailable data ({issues.length})
+              Review unavailable data ({totalProviderWarnings})
             </summary>
             {issues.map((r) => (
               <p key={r.network + r.address} className="mt-2 break-words text-slate-300">

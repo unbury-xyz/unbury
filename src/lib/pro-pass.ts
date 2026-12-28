@@ -4,7 +4,7 @@ import path from "node:path";
 import { SOLANA_CONSTANTS, resolveArchiveSolanaRpc } from "@/config/chains";
 import { FEE_CONFIG, hasTreasuryAddress } from "@/config/fees";
 import { hasLiveSolPrice, getCorePrices } from "@/lib/prices";
-import { hasUpstash, upstashCmd } from "@/lib/redis";
+import { hasUpstash, upstashCmd, upstashPipeline } from "@/lib/redis";
 
 export const PRO_COOKIE_NAME = "dz_pro_session";
 
@@ -15,7 +15,7 @@ export const PRO_PLAN = {
   priceUsdcUnits: 3_000_000n, // 3.00 USDC (6 decimals)
   minUsdcAcceptUnits: 2_950_000n,
   maxUsdcAcceptUnits: 3_150_000n, // reject unrelated whale transfers on public treasury explorer
-  maxPaymentAgeSec: 1800, // tx must be confirmed within last 30 minutes (blocks old tx replay!)
+  maxPaymentAgeSec: 86_400, // 24-hour tx recovery window (1-tx-per-pass replay protection enforced atomically)
   priceSol: Math.ceil((3 / FALLBACK_SOL_USD) * 1e6) / 1e6, // fallback display only; live verification uses current SOL spot price
   credits: 50,
   durationDays: 30,
@@ -91,6 +91,176 @@ interface LocalStoreData {
 const STORE_PATH = path.join(process.cwd(), ".dustzero-pro-store.json");
 const ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
+const SOL_QUOTE_TTL_MS = 15 * 60_000;
+const SOL_QUOTE_REDIS_KEY = "dz:sol:quotes";
+const MAX_LOCAL_SOL_QUOTES = 128;
+const PAID_SCAN_RESULT_TTL_SEC = 15 * 60;
+const MAX_PAID_SCAN_RESULT_BYTES = 400 * 1024;
+const MAX_LOCAL_PAID_SCAN_RESULTS = 64;
+
+const recentSolQuotes = new Map<string, number>();
+const paidScanResultCache = new Map<string, { raw: string; expiresAt: number }>();
+
+export function canRenewOrPurchasePass(
+  pass: Pick<ProPassRecord, "creditsRemaining"> | null | undefined,
+): boolean {
+  return !pass || pass.creditsRemaining <= 0;
+}
+
+function normalizeWalletKey(addr: string): string {
+  const trimmed = addr.trim();
+  return /^0x[a-fA-F0-9]{40}$/.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+function paidScanResultKey(passId: string, job: string, addr: string): string {
+  return (
+    "dz:scanres:" +
+    crypto
+      .createHash("sha256")
+      .update(JSON.stringify([passId, job, normalizeWalletKey(addr)]))
+      .digest("hex")
+  );
+}
+
+/**
+ * Records a recently displayed live SOL quote for 15 minutes so a customer who pays the
+ * exact displayed SOL amount during checkout is never falsely rejected if spot price ticks.
+ */
+export async function recordIssuedSolQuote(priceSol: number): Promise<void> {
+  if (!Number.isFinite(priceSol) || priceSol <= 0) return;
+  const normalized = (Math.round(priceSol * 1e6) / 1e6).toFixed(6);
+  const now = Date.now();
+  const expiresAt = now + SOL_QUOTE_TTL_MS;
+
+  for (const [k, exp] of recentSolQuotes.entries()) {
+    if (exp <= now) recentSolQuotes.delete(k);
+  }
+  if (recentSolQuotes.has(normalized)) recentSolQuotes.delete(normalized);
+  while (recentSolQuotes.size >= MAX_LOCAL_SOL_QUOTES) {
+    const oldest = recentSolQuotes.keys().next().value;
+    if (oldest === undefined) break;
+    recentSolQuotes.delete(oldest);
+  }
+  recentSolQuotes.set(normalized, expiresAt);
+
+  if (hasUpstash()) {
+    await upstashPipeline([
+      ["ZADD", SOL_QUOTE_REDIS_KEY, expiresAt, normalized],
+      ["ZREMRANGEBYSCORE", SOL_QUOTE_REDIS_KEY, "-inf", now],
+      ["EXPIRE", SOL_QUOTE_REDIS_KEY, Math.ceil(SOL_QUOTE_TTL_MS / 1000) + 60],
+    ]).catch(() => null);
+  }
+}
+
+export async function isWithinRecentSolQuotes(
+  paidSol: number,
+  livePriceSol: number,
+): Promise<boolean> {
+  if (!Number.isFinite(paidSol) || paidSol <= 0) return false;
+  if (
+    Number.isFinite(livePriceSol) &&
+    livePriceSol > 0 &&
+    paidSol >= livePriceSol * 0.95 &&
+    paidSol <= livePriceSol * 1.05
+  ) {
+    return true;
+  }
+
+  const now = Date.now();
+  for (const [quoteStr, exp] of recentSolQuotes.entries()) {
+    if (exp <= now) {
+      recentSolQuotes.delete(quoteStr);
+      continue;
+    }
+    const q = Number(quoteStr);
+    if (Number.isFinite(q) && q > 0 && paidSol >= q * 0.98 && paidSol <= q * 1.05) {
+      return true;
+    }
+  }
+
+  if (hasUpstash()) {
+    const quotes = await upstashCmd<string[]>(["ZRANGEBYSCORE", SOL_QUOTE_REDIS_KEY, now, "+inf"]);
+    if (Array.isArray(quotes)) {
+      for (const quoteStr of quotes) {
+        const q = Number(quoteStr);
+        if (Number.isFinite(q) && q > 0 && paidSol >= q * 0.98 && paidSol <= q * 1.05) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Caches a completed paid archive wallet scan for 15 minutes (capped <= 400 KB) so an
+ * interrupted scan retry with the same `x-scan-id` delivers the paid result cleanly
+ * without re-querying archive RPCs or double-charging credits.
+ */
+export async function storePaidScanResult(
+  passId: string,
+  job: string,
+  addr: string,
+  payload: unknown,
+): Promise<boolean> {
+  if (!passId || !job || !addr) return false;
+  let raw: string;
+  try {
+    raw = JSON.stringify(payload);
+  } catch {
+    return false;
+  }
+  if (!raw || Buffer.byteLength(raw, "utf8") > MAX_PAID_SCAN_RESULT_BYTES) {
+    return false;
+  }
+
+  const key = paidScanResultKey(passId, job, addr);
+  if (hasUpstash()) {
+    const res = await upstashCmd<string>(["SET", key, raw, "EX", PAID_SCAN_RESULT_TTL_SEC]);
+    return res === "OK";
+  }
+
+  const now = Date.now();
+  for (const [k, entry] of paidScanResultCache.entries()) {
+    if (entry.expiresAt <= now) paidScanResultCache.delete(k);
+  }
+  if (paidScanResultCache.has(key)) paidScanResultCache.delete(key);
+  while (paidScanResultCache.size >= MAX_LOCAL_PAID_SCAN_RESULTS) {
+    const oldest = paidScanResultCache.keys().next().value;
+    if (oldest === undefined) break;
+    paidScanResultCache.delete(oldest);
+  }
+  paidScanResultCache.set(key, { raw, expiresAt: now + PAID_SCAN_RESULT_TTL_SEC * 1000 });
+  return true;
+}
+
+export async function getPaidScanResult<T>(
+  passId: string,
+  job: string,
+  addr: string,
+): Promise<T | null> {
+  if (!passId || !job || !addr) return null;
+  const key = paidScanResultKey(passId, job, addr);
+  let raw: string | null = null;
+  if (hasUpstash()) {
+    const hit = await upstashCmd<string>(["GET", key]);
+    raw = typeof hit === "string" ? hit : null;
+  } else {
+    const entry = paidScanResultCache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      paidScanResultCache.delete(key);
+      return null;
+    }
+    raw = entry.raw;
+  }
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
 export async function canAcceptPayments(): Promise<boolean> {
   // Serverless filesystems and ephemeral signing keys cannot preserve a purchase.
   if (
@@ -467,7 +637,7 @@ async function fetchEvmRpcWithFailover<T>(
 
 /**
  * Verifies a real on-chain USDC (Base/Arbitrum/Solana) or SOL (Solana) Pro Pass payment
- * with multi-RPC failover, 30-min freshness window, and atomic replay protection.
+ * with multi-RPC failover, 24-hour recovery window, recent SOL quote tolerance, and atomic replay protection.
  */
 export async function verifyProPaymentOnChain(params: {
   rail: PaymentRailId;
@@ -537,7 +707,7 @@ export async function verifyProPaymentOnChain(params: {
     if (nowSec - blockTs > PRO_PLAN.maxPaymentAgeSec) {
       return {
         ok: false,
-        error: "Payment transaction is older than 30 minutes and cannot activate a new Pass.",
+        error: "Payment transaction is older than 24 hours and cannot activate a new Pass.",
       };
     }
 
@@ -585,7 +755,7 @@ export async function verifyProPaymentOnChain(params: {
     if (!tx.blockTime || nowSec - tx.blockTime > PRO_PLAN.maxPaymentAgeSec) {
       return {
         ok: false,
-        error: "Solana payment transaction is older than 30 minutes and cannot activate a new Pass.",
+        error: "Solana payment transaction is older than 24 hours and cannot activate a new Pass.",
       };
     }
     const sumForTreasury = (
@@ -635,15 +805,9 @@ export async function verifyProPaymentOnChain(params: {
     if (!tx.blockTime || nowSec - tx.blockTime > PRO_PLAN.maxPaymentAgeSec) {
       return {
         ok: false,
-        error: "Solana payment transaction is older than 30 minutes and cannot activate a new Pass.",
+        error: "Solana payment transaction is older than 24 hours and cannot activate a new Pass.",
       };
     }
-    if (!hasLiveSolPrice())
-      return {
-        ok: false,
-        pending: true,
-        error: "Waiting for a live SOL price. Keep your signature and retry verification.",
-      };
     const keys = (tx.transaction?.message?.accountKeys || []).map((k) =>
       typeof k === "string" ? k : k.pubkey,
     );
@@ -652,7 +816,20 @@ export async function verifyProPaymentOnChain(params: {
       return { ok: false, error: "Transaction does not pay the Unbury Solana treasury." };
     }
     const delta = (tx.meta?.postBalances?.[idx] || 0) - (tx.meta?.preBalances?.[idx] || 0);
-    if (delta < solPricing.minLamports || delta > solPricing.maxLamports) {
+    const paidSol = delta / 1e9;
+    if (!hasLiveSolPrice()) {
+      const matchedQuote = await isWithinRecentSolQuotes(paidSol, 0);
+      if (!matchedQuote) {
+        return {
+          ok: false,
+          pending: true,
+          error: "Waiting for a live SOL price. Keep your signature and retry verification.",
+        };
+      }
+      return { ok: true };
+    }
+    const inLiveRange = delta >= solPricing.minLamports && delta <= solPricing.maxLamports;
+    if (!inLiveRange && !(await isWithinRecentSolQuotes(paidSol, solPricing.solAmount))) {
       return {
         ok: false,
         error: `Transferred SOL must match ~$${PRO_PLAN.priceUsd} (~${solPricing.solAmount} SOL at live spot price).`,

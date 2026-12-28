@@ -26,8 +26,9 @@ function safeBigInt(val: unknown): bigint {
 /**
  * Unified Bridge & Cross-Chain Quote Endpoint
  * Supports:
- * - provider="relay": EVM -> EVM instant cross-chain swaps/bridges via Relay /quote/v2
- *   with automatic LI.FI /v1/quote fallback (both 100% zero-API-key!)
+ * - provider="relay": EVM -> EVM instant cross-chain swaps/bridges via Relay /quote/v3
+ *   (when RELAY_API_KEY is configured, ahead of /quote/v2 throttling on Jan 9, 2027) or
+ *   keyless /quote/v2, with automatic LI.FI /v1/quote and Gas.zip v2 fallback!
  * - provider="layerswap": Starknet (USDC/ETH/USDT) -> Arbitrum/Base ETH via Layerswap v2
  */
 export async function POST(req: NextRequest) {
@@ -90,12 +91,7 @@ export async function POST(req: NextRequest) {
       tradeType: "EXACT_INPUT",
     };
 
-    const relayHeaders: Record<string, string> = { "content-type": "application/json" };
-    if (relayApiKey) {
-      relayHeaders["x-api-key"] = relayApiKey;
-      payload.referrer = FEE_CONFIG.integrators.lifi || "unbury";
-    }
-    // Relay /quote/v2 supports native keyless `appFees` baked directly into the bridge quote (0 extra popups!)
+    // Relay supports native `appFees` baked directly into the bridge quote (0 extra popups!)
     if (hasIntegratorFee("evm")) {
       payload.appFees = [
         {
@@ -105,37 +101,94 @@ export async function POST(req: NextRequest) {
       ];
     }
 
-    // 1. Primary: Relay /quote/v2 (fast, ultra-low fees, zero API key required)
-    let relayError = "";
-    if (provider === "relay" || provider === "relay-only")
-      try {
-        const res = await fetch(`${RELAY_API_URL}/quote/v2`, {
-          method: "POST",
-          headers: relayHeaders,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(7000),
-          cache: "no-store",
-        });
-        const json = await res.json();
-        const d = json?.details;
-        if (
-          res.ok &&
-          Array.isArray(json?.steps) &&
-          json.steps.length > 0 &&
-          d?.sender?.toLowerCase() === user.toLowerCase() &&
+    const isValidRelayQuote = (json: Record<string, unknown> | null): boolean => {
+      if (!json || !Array.isArray(json.steps) || json.steps.length === 0) return false;
+      const d = json.details as
+        | {
+            sender?: string;
+            recipient?: string;
+            currencyIn?: { amount?: string; currency?: { chainId?: unknown; address?: string } };
+            currencyOut?: { currency?: { chainId?: unknown; address?: string } };
+          }
+        | undefined;
+      return Boolean(
+        d?.sender?.toLowerCase() === user.toLowerCase() &&
           d?.recipient?.toLowerCase() === recipient.toLowerCase() &&
           d?.currencyIn?.amount === amount &&
           Number(d?.currencyIn?.currency?.chainId) === originChainId &&
           Number(d?.currencyOut?.currency?.chainId) === destinationChainId &&
           d?.currencyIn?.currency?.address?.toLowerCase() === originCurrency.toLowerCase() &&
-          d?.currencyOut?.currency?.address?.toLowerCase() === destinationCurrency.toLowerCase()
-        ) {
-          return NextResponse.json({ ...json, routeProvider: "relay" });
+          d?.currencyOut?.currency?.address?.toLowerCase() === destinationCurrency.toLowerCase(),
+      );
+    };
+
+    const callRelayQuote = async (
+      version: "v3" | "v2",
+      apiKey?: string,
+    ): Promise<{
+      ok: boolean;
+      status: number;
+      json: Record<string, unknown> | null;
+      error?: string;
+    }> => {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      const reqPayload: Record<string, unknown> = { ...payload };
+      if (apiKey) {
+        headers["x-api-key"] = apiKey;
+        reqPayload.referrer = FEE_CONFIG.integrators.lifi || "unbury";
+      }
+      const res = await fetch(`${RELAY_API_URL}/quote/${version}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(reqPayload),
+        signal: AbortSignal.timeout(7000),
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (res.ok && isValidRelayQuote(json)) {
+        return { ok: true, status: res.status, json };
+      }
+      const msg =
+        typeof json?.message === "string" && json.message.trim()
+          ? json.message.trim()
+          : `Relay HTTP ${res.status}`;
+      return { ok: false, status: res.status, json, error: msg };
+    };
+
+    // 1. Primary: Relay /quote/v3 (when RELAY_API_KEY is set, ahead of /quote/v2 throttling on
+    //    Jan 9, 2027), with clean automatic fallback to keyless /quote/v2 when unset or v3 rejects auth.
+    let relayError = "";
+    if (provider === "relay" || provider === "relay-only") {
+      try {
+        let shouldTryV2 = !relayApiKey;
+        if (relayApiKey) {
+          const v3 = await callRelayQuote("v3", relayApiKey);
+          if (v3.ok && v3.json) {
+            return NextResponse.json({ ...v3.json, routeProvider: "relay" });
+          }
+          relayError = v3.error || `Relay HTTP ${v3.status}`;
+          const errorCode = String(v3.json?.errorCode || "");
+          if (
+            v3.status === 401 ||
+            v3.status === 403 ||
+            v3.status === 404 ||
+            errorCode === "UNAUTHORIZED_QUOTE" ||
+            errorCode === "INVALID_REQUEST_PARAMS"
+          ) {
+            shouldTryV2 = true;
+          }
         }
-        relayError = json?.message || `Relay HTTP ${res.status}`;
+        if (shouldTryV2) {
+          const v2 = await callRelayQuote("v2");
+          if (v2.ok && v2.json) {
+            return NextResponse.json({ ...v2.json, routeProvider: "relay" });
+          }
+          relayError = v2.error || relayError || `Relay HTTP ${v2.status}`;
+        }
       } catch (e) {
         relayError = e instanceof Error ? e.message : "Relay unavailable";
       }
+    }
 
     // 2. Automatic Fallback: LI.FI /v1/quote (zero API key, covers extra chains & pairs!)
     if (provider === "relay" || provider === "lifi")

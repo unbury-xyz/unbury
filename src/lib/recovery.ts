@@ -456,6 +456,7 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
   };
   actions.sort((a, b) => tierWeight[a.priority] - tierWeight[b.priority] || b.usdValue - a.usdValue);
 
+  const isPartial = scanIssues(summary).length > 0;
   const claimNowUsd = summary.claimableUsd;
   const lockedTotalUsd = summary.lockedUsd;
   const hasClaim = claimNowUsd >= 0.01;
@@ -467,6 +468,8 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
     verdict = "recoverable";
   } else if (hasLocked) {
     verdict = "locked_only";
+  } else if (isPartial && summary.totalFoundUsd === 0) {
+    verdict = "incomplete";
   }
 
   let headline = "No hidden claims or stuck escrows detected on the scanned addresses.";
@@ -484,7 +487,7 @@ export function buildDeterministicRecoveryReport(summary: UnifiedScanSummary): A
 
   return {
     mode: "deterministic",
-    headline: scanIssues(summary).length
+    headline: isPartial
       ? "Partial scan · " +
         (summary.totalFoundUsd ? headline : "Balance unknown. Retry unavailable sources.")
       : headline,

@@ -331,6 +331,11 @@ export function Scanner({
           {count} / {limit} wallets
         </span>
       </div>
+      {!passActive && (
+        <p className="scanner-tier-hint">
+          Free: {limit} wallets · Deep Pass: 50 wallets + 15-chain archive
+        </p>
+      )}
     </>
   );
 }

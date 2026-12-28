@@ -45,6 +45,8 @@ import type {
   SolanaTokenAccountItem,
   StarknetAddressScan,
   StuckNonceItem,
+  TxConfirmHandler,
+  TxReviewDetails,
   UnifiedScanSummary,
 } from "@/lib/types";
 import {
@@ -247,9 +249,36 @@ export function SweepWorkspace({
   const [evmTxMap, setEvmTxMap] = useState<
     Record<
       string,
-      { loading?: boolean; txHash?: string; explorerTxUrl?: string; routeProvider?: string; error?: string }
+      {
+        loading?: boolean;
+        pendingRefresh?: boolean;
+        txHash?: string;
+        explorerTxUrl?: string;
+        routeProvider?: string;
+        error?: string;
+      }
     >
   >({});
+  const evmAddrRef = useRef("");
+  useEffect(() => {
+    evmAddrRef.current = evmAddr;
+  }, [evmAddr]);
+
+  const withReviewContext =
+    (extra: Partial<TxReviewDetails>): TxConfirmHandler =>
+    (details) => {
+      let approvalScope = details.approvalScope ?? extra.approvalScope;
+      if (!approvalScope && details.steps?.length) {
+        if (details.steps.some((s) => /setApprovalForAll|collection-wide/i.test(s))) {
+          approvalScope = "Unlimited (collection-wide setApprovalForAll)";
+        } else if (details.steps.some((s) => /Approve token #/i.test(s))) {
+          approvalScope = "Single NFT token approval";
+        } else if (details.steps.some((s) => /Approve exact/i.test(s))) {
+          approvalScope = "Exact amount only";
+        }
+      }
+      return confirmTx({ ...extra, ...details, ...(approvalScope ? { approvalScope } : {}) });
+    };
   const [nftSellMap, setNftSellMap] = useState<
     Record<string, { loading?: boolean; txHash?: string; explorerTxUrl?: string; error?: string }>
   >({});
@@ -500,7 +529,11 @@ export function SweepWorkspace({
         ownerAddress: solAddr,
         selectedAccounts: selectedSolAccounts,
         allowBurnDust: proBurnMode && !isRecoverMode,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: solAddr,
+          toAddress: solAddr,
+          assetLabel: `${selectedSolAccounts.length} Solana token account${selectedSolAccounts.length === 1 ? "" : "s"}`,
+        }),
       });
       setSolResult(res);
       setTimeout(async () => {
@@ -530,7 +563,11 @@ export function SweepWorkspace({
         provider: activeSolWallet.provider,
         ownerAddress: solAddr,
         action,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: solAddr,
+          toAddress: action.kind === "withdraw" ? solAddr : action.stakePubkey,
+          assetLabel: `${(action.lamports / 1e9).toFixed(4)} SOL native stake`,
+        }),
       });
       setSolStakeMap((m) => ({ ...m, [key]: { loading: false, sig: res.signature } }));
       setTimeout(() => {
@@ -558,7 +595,11 @@ export function SweepWorkspace({
         provider: activeSolWallet.provider,
         ownerAddress: solAddr,
         account,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: solAddr,
+          toAddress: solAddr,
+          assetLabel: `${fmtBal(account.uiAmount)} ${account.symbol} → SOL`,
+        }),
       });
       setSolSwapMap((m) => ({
         ...m,
@@ -620,18 +661,33 @@ export function SweepWorkspace({
     setEvmError("");
   };
 
-  const handleRescanEvm = async () => {
-    if (!evmAddr) return;
+  const rescanEvmAddress = async (targetAddr: string) => {
+    if (!targetAddr || evmAddrRef.current.toLowerCase() !== targetAddr.toLowerCase()) return;
     setEvmError("");
     setEvmLoading(true);
     try {
-      const rep = await scanAddress(evmAddr);
+      const rep = await scanAddress(targetAddr);
+      if (evmAddrRef.current.toLowerCase() !== targetAddr.toLowerCase()) return;
       setEvmScan(rep.evm[0] || null);
+      setEvmTxMap((prev) => {
+        const next: typeof prev = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[k] = v.pendingRefresh ? { ...v, pendingRefresh: false } : v;
+        }
+        return next;
+      });
     } catch (e) {
-      setEvmError(e instanceof Error ? e.message : "Rescan failed");
+      if (evmAddrRef.current.toLowerCase() === targetAddr.toLowerCase()) {
+        setEvmError(e instanceof Error ? e.message : "Rescan failed");
+      }
     } finally {
       setEvmLoading(false);
     }
+  };
+
+  const handleRescanEvm = async () => {
+    if (!evmAddr) return;
+    await rescanEvmAddress(evmAddr);
   };
 
   const handleSweepSingleEvm = async (holding: EvmTokenHolding) => {
@@ -640,32 +696,47 @@ export function SweepWorkspace({
       return;
     }
     const key = `${holding.chainKey}:${holding.tokenAddress || "native"}`;
+    const targetAddr = evmAddr;
+    const destAddr = evmDestAddr.trim() || evmAddr;
     setEvmTxMap((m) => ({ ...m, [key]: { loading: true } }));
     try {
       const res = await executeEvmRelaySweep({
         provider: activeEvmWallet.provider,
         userAddress: evmAddr,
-        destinationAddress: evmDestAddr.trim() || evmAddr,
+        destinationAddress: destAddr,
         destinationChainId: evmDestChain,
         holding,
         nativeUsd: holding.nativePriceUsd || (holding.isNative ? holding.priceUsd : 0),
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: evmAddr,
+          toAddress: destAddr,
+          chainId: holding.chainId,
+          assetLabel: `${fmtBal(holding.balance)} ${holding.symbol}`,
+        }),
       });
+      const succeeded = Boolean(res.txHash && !res.error);
       setEvmTxMap((m) => ({
         ...m,
         [key]: {
           loading: false,
+          pendingRefresh: succeeded,
           txHash: res.txHash,
           explorerTxUrl: res.explorerTxUrl,
           routeProvider: res.routeProvider,
           error: res.error,
         },
       }));
+      if (succeeded) {
+        window.setTimeout(() => {
+          void rescanEvmAddress(targetAddr);
+        }, 3500);
+      }
     } catch (e) {
       setEvmTxMap((m) => ({
         ...m,
         [key]: {
           loading: false,
+          pendingRefresh: false,
           error: e instanceof Error ? e.message : "Rejected or failed",
         },
       }));
@@ -683,7 +754,12 @@ export function SweepWorkspace({
         provider: activeEvmWallet.provider,
         userAddress: evmAddr,
         offer,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: evmAddr,
+          toAddress: evmAddr,
+          chainId: offer.chainId,
+          assetLabel: `${offer.collectionName} #${offer.tokenId}`,
+        }),
       });
       setNftSellMap((m) => ({
         ...m,
@@ -712,7 +788,12 @@ export function SweepWorkspace({
         provider: activeEvmWallet.provider,
         userAddress: evmAddr,
         stuck,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: evmAddr,
+          toAddress: evmAddr,
+          chainId: stuck.chainId,
+          assetLabel: `0-value cancel (nonce #${stuck.latestNonce})`,
+        }),
       });
       setNonceFixMap((m) => ({
         ...m,
@@ -737,13 +818,19 @@ export function SweepWorkspace({
     }
     setChainBatchMap((m) => ({ ...m, [chainId]: { loading: true } }));
     try {
+      const destAddr = evmDestAddr.trim();
       const res = await executeEvmChainBatchSend({
         provider: activeEvmWallet.provider,
         userAddress: evmAddr,
-        destinationAddress: evmDestAddr.trim(),
+        destinationAddress: destAddr,
         chainId,
         holdings,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: evmAddr,
+          toAddress: destAddr,
+          chainId,
+          assetLabel: `${holdings.length} tokens on ${holdings[0]?.chainName || `Chain ${chainId}`}`,
+        }),
       });
       setChainBatchMap((m) => ({
         ...m,
@@ -781,7 +868,12 @@ export function SweepWorkspace({
         claim: finding.claimAction,
         grossUsd: finding.usdValue,
         nativeUsd: evmScan?.gasPricesUsd?.[finding.claimAction.chainId] || 0,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: evmAddr,
+          toAddress: evmAddr,
+          chainId: finding.claimAction.chainId,
+          assetLabel: `${finding.protocol} (${fmtUsd(finding.usdValue)})`,
+        }),
       });
       setClaimMap((m) => ({
         ...m,
@@ -813,7 +905,13 @@ export function SweepWorkspace({
         action: prot.withdrawAction,
         grossUsd: prot.actionUsd || 0,
         nativeUsd: evmScan?.gasPricesUsd?.[prot.withdrawAction.chainId] || 0,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: evmAddr,
+          toAddress: evmAddr,
+          chainId: prot.withdrawAction.chainId,
+          assetLabel: `${prot.name} (${fmtUsd(prot.actionUsd ?? prot.usdValue)})`,
+          ...(prot.withdrawAction.needApprove ? { approvalScope: "Exact amount only" } : {}),
+        }),
       });
       setDefiWithdrawMap((m) => ({
         ...m,
@@ -913,7 +1011,14 @@ export function SweepWorkspace({
         scan: snScan,
         destinationEvmAddress: snBridgeDest.trim(),
         includeBridge: snIncludeBridge,
-        confirmHandler: confirmTx,
+        confirmHandler: withReviewContext({
+          fromAddress: snAddr || snScan.address,
+          toAddress:
+            snIncludeBridge && snBridgeDest.trim()
+              ? snBridgeDest.trim()
+              : snAddr || snScan.address,
+          assetLabel: `Starknet multicall (${fmtUsd(snScan.totalUsd)})`,
+        }),
       });
       setSnResult(res);
     } catch (e) {
@@ -946,7 +1051,7 @@ export function SweepWorkspace({
           aria-label="Ecosystem"
           className="relative inline-flex items-center p-1 rounded-lg bg-panel border border-white/[0.08]"
         >
-          <SegmentedControlIndicator className="dz-seg-indicator rounded-md bg-white shadow-sm" />
+          <SegmentedControlIndicator className="dz-seg-indicator rounded-md bg-[#f6f4ee] shadow-sm" />
           {(isRecoverMode
             ? [
                 { id: "evm" as const, label: "EVM Claims" },
@@ -1088,7 +1193,7 @@ export function SweepWorkspace({
                           key={w.id}
                           onClick={() => handleConnectSol(w)}
                           disabled={solLoading}
-                          className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 text-xs font-semibold transition cursor-pointer"
+                          className="h-8 px-3.5 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold transition cursor-pointer"
                         >
                           {solLoading ? "Connecting…" : `Connect ${w.name}`}
                         </button>
@@ -1101,34 +1206,38 @@ export function SweepWorkspace({
                   )}
                 </div>
 
+                {/* Proactive wallet install + mobile browser guidance when no Solana extension is detected */}
+                {!solAddr && solWallets.length === 0 && (
+                  <div className="px-5 py-3.5 bg-canvas border-b border-white/[0.07] text-xs text-slate-300 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-slate-200 font-medium">Install a Solana wallet:</span>
+                      {[
+                        { name: "Phantom", href: "https://phantom.app" },
+                        { name: "Solflare", href: "https://solflare.com" },
+                        { name: "Backpack", href: "https://backpack.app" },
+                      ].map((w) => (
+                        <a
+                          key={w.name}
+                          href={w.href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="h-7 px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] hover:border-action/50 text-slate-100 font-medium inline-flex items-center gap-1 transition"
+                        >
+                          <span>{w.name}</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </a>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      On mobile? Open Unbury inside your wallet&apos;s built-in browser.
+                    </p>
+                  </div>
+                )}
+
                 {/* Inline connect guidance when user clicked an action while disconnected */}
-                {connectHintEco === "solana" && !solAddr && (
+                {connectHintEco === "solana" && !solAddr && solWallets.length > 0 && (
                   <div className="px-5 py-3 bg-amber-500/[0.08] border-b border-amber-400/25 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
-                    {solWallets.length > 0 ? (
-                      <span>Select a Solana wallet above to load &amp; sign your transaction.</span>
-                    ) : (
-                      <span>
-                        No Solana browser wallet detected — install{" "}
-                        <a
-                          href="https://phantom.app"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline text-white"
-                        >
-                          Phantom
-                        </a>{" "}
-                        or{" "}
-                        <a
-                          href="https://solflare.com"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline text-white"
-                        >
-                          Solflare
-                        </a>{" "}
-                        (or open Unbury in your mobile wallet browser).
-                      </span>
-                    )}
+                    <span>Select a Solana wallet above to load &amp; sign your transaction.</span>
                     <button
                       type="button"
                       onClick={() => setConnectHintEco(null)}
@@ -1641,7 +1750,7 @@ export function SweepWorkspace({
                     key={w.id}
                     onClick={() => handleConnectEvm(w)}
                     disabled={evmLoading}
-                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 text-xs font-semibold cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold cursor-pointer"
                   >
                     {evmLoading ? "Connecting…" : `Connect ${w.name}`}
                   </button>
@@ -1652,33 +1761,36 @@ export function SweepWorkspace({
             )}
           </div>
 
-          {connectHintEco === "evm" && !evmAddr && (
+          {/* Proactive wallet install + mobile browser guidance when no EVM extension is detected */}
+          {!evmAddr && evmWallets.length === 0 && (
+            <div className="px-5 py-3.5 bg-canvas border-b border-white/[0.07] text-xs text-slate-300 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-200 font-medium">Install an EVM wallet:</span>
+                {[
+                  { name: "Rabby", href: "https://rabby.io" },
+                  { name: "MetaMask", href: "https://metamask.io" },
+                ].map((w) => (
+                  <a
+                    key={w.name}
+                    href={w.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-7 px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] hover:border-action/50 text-slate-100 font-medium inline-flex items-center gap-1 transition"
+                  >
+                    <span>{w.name}</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </a>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                On mobile? Open Unbury inside your wallet&apos;s built-in browser.
+              </p>
+            </div>
+          )}
+
+          {connectHintEco === "evm" && !evmAddr && evmWallets.length > 0 && (
             <div className="px-5 py-3 bg-amber-500/[0.08] border-b border-amber-400/25 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
-              {evmWallets.length > 0 ? (
-                <span>Choose an EVM browser wallet above to verify &amp; sign this transaction.</span>
-              ) : (
-                <span>
-                  No EVM browser wallet detected — install{" "}
-                  <a
-                    href="https://rabby.io"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline text-white"
-                  >
-                    Rabby
-                  </a>{" "}
-                  or{" "}
-                  <a
-                    href="https://metamask.io"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline text-white"
-                  >
-                    MetaMask
-                  </a>{" "}
-                  (or open Unbury inside your mobile wallet browser).
-                </span>
-              )}
+              <span>Choose an EVM browser wallet above to verify &amp; sign this transaction.</span>
               <button
                 type="button"
                 onClick={() => setConnectHintEco(null)}
@@ -2142,7 +2254,7 @@ export function SweepWorkspace({
                             </div>
                           )}
                           {st?.txHash && (
-                            <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                            <div className="text-[11px] font-mono text-emerald-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               {st.explorerTxUrl ? (
                                 <a
                                   href={st.explorerTxUrl}
@@ -2156,7 +2268,13 @@ export function SweepWorkspace({
                               ) : (
                                 <span>Tx {shortAddr(st.txHash, 8, 6)}</span>
                               )}
-                              {st.routeProvider ? ` · ${st.routeProvider}` : ""}
+                              {st.routeProvider ? <span>· {st.routeProvider}</span> : null}
+                              {st.pendingRefresh && (
+                                <span className="text-amber-300 inline-flex items-center gap-1">
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Pending refresh</span>
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2177,14 +2295,23 @@ export function SweepWorkspace({
                           <button
                             type="button"
                             onClick={() => handleSweepSingleEvm(h)}
-                            disabled={Boolean(activeEvmWallet) && (!destValid || st?.loading || h.usdValue < 0.2)}
-                            className="h-7 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.16] disabled:opacity-35 text-slate-50 text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed"
+                            disabled={
+                              Boolean(activeEvmWallet) &&
+                              (!destValid || st?.loading || st?.pendingRefresh || h.usdValue < 0.2)
+                            }
+                            className={`h-7 px-3 rounded-md text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed ${
+                              st?.pendingRefresh
+                                ? "bg-amber-500/15 border border-amber-400/30 text-amber-200 opacity-90"
+                                : "bg-white/[0.08] hover:bg-white/[0.16] disabled:opacity-35 text-slate-50"
+                            }`}
                           >
                             {st?.loading
                               ? "Checking…"
-                              : !activeEvmWallet
-                                ? "Connect wallet"
-                                : "Preview net"}
+                              : st?.pendingRefresh
+                                ? "Pending refresh"
+                                : !activeEvmWallet
+                                  ? "Connect wallet"
+                                  : "Preview net"}
                           </button>
                         )}
                       </div>
@@ -2261,7 +2388,7 @@ export function SweepWorkspace({
                     key={w.id}
                     onClick={() => handleConnectSn(w)}
                     disabled={snLoading}
-                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 text-xs font-semibold cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg bg-action hover:bg-action-hover text-slate-950 text-xs font-semibold cursor-pointer"
                   >
                     {snLoading ? "Connecting…" : `Connect ${w.name}`}
                   </button>
@@ -2395,7 +2522,7 @@ export function SweepWorkspace({
       {/* Pro Burn Mode Safety Dialog (@ui-sdk/react/dialog) */}
       <Dialog open={proWarningOpen} onOpenChange={setProWarningOpen}>
         <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
-        <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-hidden">
           <DialogContent className="relative w-full max-w-md rounded-2xl bg-panel border border-amber-500/30 p-6 space-y-4 text-slate-50 focus:outline-none">
             <div className="flex items-center gap-2.5 text-amber-400">
               <AlertTriangle className="w-4 h-4 shrink-0" />

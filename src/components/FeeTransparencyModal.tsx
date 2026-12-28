@@ -48,8 +48,10 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
   const jupiterFeeActive = Boolean(
     FEE_CONFIG.integrators.jupiterFeeAccount && hasIntegratorFee("solana"),
   );
-  const lifiFeeActive = hasIntegratorFee("evm");
+  const relayFeeActive = hasIntegratorFee("evm");
+  const lifiFeeActive = Boolean(FEE_CONFIG.integrators.lifi) && hasIntegratorFee("evm");
   const avnuFeeActive = hasIntegratorFee("starknet");
+  const integratorPct = (FEE_CONFIG.integratorFeeBps / 100).toFixed(2);
 
   const handleInitWsolFeeAccount = async () => {
     setInitError("");
@@ -108,7 +110,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
       }}
     >
       <DialogBackdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
-      <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <DialogViewport className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-hidden">
         <DialogContent className="relative rounded-2xl bg-panel border border-white/[0.12] max-w-md w-full p-6 space-y-5 text-slate-50 focus:outline-none">
           <DialogClose
             className="modal-close-btn absolute top-3.5 right-3.5 text-slate-300 hover:text-white hover:bg-white/[0.08] cursor-pointer"
@@ -123,35 +125,45 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
             </DialogTitle>
             <DialogDescription className="text-xs text-slate-300 mt-1 leading-relaxed">
               Defined openly in <code className="font-mono text-slate-100">src/config/fees.ts</code>.
-              Scanning, 1-click claims, and direct exchange deposits are free — fees only apply on
-              Solana rent reclaim or optional swaps/bridges.
+              Scans, 1-click claims, and Cash out carry a 0% Unbury fee (network gas still applies
+              on on-chain transactions).
             </DialogDescription>
           </div>
 
           <div className="space-y-2.5 text-xs font-mono border-t border-b border-white/[0.08] py-4">
-            <div className="flex justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <span className="text-slate-300">Read-only scan &amp; 1-click claims</span>
-              <span className="text-emerald-400">Free (0%)</span>
+              <span className="text-emerald-400 text-right">
+                0% Unbury fee · Network gas still applies
+              </span>
             </div>
-            <div className="flex justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <span className="text-slate-300">Exchange deposit (Cash out)</span>
-              <span className="text-emerald-400">Free (0%)</span>
+              <span className="text-emerald-400 text-right">
+                0% Unbury fee · Network gas still applies
+              </span>
             </div>
-            <div className="flex justify-between gap-3">
-              <span className="text-slate-300">Deep Research Pass (50 wallets · 30d)</span>
-              <span className="text-white">$3.00</span>
+            <div className="space-y-1">
+              <div className="flex items-start justify-between gap-3">
+                <span className="text-slate-300">Deep Research Pass (50 wallets · 30d)</span>
+                <span className="text-white text-right">$3.00 USDC · live SOL quote</span>
+              </div>
+              <p className="text-[11px] font-sans text-slate-400 leading-snug">
+                Flat $3.00 in USDC on Base, Arbitrum, or Solana; Solana SOL checkout uses a live
+                SOL/USD quote fetched at payment time.
+              </p>
             </div>
-            <div className="flex justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <span className="text-slate-300">Solana ATA rent reclaim</span>
-              <span className="text-white">
+              <span className="text-white text-right">
                 {isTreasuryConfigured("solana")
                   ? `${FEE_CONFIG.protocolFeePercent} of rent`
                   : "0% (treasury unset)"}
               </span>
             </div>
-            <div className="flex justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <span className="text-slate-300">Swap / Bridge integrator (in quote)</span>
-              <span className="text-white">{(FEE_CONFIG.integratorFeeBps / 100).toFixed(2)}%</span>
+              <span className="text-white text-right">{integratorPct}%</span>
             </div>
 
             <div className="pt-2.5 mt-2.5 border-t border-white/[0.06] space-y-1.5 text-[11px]">
@@ -159,14 +171,17 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
                 Integrator fee status
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className={relayFeeActive ? "text-emerald-300" : "text-slate-400"}>
+                  Relay: {relayFeeActive ? `Active (${integratorPct}%)` : "Inactive (0%)"}
+                </span>
                 <span className={jupiterFeeActive ? "text-emerald-300" : "text-slate-400"}>
-                  Jupiter: {jupiterFeeActive ? "Active" : "Inactive (0%)"}
+                  Jupiter: {jupiterFeeActive ? `Active (${integratorPct}%)` : "Inactive (0%)"}
                 </span>
                 <span className={lifiFeeActive ? "text-emerald-300" : "text-slate-400"}>
-                  LI.FI: {lifiFeeActive ? "Active" : "Inactive (0%)"}
+                  LI.FI: {lifiFeeActive ? `Active (${integratorPct}%)` : "Inactive (0%)"}
                 </span>
                 <span className={avnuFeeActive ? "text-emerald-300" : "text-slate-400"}>
-                  AVNU: {avnuFeeActive ? "Active" : "Inactive (0%)"}
+                  AVNU: {avnuFeeActive ? `Active (${integratorPct}%)` : "Inactive (0%)"}
                 </span>
               </div>
             </div>
@@ -269,7 +284,7 @@ export function FeeTransparencyModal({ open, onClose }: FeeTransparencyModalProp
             </div>
           )}
 
-          <DialogClose className="w-full h-9 rounded-lg bg-white hover:bg-cyan-50 text-slate-950 font-semibold text-xs cursor-pointer">
+          <DialogClose className="w-full h-9 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.12] hover:border-action/50 text-[#f6f4ee] font-semibold text-xs cursor-pointer transition">
             Close
           </DialogClose>
         </DialogContent>

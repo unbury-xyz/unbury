@@ -2,8 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { encodeFunctionData, parseAbi } from "viem";
 import { extractClientIp } from "../src/lib/rate-limit";
-import { parsePublicAddressList } from "../src/lib/address";
-import { isSafePublicHttpsRpcUrl, resolveArchiveSolanaRpc } from "../src/config/chains";
+import { parsePublicAddressList, isValidStarknetFelt, STARKNET_FIELD_PRIME } from "../src/lib/address";
+import { getEvmRpcUrls, isSafePublicHttpsRpcUrl, resolveArchiveSolanaRpc } from "../src/config/chains";
+import {
+  PRO_PLAN,
+  canRenewOrPurchasePass,
+  getPaidScanResult,
+  isWithinRecentSolQuotes,
+  recordIssuedSolQuote,
+  storePaidScanResult,
+} from "../src/lib/pro-pass";
+import { isValidStarknetFelt252 } from "../src/lib/scan-core";
 import { buildDeterministicRecoveryReport } from "../src/lib/recovery";
 import { buildSummary } from "../src/lib/summary";
 import { routeTransactions } from "../src/lib/wallets/routes";
@@ -220,4 +229,83 @@ test("routeTransactions allows mainnet USDT 2-step approve(0) + approve(exact) a
       },
     ),
   );
+});
+
+test("Starknet felt252 range filter excludes out-of-range 64-hex Sui/Aptos addresses", () => {
+  const maxValid = `0x${(STARKNET_FIELD_PRIME - 1n).toString(16).padStart(64, "0")}`;
+  const atPrime = `0x${STARKNET_FIELD_PRIME.toString(16).padStart(64, "0")}`;
+  const highSui = "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+  assert.equal(isValidStarknetFelt(maxValid), true);
+  assert.equal(isValidStarknetFelt(atPrime), false);
+  assert.equal(isValidStarknetFelt(highSui), false);
+  assert.equal(isValidStarknetFelt252(maxValid), true);
+  assert.equal(isValidStarknetFelt252(atPrime), false);
+  assert.equal(isValidStarknetFelt252(highSui), false);
+});
+
+test("empty scan with provider errors produces incomplete verdict instead of clean", () => {
+  const emptyPartialEvm: EvmAddressScan = {
+    address: "0x1111111111111111111111111111111111111111",
+    chainsScanned: 0,
+    chainsWithBalance: 0,
+    totalUsd: 0,
+    holdings: [],
+    protocols: [],
+    protocolsUsd: 0,
+    hyperliquid: null,
+    hiddenPositions: [],
+    hiddenUsd: 0,
+    stuckNonces: [],
+    nftOffers: [],
+    nftOffersUsd: 0,
+    airdrops: [],
+    airdropsClaimableUsd: 0,
+    airdropsVestingUsd: 0,
+    activityArchaeology: null,
+    dataSource: "rpc",
+    usedAlchemy: false,
+    errors: ["Base: RPC connection unavailable"],
+  };
+  const summary = buildSummary({
+    totalAddresses: 1,
+    deepHistoryEnabled: false,
+    rpcMode: "free",
+    evm: [emptyPartialEvm],
+    solana: [],
+    starknet: [],
+    bitcoin: [],
+    sui: [],
+    aptos: [],
+    cosmos: [],
+  });
+  const report = buildDeterministicRecoveryReport(summary);
+  assert.equal(report.verdict, "incomplete");
+});
+
+test("Deep Pass 24h recovery, renewal policy, SOL quote grace cache, and paid result cache work", async () => {
+  assert.equal(PRO_PLAN.maxPaymentAgeSec, 86_400);
+  assert.equal(canRenewOrPurchasePass(null), true);
+  assert.equal(canRenewOrPurchasePass({ creditsRemaining: 0 }), true);
+  assert.equal(canRenewOrPurchasePass({ creditsRemaining: 12 }), false);
+
+  await recordIssuedSolQuote(0.0365);
+  assert.equal(await isWithinRecentSolQuotes(0.0365, 0.041), true);
+  assert.equal(await isWithinRecentSolQuotes(0.01, 0.041), false);
+
+  await storePaidScanResult("pass_test_1", "evm", "0xAbCdEf0123456789012345678901234567890123", {
+    totalUsd: 123.45,
+  });
+  const cached = await getPaidScanResult<{ totalUsd: number }>(
+    "pass_test_1",
+    "evm",
+    "0xabcdef0123456789012345678901234567890123",
+  );
+  assert.deepEqual(cached, { totalUsd: 123.45 });
+});
+
+test("Blast keyless RPC skips dead public endpoints while Alchemy key enables Blast", () => {
+  assert.deepEqual(getEvmRpcUrls(81457), []);
+  const withKey = getEvmRpcUrls(81457, "demo-alchemy-key-123456");
+  assert.equal(withKey.length > 0, true);
+  assert.match(withKey[0]!, /blast-mainnet\.g\.alchemy\.com/);
 });

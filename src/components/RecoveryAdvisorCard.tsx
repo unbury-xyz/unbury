@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   Bot,
@@ -23,6 +24,7 @@ import type {
 
 interface RecoveryAdvisorCardProps {
   report: AiDetectiveReport;
+  walletAddresses?: string[];
   isProActive: boolean;
   paymentAvailable?: boolean;
   onOpenProModal: () => void;
@@ -30,7 +32,22 @@ interface RecoveryAdvisorCardProps {
   onAction?: (item: RecoveryActionItem) => void;
 }
 
-const CHECKLIST_STORAGE_KEY = "unbury_offwallet_checklist_v1";
+const CHECKLIST_STORAGE_PREFIX = "unbury_offwallet_checklist_v2";
+
+function computeChecklistStorageKey(walletAddresses?: string[]): string {
+  const normalized = Array.from(
+    new Set((walletAddresses || []).map((a) => a.trim().toLowerCase()).filter(Boolean)),
+  ).sort();
+  if (normalized.length === 0) return `${CHECKLIST_STORAGE_PREFIX}:default`;
+  let h = 0x811c9dc5;
+  const joined = normalized.join("|");
+  for (let i = 0; i < joined.length; i++) {
+    h ^= joined.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  const prefix = normalized[0].replace(/[^a-z0-9]/g, "").slice(0, 12);
+  return `${CHECKLIST_STORAGE_PREFIX}:${prefix}_${(h >>> 0).toString(16)}`;
+}
 
 const OFFWALLET_SPOTS = [
   {
@@ -143,6 +160,7 @@ function resolveInternalAction(
 
 export function RecoveryAdvisorCard({
   report,
+  walletAddresses,
   isProActive,
   paymentAvailable = false,
   onOpenProModal,
@@ -152,21 +170,25 @@ export function RecoveryAdvisorCard({
   const [showAllActions, setShowAllActions] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const storageKey = useMemo(
+    () => computeChecklistStorageKey(walletAddresses),
+    [walletAddresses],
+  );
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(CHECKLIST_STORAGE_KEY);
-      if (saved) setChecked(JSON.parse(saved));
+      const saved = localStorage.getItem(storageKey);
+      setChecked(saved ? (JSON.parse(saved) as Record<string, boolean>) : {});
     } catch {
-      // ignore storage errors
+      setChecked({});
     }
-  }, []);
+  }, [storageKey]);
 
   const toggleSpot = (id: string) => {
     setChecked((prev) => {
       const next = { ...prev, [id]: !prev[id] };
       try {
-        localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(storageKey, JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -174,6 +196,7 @@ export function RecoveryAdvisorCard({
     });
   };
 
+  const isIncomplete = report.verdict === "incomplete";
   const visibleActions = showAllActions
     ? report.priorityActions
     : report.priorityActions.slice(0, 5);
@@ -182,8 +205,16 @@ export function RecoveryAdvisorCard({
   return (
     <div className="space-y-3">
       {/* === 1. SMART RECOVERY PLAN / DEEPSEEK AI DETECTIVE === */}
-      <div className="relative dz-surface rounded-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-white/[0.025]">
+      <div
+        className={`relative dz-surface rounded-2xl overflow-hidden ${
+          isIncomplete ? "border-amber-400/35" : ""
+        }`}
+      >
+        <div
+          className={`px-5 py-4 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3 ${
+            isIncomplete ? "bg-amber-500/[0.06]" : "bg-white/[0.025]"
+          }`}
+        >
           <div className="space-y-1 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               {report.mode === "deepseek_ai" ? (
@@ -195,6 +226,12 @@ export function RecoveryAdvisorCard({
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 text-[10px] font-mono uppercase tracking-wider text-emerald-300">
                   <Zap className="w-3 h-3" />
                   <span>Smart Recovery Plan</span>
+                </span>
+              )}
+              {isIncomplete && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 text-[10px] font-mono uppercase tracking-wider text-amber-200">
+                  <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>Incomplete scan — retry affected sources</span>
                 </span>
               )}
               {report.priorityActions.length > 0 && (
